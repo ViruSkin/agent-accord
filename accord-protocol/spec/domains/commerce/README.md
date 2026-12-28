@@ -116,7 +116,7 @@ The rule from section 04: each party gets its own part. Status: implemented in t
 | `seller` | its own products and their price, its payout, the parcel, who carries it | the buyer's address (except in international delivery), the delivery payment, other sellers' products in a composite order |
 | `carrier` | the parcel, the dispatch location, the recipient's address and phone, its payout, the declared value (if it is liable for the cargo) | the contents and prices of the products, payouts to others |
 | `insurer` | the coverage amount and its premium | the contents, the address, other payouts |
-| `arbiter` | its fee; in a dispute, what the parties have disclosed | before a dispute — nothing except the roles |
+| `arbiter` | in a dispute — the agreement and what the parties have disclosed | before a dispute — the deal itself |
 
 - In the shop's quote the **parcel** is open (the shop and the carrier check it against each other), while the
   **contents and prices** are sealed for the buyer and the shop.
@@ -149,9 +149,9 @@ The rule from section 04: each party gets its own part. Status: implemented in t
   shop also the insurance premium. The insurer deposits the coverage. Each party collects its own line itself.
 - **Amounts in facts** — the actual amount after assembly, the shares in the arbiter's ruling, the amicable settlement —
   are hashes. The openings go to those the amount concerns.
-- **An arbiter drawn by lot** is eligible if its fee is not greater than the absolute ceiling (`max`) of each party.
-  The deal amount does not need to be known; it is sealed in the arbiter's quote for the buyer. The arbiter's quote in the
-  offer MUST be the very one that took part in the draw, and there is only one.
+- **An arbiter in the lot** is eligible if its fee is not greater than the absolute ceiling (`max`) of each party.
+  The deal amount does not need to be known; it is sealed in the arbiter's quote for the buyer. There is one
+  quote from each arbiter.
 - **The carrier** checks the zone, the service and the delivery time in the offer against its own quote before accepting.
 - **The buyer's agent** checks the shop's quote against its request and the signed listing: the goods, the quantity, the price.
 
@@ -165,9 +165,9 @@ same sphere, not a separate sphere.
 - **Quote.** The buyer requests `{ items, fulfillment: "pickup", near }`; `near` is their area. The shop chooses the
   nearest location that has everything and states it openly in the quote: `fulfillment: "pickup"`, `pickup_at` (code,
   name, coordinates, address, hours). There is no parcel and no cargo insurance.
-- **Agreement.** The roles are `buyer`, `seller` and, if there is a common one, `arbiter`. There MUST NOT be other
+- **Agreement.** The roles are `buyer` and `seller`; if there are common arbiters, there is a lot (spec 06). There MUST NOT be other
   roles. There is no address. In the terms: `fulfillment: "pickup"`, `pickup.at` — the location from the shop's quote;
-  the shop MUST check it against its quote. The arbiter is drawn with the seed `<shop quote id>|pickup`, screening is by
+  the shop MUST check it against its quote. Screening of the arbiters is by
   the ceilings of the shop and the buyer.
 - **Facts of fulfillment:**
   - `seller`: `picked` — for goods sold by weight, as with delivery; `ready` — the order is ready for collection;

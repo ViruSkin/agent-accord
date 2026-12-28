@@ -8,7 +8,7 @@ Status: draft v0, implemented (end-to-end scenarios — `accord-e2e`). Decision 
 |---|---|---|
 | `renter` | A person | Agent |
 | `owner` | A rental company (organization) or a private owner (person) | The owner's node |
-| `arbiter` | Arbiter — mandatory, common to the parties, drawn by lot | The arbiter's node |
+| `arbiter` | Arbiter — mandatory, common to the parties, drawn by the network after a dispute (spec 06); not a role of the agreement | The arbiter's node |
 
 ## Passports (section 09)
 - **Rental vehicle** — a `vehicle` passport for its key. Claims:
@@ -36,7 +36,7 @@ Status: draft v0, implemented (end-to-end scenarios — `accord-e2e`). Decision 
    - `day_ms` — the length of a day for the surcharge;
    - arbiters and the fee ceiling;
    - `deal_key`, `pay_to`.
-3. **Agreement.** The renter's passport is sealed for the owner; the arbiter is drawn by lot. The fee for
+3. **Agreement.** The renter's passport is sealed for the owner; the arbiters' lot is in the terms. The fee for
    the days is locked. The renter makes the deposit at once.
 4. **Handover** — the fact `handed` from the owner:
    - `about` — the hash of the handover act (photos, mileage, fuel);

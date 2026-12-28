@@ -6,7 +6,7 @@ station), `accord-agent/examples/travel/` (passenger), scenarios — `accord-e2e
 ## Roles
 - `passenger` — the payer: one seat on one trip is one deal.
 - `carrier` — an organization that runs the trip.
-- `arbiter` — mandatory, drawn by lot from the common ones.
+- `arbiter` — mandatory, drawn by the network from the common ones after a dispute (spec 06); not a role of the agreement.
 
 A **station** (an airport, a railway or coach station) is not a role. It is an organization whose passport carries the claim
 `station` — its code. It SHOULD bind its passport to the network, so that its limit is enough for its board.

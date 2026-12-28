@@ -9,7 +9,7 @@ Implementation: `accord-node/examples/stocks/` (venue), `accord-agent/examples/s
 - `investor` — a person through an agent, or an organization; the payer of the order cover.
 - `venue` — the venue: an organization with the claim `venue_license` from a registry. Matches orders, signs the result,
   holds neither money nor securities.
-- `arbiter` — disputes over the venue's marks.
+- `arbiter` — disputes over the venue's marks; drawn by the network after a dispute (spec 06), not a role of the agreement.
 - In a settlement deal: `buyer` (the payer), `seller` (a deposit in securities), `venue` (an observer, without payouts).
 
 Securities are issued by a depository (the network role `depository`, spec 12 §Securities).
@@ -25,7 +25,7 @@ The request is `{ call: "ISIN" }`. The response (`PeriodTerms`) contains: `marke
 security, and that orders are still being accepted.
 
 ## Order
-A deal of `investor`, `venue`, `arbiter`. Terms: `{ market, commit, reveal_ms, settle: { key, pay_to } }` and the
+A deal of `investor` and `venue` with an arbiters' lot. Terms: `{ market, commit, reveal_ms, settle: { key, pay_to } }` and the
 payment — the cover to the venue (payout 0): a buyer — `qty · limit` in the currency of the period, a seller — `qty`
 securities; the arbiter's fee comes from the deposits (payout 1). The cover line is locked **without an opening**: the
 venue learns the side and the size only from the disclosure. `commit` is the order's digest (spec 05 §Call auction);

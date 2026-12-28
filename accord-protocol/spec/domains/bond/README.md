@@ -5,17 +5,16 @@ news). Implementation: the author's agent — `accord-agent/examples/bond/`, the
 `accord-indexer/examples/bond/bond-desk.ts`.
 
 ## Roles
-`author` (pays), `host` (the board), `arbiter`.
+`author` (pays), `host` (the board). The arbiter is drawn by the network after a dispute.
 
 ## The board's quote
-`{ what, deposit, term_ms, arbiters, arbiter_fee_max, deal_key, pay_to, rules? }` — what the bond is for (`what` is
+`{ what, deposit, term_ms, arbiters, arbiter_fee_cap, deal_key, pay_to, rules? }` — what the bond is for (`what` is
 defined by the board: a listing, an eyewitness), the amount, the term, its arbiters, the arbiter's fee ceiling, the
 rules.
 
 ## Arbiter
 The author requests quotes from all common arbiters (`total` — the amount of the bond) and attaches them to the offer
-(`arbiter_quotes`). The arbiter is drawn by lot with `pickArbiter` from those whose fee is not above `arbiter_fee_max`,
-seed `bond|<board quote id>`. The board MUST check the draw.
+(`arbiter_quotes`). Those whose fee is not above `arbiter_fee_cap.max` make up the lot (spec 06). The board MUST check the lot.
 
 ## Plan (payouts)
 0. `host` — from the author's deposit, the amount from the ruling (`ruling.host`), released by the arbiter's ruling.
@@ -27,7 +26,7 @@ the board's `released` — always.
 ## Complaint and dispute
 - `bond.complaint` — `{ about, text, evidence }` to the board; the reply `bond.complaint.ok` — the complaint with its
   `id`, `bond` (the bond behind the record, or null) and `status`.
-- The board opens the dispute: a deposit for `arbiter` (the fee from the arbiter's quote), the fact `disputed`, a
+- The board opens the dispute: a deposit for `arbiter` (the highest fee in the lot), the fact `disputed`, a
   statement to the arbiter (spec 06) with the complaint.
 - The ruling is `ruling` with `host` and `forfeit`. If `forfeit` contains `author`, the author's deposit is lost.
 

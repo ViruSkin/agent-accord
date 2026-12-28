@@ -7,7 +7,7 @@ holder), `accord-agent/examples/parcel/` (sender and recipient), scenarios — `
 - `sender` — the payer, the author of the offer.
 - `leg_1` … `leg_n`, `n` from 1 to 3 — the holders in order: a courier, a sorting line, a parcel locker (a device with its own key).
 - `recipient` — another person; pays nothing.
-- `arbiter` — mandatory, drawn by lot from the ones common to the sender and all the legs; the seed is the quote of `leg_1`.
+- `arbiter` — mandatory, drawn by the network after a dispute from the ones common to the sender and all the legs (spec 06); not a role of the agreement.
 
 All the parties are different participants.
 

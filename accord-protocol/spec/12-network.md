@@ -397,7 +397,7 @@ nor people; it only marks which line can be claimed.
   locking, `Σ cap ≥ total_min`; if `cond ≠ 0` — `cond = H([min, asset, salt], COND)` and `Σ cap ≥ min` (a hidden deposit
   condition: the currency of the lines and the minimum amount; `min` and `salt` are private, ADR 0087).
 - `shield.escrow.open { escrow, plan, keys, proof, inputs, notes[1], openings }` — `plan` is the open part of the
-  plan without amounts `{ payer, payouts[1..8], refund_all, forfeit_from?, dispute_event?, settlement_event? }`,
+  plan without amounts `{ payer, payouts[1..8], refund_all, forfeit_from?, dispute_event?, settlement_event?, draw? }`,
   a payout is `{ to, release, cancel?, amount_from?, from_deposit?, from_deposits? }`; `keys` are the role keys. The plan
   MUST pass the checks of section 05; the sender is the payer's key; the payer locks exactly its own payouts
   (without `from_deposit` and `from_deposits`). There must be no other escrow for the deal.
@@ -424,7 +424,19 @@ nor people; it only marks which line can be claimed.
   `src_cm` are as marked by the network; both notes are appended to the tree; a line is claimed once. With `mode = 0` the
   network remembers `pay = cm_pay` in the line — the recipient's payout note (section 11 §Turnover report).
 - **Closing:** all lines are claimed and every payout is resolved → the closure certificate (section 07, v1) — roles by
-  their deal keys, without amounts. Validators sign it and send out the signatures (`closure_sig`).
+  their deal keys, without amounts; a role under `draw` — the drawn key, or absent if there was no draw. Validators sign it and send out the signatures (`closure_sig`).
+
+## Drawing a role (ADR 0122)
+A role MAY be left open in a shielded escrow until a dispute: `draw: { role, keys }` in the plan, `keys` — from 1 to 16 different deal keys of the candidates.
+- The role MUST be in `keys` of the escrow (its key there is only a seat, section 06) and MUST NOT be the payer; no candidate's key may be a key of another role. The plan MUST have
+  `dispute_event`; a payout to this role has no `move`, and no payout is `from_deposit` of it.
+- **Until the draw** nobody holds the role: a fact, a deposit or a review ticket under it is refused, the seat's key included.
+- **The request** is an accepted fact `dispute_event`, or a payout to the role becoming due. The draw happens at the start of the **next** block, before its deadlines are applied: the
+  proposer of the block with the dispute already knows the number of its own block.
+- **The choice:** the keys are sorted; the index is SHA-256(`"accord/draw/v0\n"` ‖ JCS({ random, escrow })), as a big-endian number, modulo their count; `random` is the number of the
+  block of the draw (§Random number).
+- The event is `{ kind: "drawn", role, key }`. From then on the key acts for the role like any role key. A role is drawn once.
+- **The payout** (`mode = 0`) of a line to this role is claimed only by the drawn key: the owner of the line is the seat, whose secret all parties can derive.
 
 ## Line move (ADR 0094)
 - A payout of a plan MAY have `move: { fact, by }`. After such a fact by the role `by`, the payer of this payout's line
@@ -716,7 +728,7 @@ how an implementation stores data, and it makes it possible to prove a single le
 | `["escrow", id]` | open escrow: agreement, plan, payer, lock, facts, payouts, deposits, outcome, certificate |
 | `["stake", id]` | `{ id, party, beneficiary, amount, currency, purpose, at, state }` |
 | `["equivocation", "validator:height:round:step"]` | `{ validator, height, round, kind, at, by, slashed }` |
-| `["pescrow", id]` | shielded escrow: plan without amounts, role keys, facts, lines, deposits, outcomes, certificate, transaction allowance |
+| `["pescrow", id]` | shielded escrow: plan without amounts, role keys, facts, lines, deposits, outcomes, certificate, transaction allowance; `drawing: true` — a draw is due in the next block, `drawn` — the key it fell on |
 | `["audit_copy", transaction id]` | the audit copy (section 11) |
 | `["member", number]` | a leaf of the anonymous limit list |
 | `["members"]` | `{ root, roots }` — the valid roots of the list, sorted as hex strings |

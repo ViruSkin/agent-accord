@@ -12,7 +12,7 @@ A flat, a house or a room by the month. New for the core — **recurring payment
 |---|---|---|
 | `tenant` | Tenant: a person | Agent |
 | `landlord` | Landlord: a private individual or an agency | The landlord's node |
-| `arbiter` | Arbiter — mandatory in the contract, common to the parties, drawn by lot | The arbiter's node |
+| `arbiter` | Arbiter — mandatory in the contract, common to the parties, drawn by the network after a dispute (spec 06); not a role of the agreement | The arbiter's node |
 
 ## Passports and the right to let
 - **Tenant** — a person's passport (`human`, `anchor` of the sphere `lease`), sealed for the landlord.
@@ -33,7 +33,7 @@ A flat, a house or a room by the month. New for the core — **recurring payment
    (`price`), the start `from`, periods `timing { checkin_ms, period_ms, claim_ms, end_grace_ms }`, the title document
    `title`, arbiters and the ceiling, `deal_key`, `pay_to`. The agent checks that the monthly price is not higher than
    in the listing.
-2. **Agreement**: roles `tenant`, `landlord`, `arbiter` (by lot). The tenant locks the first month and makes the deposit;
+2. **Agreement**: roles `tenant`, `landlord`, with an arbiters' lot. The tenant locks the first month and makes the deposit;
    the landlord checks the amount of the first month and posts the guarantee of the arbiter's fee.
 3. **Check-in** — the landlord's fact `checked_in` with the tenant's meeting proof over the near channel (ADR 0026) over
    the **check-in act** `{ kind: 'checkin', unit, photos, meters, keys, at }`; the first month goes to the landlord.

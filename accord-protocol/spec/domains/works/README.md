@@ -12,7 +12,7 @@ A tradesperson at home and remote work are one sphere: the only difference is wh
 |---|---|---|
 | `client` | Client: a person or an organization | Agent |
 | `contractor` | Contractor: a tradesperson, a crew, a studio | The contractor's node |
-| `arbiter` | Arbiter — mandatory, common to the parties, drawn by lot | The arbiter's node |
+| `arbiter` | Arbiter — mandatory, common to the parties, drawn by the network after a dispute (spec 06); not a role of the agreement | The arbiter's node |
 
 ## Passports (section 09)
 - **Contractor** — a passport of a person (`human`, `anchor` of the sphere `works`) or of an organization (`legal_name`).
@@ -34,7 +34,7 @@ A tradesperson at home and remote work are one sphere: the only difference is wh
    - the stage prices and the total are sealed for the client and the contractor (`prices`);
    - the contractor's passport with selective disclosure (`credential`), including permits;
    - arbiters and the fee ceiling, `deal_key`, `pay_to`.
-3. **Agreement**: the arbiter is drawn by lot; the payment for all stages is locked at once, one line per stage. The
+3. **Agreement**: the arbiters' lot is in the terms; the payment for all stages is locked at once, one line per stage. The
    contractor checks that the line of each stage is for the price in the estimate and posts the guarantee of the
    arbiter's fee.
 4. **Stage delivery** — the fact `done_k` (`k` starts from one), `data.about` is the hash of the **stage act**:
@@ -79,7 +79,7 @@ By the general rule of stages (section 05 §Stages):
 ## Change order (ADR 0042)
 A change to the work along the way is a separate deal `works/v0` with `change_of: <id of the main one>`: its own stages,
 its own payment. The contractor gives a quote `{ trade, job, change_of }` only to the client of an unclosed main job;
-the arbiter is the same as in the main deal, without a draw. A reduction of the work is a stop (`stop`) of undelivered
+the lot is within the one of the main deal. A reduction of the work is a stop (`stop`) of undelivered
 stages. The deals live separately: stopping the main one does not affect the change order.
 
 ## Preliminary agreement and earnest money (ADR 0079)
@@ -122,7 +122,7 @@ continuation), and the prices are in `prices.next`.
   by `continueBy` (the delivery deadline of the last stage plus two review periods); `move` — after the contractor's
   fact `continue`.
 - The continuation is its own deal `works/v0` with `continues: <id of the first>`: the estimate
-  `{ trade, job, continues }` has stages and prices exactly from the first deal, the arbiter is the same. Having
+  `{ trade, job, continues }` has stages and prices exactly from the first deal, the lot is within its lot. Having
   concluded it, the contractor marks in the first deal `continue { moves: [{ escrow, terms }] }`,
   `terms = hashId({ plan, keys })` of the continuation.
 - The client's agent MUST check that the stages and prices of the continuation are from the first deal and that

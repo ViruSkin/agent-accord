@@ -6,7 +6,7 @@ scenarios — `accord-e2e/test/utility.test.ts`.
 ## Roles
 - `subscriber` — the subscriber (a person through an agent), the payer: the contract deposit, payments per period.
 - `supplier` — the utility supplier (electricity, water, gas, heat) at a metering point.
-- `arbiter` — mandatory, drawn by lot from the common ones (as in `lease/v0`).
+- `arbiter` — mandatory, drawn by the network from the common ones after a dispute (spec 06); not a role of the agreement (as in `lease/v0`).
 
 ## Documents
 - **Tariff** `utility.tariff` — the regulator's document for the supplier (the holder is the supplier). Fields: `resource`

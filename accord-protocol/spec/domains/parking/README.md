@@ -6,7 +6,7 @@ scenarios — `accord-e2e/test/parking.test.ts`.
 ## Roles
 - `driver` — the driver (a person through an agent), the payer.
 - `parking` — the car park (a node).
-- `arbiter` — mandatory, drawn by lot from the common ones.
+- `arbiter` — mandatory, drawn by the network from the common ones after a dispute (spec 06); not a role of the agreement.
 
 ## Tariff and bill
 `tariff = { currency, free_ms, step_ms, per_step, day_ms, day_max }`.

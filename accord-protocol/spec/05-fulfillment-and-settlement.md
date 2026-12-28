@@ -268,7 +268,7 @@ participant MAY each be either a person's agent or a node.
   deposit an equal guarantee. The arbiter sees the deal's facts in the network (the mark with the signed result and the
   participant's `reveal`) and checks them by the same rule (`auctionFindings`). A violation by the organizer —
   `deposit: 0`, `forfeit: [organizer]`: the bid deposit goes back, the organizer pays the arbiter.
-- The participant's deal: roles `bidder`, `organizer`, `arbiter`; `terms: { lot, commit, reveal_ms }`,
+- The participant's deal: roles `bidder`, `organizer`, with an arbiters' lot (section 06); `terms: { lot, commit, reveal_ms }`,
   `commit = hashId({ lot, amount, salt })`; `reveal_ms` is from the lock to the close plus the reveal window. The
   organizer MUST refuse after the close, when the reveal deadline differs from the close by more than the tolerance, and
   when a digest is repeated.

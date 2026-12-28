@@ -133,12 +133,12 @@ randomness is the network beacon, which no one knows before the deadline.
   down, and a participant cannot be shut off by an arrangement with one storage.
 
 ## Storage contract (profile storage/v0, ADR 0058)
-An agreement (section 04) with the roles `owner` (pays), `storage`, `arbiter`; the proof deadlines are stages (section
+An agreement (section 04) with the roles `owner` (pays), `storage` and an arbiters' lot (section 06); the proof deadlines are stages (section
 05 §Stages).
 - **The storage's quote.** The request is `{ blob, size, checks_ms, window_ms, review_ms }`: the proof deadlines from
   the payment lock (up to 4), the window after a deadline, the period for the owner's check. The terms are the same plus
-  `price_per_check`, `stake` (the storage's deposit), `arbiters`, `arbiter_fee_max`, `deal_key`, `pay_to`. The arbiter
-  is drawn by lot among the common ones (seed `storage|<quote id>`), and the storage MUST verify the draw.
+  `price_per_check`, `stake` (the storage's deposit), `arbiters`, `arbiter_fee_cap`, `deal_key`, `pay_to`. The storage
+  MUST check the lot and refuses without a common arbiter.
 - **The plan.** For each deadline k there is a payout `price_per_check` to the storage:
   - it is released by the owner's fact `accepted_k` or by the check period elapsing after the storage's `held_k` without
     a dispute;

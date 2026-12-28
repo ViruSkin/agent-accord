@@ -12,7 +12,7 @@ handover ([ADR 0076](../../../../accord-project/decisions/0076-on-site-handover.
 | `seller` | a person or an organization — the owner according to the registry | quote, handover of the property, application to the registry |
 | `buyer` | a person through an agent, or an organization | pays; confirms the handover by a meeting |
 | `registry` | an organization with the claim `title_registry` | statement, duty and fee, registration or refusal |
-| `arbiter` | mandatory, drawn by lot from the common ones (spec 10) | a dispute over the handover |
+| `arbiter` | mandatory, drawn by the network from the common ones after a dispute (spec 06); not a role of the agreement | a dispute over the handover |
 
 ## Title document
 
@@ -58,7 +58,7 @@ The full price, `price + duty + fee`, is shown to the person before the deal.
 
 ## Agreement
 
-Roles `seller`, `buyer`, `registry`, `arbiter`; the quotes of the seller, the registry and the arbiter. In `terms`:
+Roles `seller`, `buyer`, `registry`; the quotes of the seller and the registry; an arbiters' lot. In `terms`:
 `property`, `buyer_credential` — the buyer's passport, only `requires.fields`, sealed for the registry, `payment`
 (`chain-escrow`). The seller's consent is its signature of the agreement; there is no separate application.
 
@@ -87,7 +87,7 @@ the seller's.
 ## Steps
 
 1. The agent finds a listing, takes the seller's quote, checks the title document.
-2. The agent takes the registry's quote — the statement — and checks it (see above); chooses an arbiter by lot.
+2. The agent takes the registry's quote — the statement — and checks it (see above); gathers the arbiters' lot.
 3. Agreement; the buyer locks the price, the fee and the duty in three lines. The registry keeps the case under the deal id (the hash of
    the signed offer): an identifier chosen by the author does not name a case.
 4. The seller sees the price line for its amount (only the seller sees it), posts the guarantee of the arbiter's fee and
@@ -127,7 +127,7 @@ counter-earnest.
   quote, attaching the seller's quote (`seller_quote`). The bank MUST NOT state the amount of the debt without a signed
   quote of the borrower for this object.
 - The bank's quote: `{ property, borrower, payoff, credential, deal_key, pay_to }`. `borrower` is the seller.
-- Roles: seller, buyer, registry, arbiter, lender. The plan: a fifth payout `payoff` (number 4) to the bank,
+- Roles: seller, buyer, registry, lender. The plan: a fifth payout `payoff` (number 4) to the bank,
   `amount_from` the arbiter's ruling `payoff`, release — `registered` or the ruling, cancel — as for the duty. With
   earnest money, its payouts come after.
 - The price line to the seller is `price − payoff − earnest money`; if the debt is not less than the price, there is no
