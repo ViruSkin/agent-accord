@@ -2,9 +2,9 @@
 // месяц и залог в эскроу, акты заселения и выезда; каждый следующий месяц — отдельный платёж по договору: агент жильца
 // платит сам, разовым триггером в день оплаты (spec 05 §Регулярные платежи). Право сдавать — документ о собственности
 // от реестра. Одинаков у обеих сторон: копии в accord-node/examples/lease и accord-agent/examples/lease. ADR 0037
-import { arbiterQuoteFee, hashId, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u, verifyDocumentPresentation,
+import { arbiterQuoteFee, hashId, sumsAbout, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u, verifyDocumentPresentation,
   type Did, type Json, type Offer, type Quote, type ArbiterFeeCap, type Credential, type Disclosure, type TrustView, type DocumentPresentation } from 'accord-core';
-import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
+import type { PlanPublic, ShieldedAddress, SumOpening } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'lease/v0';
 export const MAX_MONTHS = 24;
@@ -65,8 +65,12 @@ export const noticeAt = (facts: { event: string; role: string; at: string }[]) =
 export interface Act {
   kind: 'checkin' | 'moveout'; unit: string; photos: string[]; meters: Record<string, number>; keys: number; at: string;
   months_due?: number; months_paid?: number; debt?: number; damage?: number; damage_note?: string;
+  /** Скрытое удержание из залога, которое уйдёт в сеть с фактом выезда: хеш и его открытие. */
+  sums?: { deduction: SumOpening };
 }
-export const actHash = (a: Act): string => hashId(a as unknown as Json);
+/** Хеш акта; акт выезда — вместе с хешем удержания: подпись жильца покрывает и то, что уйдёт в сеть (ADR 0107). */
+export const actHash = (a: Act): string => a.sums ? sumsAbout(actId(a), Object.fromEntries(Object.entries(a.sums).map(([k, s]) => [k, s.cm]))) : actId(a);
+export const actId = (a: Act): string => hashId(a as unknown as Json);
 /**
  * Досрочный выезд (ADR 0042) — правила хозяина в котировке: предупредить за notice_ms (факт жильца `notice` в сети);
  * без предупреждения — неустойка penalty_months месяцев. Нет правил — платятся только начатые месяцы.

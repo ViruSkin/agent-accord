@@ -4,10 +4,10 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { presentDocument, documentDigest, type HeldDocument, seal, unseal, AccordError, verifyCredentialBundle, replyTo, toHex, fromHex, keyPairFromSeed, type Did, type Json, type HashId, type KeyPair, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
+import { commitAmount, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, PAYOUT, DEFAULT_FEE_CAP, DAY_MS, rentalPlan, samePlan, checkRentalArbiter, actHash, returnAmounts,
+import { PROFILE, PAYOUT, DEFAULT_FEE_CAP, DAY_MS, rentalPlan, samePlan, checkRentalArbiter, actHash, actId, returnAmounts,
   type Act, type BundleT, type Money, type Geo, type OwnerQuoteTerms, type PricePart, type RentalPayment, type PlanParams } from './profile.ts';
 
 export interface Unit {
@@ -141,8 +141,9 @@ export class RentalOwner {
     const d = this.dealFile(id);
     if (!d?.handover) throw new Error('транспорт не выдавался');
     const at = new Date().toISOString();
-    const act: Act = { kind: 'return', plate: d.plate, photos: o.photos, odometer_km: o.odometer_km, fuel_pct: o.fuel_pct, at,
-      ...returnAmounts({ handed_at: d.handover.at, returned_at: at, days: d.days, per_day: d.per_day, day_ms: this.day }) };
+    const sum = returnAmounts({ handed_at: d.handover.at, returned_at: at, days: d.days, per_day: d.per_day, day_ms: this.day });
+    const act: Act = { kind: 'return', plate: d.plate, photos: o.photos, odometer_km: o.odometer_km, fuel_pct: o.fuel_pct, at, ...sum,
+      sums: { rent: commitAmount(sum.rent), overtime: commitAmount(sum.overtime) } };
     this.saveDeal(id, { ...d, pending: act });
     return act;
   }
@@ -196,8 +197,8 @@ export class RentalOwner {
     const cosign = await this.node.meet(id, link, { with: 'renter', role: 'owner', about: actHash(act) });
     const offer = this.node.deals().deal(id)!.agreement.offer;
     const both = [offer.roles.renter!, this.did];
-    const r = await this.node.fact(id, 'returned', { about: actHash(act), cosign: cosign as unknown as Json }, 'owner',
-      { rent: { value: act.rent!, to: both }, overtime: { value: act.overtime!, to: both } });
+    const r = await this.node.fact(id, 'returned', { about: actHash(act), act: actId(act), cosign: cosign as unknown as Json }, 'owner',
+      { rent: { value: act.rent!, to: both, commit: act.sums!.rent }, overtime: { value: act.overtime!, to: both, commit: act.sums!.overtime } });
     if (r.ok) { const { pending: _p, ...rest } = this.dealFile(id)!; this.saveDeal(id, { ...rest, ret: act }); }
     return r;
   }

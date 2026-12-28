@@ -6,11 +6,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seal, unseal, AccordError, AUCTION_PROFILE, type Auctioneer, verifyCredentialBundle, replyTo, presentDocument, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap,
   type Quote, type MessageHandler, type ProximityLink, type HeldDocument } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
+import { commitAmount, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { nodeAuctioneer } from '../../src/auction.ts';
-import { noticeAt, firstRent, type EarlyExit, PROFILE, PAYOUT, MAX_MONTHS, DEFAULT_FEE_CAP, leasePlan, monthPlan, samePlan, checkLeaseArbiter, actHash, moveoutDebt,
+import { noticeAt, firstRent, type EarlyExit, PROFILE, PAYOUT, MAX_MONTHS, DEFAULT_FEE_CAP, leasePlan, monthPlan, samePlan, checkLeaseArbiter, actHash, actId, moveoutDebt,
   type Act, type BundleT, type Money, type Geo, type LandlordQuoteTerms, type MonthQuoteTerms, type PricePart, type LeasePayment, type LeaseTiming } from './profile.ts';
 
 /** Жильё: id из документа о собственности, сам документ, цена месяца и залог. */
@@ -221,10 +221,10 @@ export class Landlord {
     const d = this.dealFile(id);
     if (!d?.checkin) throw new Error('жилец не заселялся');
     const at = new Date().toISOString();
-    const act: Act = { kind: 'moveout', unit: d.unit, photos: o.photos, meters: o.meters, keys: o.keys, at,
-      ...moveoutDebt({ from: d.from, at, months: d.months, period_ms: this.opts.timing.period_ms, paid: d.paid.length, rent: d.rent,
-        ...this.earlyOf(id) }),
-      damage: o.damage ?? 0, ...(o.damage_note ? { damage_note: o.damage_note } : {}) };
+    const debt = moveoutDebt({ from: d.from, at, months: d.months, period_ms: this.opts.timing.period_ms, paid: d.paid.length, rent: d.rent,
+        ...this.earlyOf(id) });
+    const act: Act = { kind: 'moveout', unit: d.unit, photos: o.photos, meters: o.meters, keys: o.keys, at, ...debt,
+      damage: o.damage ?? 0, ...(o.damage_note ? { damage_note: o.damage_note } : {}), sums: { deduction: commitAmount(debt.debt + (o.damage ?? 0)) } };
     this.saveDeal(id, { ...d, pending: act });
     return act;
   }
@@ -233,8 +233,8 @@ export class Landlord {
     const cosign = await this.node.meet(id, link, { with: 'tenant', role: 'landlord', about: actHash(act) });
     const offer = this.node.deals().deal(id)!.agreement.offer;
     const both = [offer.roles.tenant!, this.did];
-    const r = await this.node.fact(id, 'moved_out', { about: actHash(act), cosign: cosign as unknown as Json }, 'landlord',
-      { deduction: { value: (act.debt ?? 0) + (act.damage ?? 0), to: both } });
+    const r = await this.node.fact(id, 'moved_out', { about: actHash(act), act: actId(act), cosign: cosign as unknown as Json }, 'landlord',
+      { deduction: { value: (act.debt ?? 0) + (act.damage ?? 0), to: both, commit: act.sums!.deduction } });
     if (r.ok) { const { pending: _p, ...rest } = this.dealFile(id)!; this.saveDeal(id, { ...rest, moveout: act }); }
     return r;
   }
