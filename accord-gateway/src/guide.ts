@@ -44,8 +44,8 @@ the sphere's tools through \`accord_call\`.
   open mandates with constraints (from whom, what, how much at a time, the budget, how many times) —
   \`ap2_request_mandates\`. Then, within them, you close a payment with your own key: \`ap2_checkout\`, then \`ap2_pay\`.
   The gateway checks the constraints itself; outside them, only the person's confirmation works. Details: \`ap2_info\`.
-- **Devices and bots.** The person's things can order by themselves within rules the person approved. Propose the rules with
-  \`accord_delegate_grant\`, see the devices and their needs with \`accord_delegates\`; news comes as \`delegate.need\` events.
+- **Devices.** The person's appliances, vehicles and bots can order by themselves for the person. Propose the rules and the
+  allowance with \`accord_device_grant\`, see them with \`accord_devices\`; news comes as \`device.order\` events, questions as confirmations.
 - **Meetings are confirmed by the person.** Handing over, signing an act and entry are confirmed by the person's phone over
   the near channel, with their consent on their personal gateway page. There are no codes: nothing to ask for or pass on.
 - **Disputes.** If the deal has an arbiter, the gateway places a deposit, which is the arbiter's fee; the losing party pays it.

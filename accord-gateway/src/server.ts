@@ -2,7 +2,6 @@
 import { serveParticipant, MT_LOG_GET, handleLogGet, replyTo, isDid, type Did, type Json } from 'accord-core';
 import { MT_SURFACE_WATCH, MT_SURFACE_REQUEST, MT_SURFACE_ANSWER, MT_SURFACE_ANSWERED } from './ap2/surface.ts';
 import { Agent } from '../../accord-agent/src/index.ts';
-import type { DelegateService } from './delegates.ts';
 import type { Gateway } from './gateway.ts';
 import { coreTools, HitBook, type Tool, type Sphere, type SphereControl } from './tools.ts';
 import { mcpHandler } from './mcp.ts';
@@ -28,11 +27,11 @@ function actsSection(gw: Gateway): string {
   return signed.length ? `<h2>Signed acts</h2><p>A meeting will be confirmed only for these acts.</p><ul>${signed.map(a => `<li>${esc(a.title)} · ${esc(a.at)}</li>`).join('')}</ul>` : '';
 }
 
-function delegatesSection(gw: Gateway): string {
-  const list = gw.delegates.list().filter(d => !d.revoked_at);
-  return list.length ? `<h2>Devices and bots that may order</h2><ul>${list.map(d => `<li><b>${esc(d.name)}</b><ul>${d.rules.map(r => `<li>${esc(r)}</li>`).join('')}</ul>
-    ${d.needs.length ? `<p>Latest: ${d.needs.map(n => esc(`${n.id} — ${n.state}${n.reason ? ` (${n.reason})` : ''}`)).join('; ')}</p>` : ''}
-    <form method="post"><input type="hidden" name="revoke_delegate" value="${esc(d.did)}"><button>Take the permission back</button></form></li>`).join('')}</ul>` : '';
+function devicesSection(gw: Gateway): string {
+  const list = gw.devices.list().filter(d => !d.revoked_at);
+  return list.length ? `<h2>Devices that order by themselves</h2><ul>${list.map(d => `<li><b>${esc(d.name)}</b><ul>${d.rules.map(r => `<li>${esc(r)}</li>`).join('')}</ul>
+    ${d.orders.length ? `<p>Latest: ${d.orders.map(n => esc(`${n.title ?? n.id} — ${n.state}${n.reason ? ` (${n.reason})` : ''}`)).join('; ')}</p>` : ''}
+    <form method="post"><input type="hidden" name="revoke_device" value="${esc(d.did)}"><button>Take the permission back</button></form></li>`).join('')}</ul>` : '';
 }
 
 export interface GatewayServerOptions {
@@ -42,8 +41,6 @@ export interface GatewayServerOptions {
   extraTools?: (gw: Gateway, book: HitBook) => Tool[];
   /** Spheres: the AI gets their tools when a sphere is needed (a search with its schema or accord_open_sphere). */
   spheres?: Sphere[];
-  /** What the person's devices and bots can order (rules — accord_delegate_grant, ADR 0110). */
-  delegateServices?: DelegateService[];
   /** Accord network: connect immediately (deal events and the shielded balance). */
   chain?: { did: Did; url: string; chain: string };
   /** Sections added by spheres to the person's personal page. */
@@ -81,7 +78,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
     const url = new URL(req.url);
     if (req.method === 'POST') {
       const f = await req.formData();
-      if (f.get('revoke_delegate')) { try { gw.delegates.revoke(String(f.get('revoke_delegate')) as Did); } catch { /* already gone */ } }
+      if (f.get('revoke_device')) await gw.devices.revoke(String(f.get('revoke_device')) as Did).catch(() => { /* already gone */ });
       else if (f.get('revoke')) { try { gw.ap2.revoke(String(f.get('revoke'))); } catch { /* already gone */ } }
       else await gw.decide(String(f.get('id')), f.get('decision') === 'yes').catch(() => {});
       return Response.redirect(`${url.origin}/confirm?token=${encodeURIComponent(gw.ownerToken)}`, 303);
@@ -89,7 +86,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
     const rows = gw.confirmations().reverse().map(p => `<li><b>${esc(p.title)}</b> — ${p.status}<pre>${esc(JSON.stringify(p.details, null, 2))}</pre>${p.status === 'pending' && p.device ? '<p>Confirm on your device.</p>' : ''}${p.status === 'pending' && !p.device ? `
       <form method="post"><input type="hidden" name="id" value="${p.id}"><button name="decision" value="yes">Confirm</button> <button name="decision" value="no">Decline</button></form>` : ''}</li>`).join('');
     return new Response(`<!doctype html><meta charset="utf-8"><title>Accord — confirmations</title><body style="font-family:sans-serif;max-width:720px;margin:2em auto">
-      <h1>Confirmations</h1><p>Actions an AI agent has prepared in your name.</p><ul>${rows || '<li>none</li>'}</ul>${delegatesSection(gw)}${mandatesSection(gw, gw.ownerToken)}${actsSection(gw)}${(o.ownerSections ?? []).map(f => f(gw)).join('')}</body>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+      <h1>Confirmations</h1><p>Actions an AI agent has prepared in your name.</p><ul>${rows || '<li>none</li>'}</ul>${devicesSection(gw)}${mandatesSection(gw, gw.ownerToken)}${actsSection(gw)}${(o.ownerSections ?? []).map(f => f(gw)).join('')}</body>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
   };
 
   /** AI endpoint: only with a connection key (Authorization: Bearer <key>). */
@@ -120,7 +117,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
   const doc = async () => new Response(accordDoc(base, core(), spheres.map(s => ({ name: s.name, title: s.title, about: s.about, tools: s.tools(gw, book) }))), { headers: { 'content-type': 'text/markdown; charset=utf-8' } });
   const srv = serveParticipant({
     // the person's own journal (indexers fetch their listings and reviews) and sphere messages (the person as a contractor)
-    keys: gw.agent.keys, handlers: { ...gw.delegates.handlers(), [MT_LOG_GET]: env => handleLogGet(gw.agent.keys, gw.agent.log, env), ...Object.assign({}, ...spheres.map(s => s.handlers?.(gw) ?? {})),
+    keys: gw.agent.keys, handlers: { ...gw.devices.handlers(), [MT_LOG_GET]: env => handleLogGet(gw.agent.keys, gw.agent.log, env), ...Object.assign({}, ...spheres.map(s => s.handlers?.(gw) ?? {})),
       // the person's device answers a delegation request: signed mandates or a refusal
       [MT_SURFACE_ANSWER]: async env => {
         const b = (env.body ?? {}) as { id?: unknown; vp_token?: unknown; decline?: unknown };
@@ -128,7 +125,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
         return replyTo(gw.agent.keys, env, { type: MT_SURFACE_ANSWERED, body: { id: String(b.id ?? ''), ok: true } });
       } },
     // the person's device subscribes to requests: first the pending ones, then new ones the moment they appear
-    streams: { ...gw.delegates.streams(), [MT_SURFACE_WATCH]: (env, send) => {
+    streams: { [MT_SURFACE_WATCH]: (env, send) => {
       if (gw.ap2.device()?.did !== env.from) throw new Error('this is not the person\'s connected device');
       const pending = gw.ap2.pendingDelegations();
       send('ap2.surface.hello', { pending: pending.length });
@@ -140,9 +137,9 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
     routes: { '/mcp': needKey(mcp.fetch), '/confirm': confirmPage, '/surface/enroll': enroll, [AGENT_CARD_PATH]: a2a.card, [A2A_PATH]: needKey(a2a.rpc), '/accord.md': doc, '/': doc },
   });
   if (o.chain) await gw.connectChain(o.chain);
-  gw.delegates.register(o.delegateServices ?? []);
   base = `http://${srv.hostname}:${srv.port}`;
   gw.url = base;
+  if (o.chain) await gw.devices.start();
   return {
     ...srv,
     url: base,
