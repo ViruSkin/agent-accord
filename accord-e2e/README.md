@@ -97,7 +97,7 @@ All organizations get passports from the verifier and register with the indexers
     - `family.test.ts` — a family (ADR 0127): common money, a child's request, a refund to the purse, a common refrigerator, confirmations in the gateway
     - `enterprise.test.ts` — an enterprise (ADR 0128): purchases in its name, signatures, a new buyer, another limit, dismissal
     - `budget.test.ts` — budgets (ADR 0129): a department's part every period, the rest goes back, a manager offline, the end, a project of a family
-    - `house.test.ts` — a common house (ADR 0130): dues by shares, a rejected and an adopted motion, the money only to the chosen contractor, a stage of the works, a flat sold
+    - `house.test.ts` — a common house (ADR 0130): dues by shares, a rejected and an adopted motion, the money only to the chosen contractor, a stage of the works, a flat sold and the money moved out of sight, a late refund (ADR 0131)
     - `media.test.ts` — the "digital subscriptions" sphere (media/v0, ADR 0017)
     - `news.test.ts` — the "news" sphere (news/v0, ADR 0020)
     - `power.test.ts` — power of attorney: a purchase for the principal, a foreign sphere, revocation in the network, payment from the principal's funds, through the AI gateway (ADR 0096, 0097)
