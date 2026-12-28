@@ -11,16 +11,16 @@ const srv = startServer(ledger, 0, '127.0.0.1');
 afterAll(() => { srv.stop(true); rmSync(dir, { recursive: true, force: true }); });
 const ch = new HttpChannel(`http://127.0.0.1:${srv.port}`);
 
-// Выдуманный заказ: клиент платит мастеру; мастер страхует работу у гаранта; спор решает судья.
+// A made-up order: a client pays a craftsman; the craftsman insures the work with a guarantor; a judge decides the dispute.
 const client = generateKeyPair(), maker = generateKeyPair(), guarantor = generateKeyPair(), judge = generateKeyPair();
 const roles = { client: client.did, maker: maker.did, guarantor: guarantor.did, judge: judge.did };
 const ruling = { fact: 'ruling', by: 'judge' };
 const plan: EscrowPlan = { mode: 'escrow', ledger: ledger.did, payer: 'client', currency: 'XTS',
   payouts: [
     { to: 'maker', cap: 10000, amount_from: { fact: 'ruling', by: 'judge', field: 'maker' }, release: { any: [{ fact: 'done', by: 'client' }, ruling] } },
-    // взнос гаранту — из залога мастера
+    // the premium to the guarantor — from the craftsman's deposit
     { to: 'guarantor', cap: 300, release: { any: [{ fact: 'done', by: 'client' }, ruling] }, from_deposit: 'maker' },
-    // возмещение мастеру — из депозита гаранта, только по решению
+    // the indemnity to the craftsman — from the guarantor's deposit, only by a ruling
     { to: 'maker', cap: 8000, amount_from: { fact: 'ruling', by: 'judge', field: 'indemnity' }, release: ruling, cancel: { fact: 'done', by: 'client' }, from_deposit: 'guarantor' },
   ],
   refund_all: { all: [{ deadline: { ms: 3600_000 } }, { not: { deposited: { by: 'guarantor', min: 8000 } } }] } };
@@ -34,14 +34,14 @@ const fact = (k: KeyPair, a: Agreement, role: string, event: string, data: objec
 const bal = (k: KeyPair) => ledger.balance(k.did, 'XTS');
 for (const k of [client, maker, guarantor]) ledger.mint(k.did, 100_000, 'XTS');
 
-test('план с выплатами из залогов ролей проходит проверку; плательщик блокирует только свою часть', async () => {
+test('a plan with payouts from roles\' deposits passes the check; the payer locks only their own part', async () => {
   const a = deal();
   expect(planErrors(plan, a.offer)).toEqual([]);
   const e = await openEscrow(ch, client, ledger.did, a);
   expect(e.locked).toBe(10000);
 });
 
-test('без спора: взнос гаранту из залога мастера, депозит гаранта вернулся целиком', async () => {
+test('no dispute: the premium to the guarantor from the craftsman\'s deposit, the guarantor\'s deposit is returned in full', async () => {
   const c0 = bal(client), m0 = bal(maker), g0 = bal(guarantor);
   const a = deal();
   await openEscrow(ch, client, ledger.did, a);
@@ -54,23 +54,23 @@ test('без спора: взнос гаранту из залога масте�
   expect(bal(guarantor) - g0).toBe(300);
 });
 
-test('страховой случай: возмещение из депозита гаранта, клиенту — полный возврат', async () => {
+test('an insured event: the indemnity from the guarantor\'s deposit, a full refund to the client', async () => {
   const c0 = bal(client), m0 = bal(maker), g0 = bal(guarantor);
   const a = deal();
   await openEscrow(ch, client, ledger.did, a);
   await depositToEscrow(ch, maker, ledger.did, offerId(a.offer), 300, 'maker');
   await depositToEscrow(ch, guarantor, ledger.did, offerId(a.offer), 8000, 'guarantor');
-  // судья: мастеру из оплаты 0, возмещение 9000 (больше покрытия — будет 8000)
+  // the judge: 0 to the craftsman from the payment, an indemnity of 9000 (more than the cover — it will be 8000)
   const v = await fact(judge, a, 'judge', 'ruling', { maker: 0, indemnity: 9000 });
   expect(v.state).toBe('settled');
-  expect(bal(client) - c0).toBe(0);                  // клиент ничего не потерял
-  expect(bal(maker) - m0).toBe(8000 - 300);          // возмещение минус взнос
-  expect(bal(guarantor) - g0).toBe(300 - 8000);      // взнос минус возмещение
-  expect(v.closure?.shares).toEqual({ maker: 0 });   // страховые выплаты в справку не входят
+  expect(bal(client) - c0).toBe(0);                  // the client lost nothing
+  expect(bal(maker) - m0).toBe(8000 - 300);          // the indemnity minus the premium
+  expect(bal(guarantor) - g0).toBe(300 - 8000);      // the premium minus the indemnity
+  expect(v.closure?.shares).toEqual({ maker: 0 });   // insurance payouts are not part of the certificate
 });
 
-test('гарант не внёс депозит к сроку — полный возврат, залог мастера назад', async () => {
-  // отдельный леджер со своими часами
+test('the guarantor did not make a deposit by the deadline — a full refund, the craftsman\'s deposit goes back', async () => {
+  // a separate ledger with its own clock
   let t = Date.parse('2026-11-23T12:00:00Z');
   const d2 = dir + 'l2/';
   const l2 = await Ledger.init(d2, () => t);
