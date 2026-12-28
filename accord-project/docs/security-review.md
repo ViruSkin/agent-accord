@@ -135,8 +135,8 @@ Common to all:
 - Hidden reviews and the trust circle (spec 07), passport copy batches (spec 09).
 
 ### 6. The gateway for AI — `accord-gateway/src/`
-- Confirmation by the person: `server.ts`, `gateway.ts`. The owner's key is passed in the page address (`?token=`):
-  logs, browser history, `Referer`.
+- Confirmation by the person: `server.ts`, `gateway.ts`. The owner opens the page by a one-time link that is
+  exchanged for a cookie.
 - Can text from someone else's record make the agent show the person something other than what is being signed?
 - AP2 mandates: `ap2/mandates.ts`, `ap2/jose.ts` (algorithm substitution, a reference to another order).
 

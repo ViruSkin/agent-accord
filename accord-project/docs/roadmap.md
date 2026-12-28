@@ -14,7 +14,7 @@ Statuses: ⬜ not started · 🟨 in progress · ✅ done · ⏸ waiting on some
 
 ## Stage 1 — Protocol core ✅
 - ✅ Passports, accreditations, reviews, selective disclosure, unlinkable passport copies (ADR 0006, 0065)
-- ✅ Identity: key rotation to a pre-announced set (ADR 0022), employee keys for a single deal (ADR 0063)
+- ✅ Identity: key rotation to a pre-announced set, signed by a one-time hash key (ADR 0022, 0115), employee keys for a single deal (ADR 0063)
 - ✅ Power of attorney: a deal on someone else's behalf — by consent or by law, within spheres and roles, revocation on the network (ADR 0096); the principal's allowance — spending within an amount held by the network (ADR 0097); a representative on any side, including in the acceptance (ADR 0098); in the gateway for AI — with confirmation by the person
 - ✅ Records and the journal, private records in responses, journal mirrors (ADR 0029, 0073)
 - ✅ Quote, offer, agreement; the deal client in the core (ADR 0086); moving a deal to a new profile version (ADR 0050)
