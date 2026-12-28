@@ -1,16 +1,16 @@
 {
   "organization_claims": {
-    "legal_name": "ООО «Аптека-Пример»",
+    "legal_name": "Example Pharmacy LLC",
     "registration_number": "0000000000001",
-    "address": "г. Пример, ул. Липовая, 3"
+    "address": "3 Linden St, Exampleville"
   },
   "disclose": [
     "organization",
     "legal_name"
   ],
   "shop": {
-    "name": "Аптека-Пример",
-    "description": "Лекарства без рецепта — с доставкой и самовывозом, по рецепту — только самовывоз.",
+    "name": "Example Pharmacy",
+    "description": "Medicines without a prescription — delivery and pickup, with a prescription — pickup only.",
     "contacts": {
       "phone": "+0 000 000-00-02"
     },
@@ -22,9 +22,9 @@
   "locations": [
     {
       "code": "ph-1",
-      "name": "Аптека на Липовой",
+      "name": "Pharmacy on Linden Street",
       "kind": "store",
-      "address": "ул. Липовая, 3",
+      "address": "3 Linden St",
       "geo": {
         "lat_e6": 55758000,
         "lon_e6": 37632000
@@ -35,8 +35,8 @@
   "listings": [
     {
       "product_code": "paracetamol-500-20",
-      "title": "Парацетамол 500 мг, 20 таблеток",
-      "brand": "Пример-Фарм",
+      "title": "Paracetamol 500 mg, 20 tablets",
+      "brand": "Example Pharma",
       "category": "pharmacy.otc",
       "sale_unit": "piece",
       "variants": [
@@ -66,8 +66,8 @@
     },
     {
       "product_code": "amoxicillin-500-16",
-      "title": "Амоксициллин 500 мг, 16 капсул",
-      "brand": "Пример-Фарм",
+      "title": "Amoxicillin 500 mg, 16 capsules",
+      "brand": "Example Pharma",
       "category": "pharmacy.rx",
       "sale_unit": "piece",
       "fulfillment": [
@@ -109,8 +109,8 @@
     },
     {
       "product_code": "metformin-850-60",
-      "title": "Метформин 850 мг, 60 таблеток",
-      "brand": "Пример-Фарм",
+      "title": "Metformin 850 mg, 60 tablets",
+      "brand": "Example Pharma",
       "category": "pharmacy.rx",
       "sale_unit": "piece",
       "fulfillment": [

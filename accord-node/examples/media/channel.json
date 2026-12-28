@@ -1,22 +1,22 @@
 {
   "organization_claims": {
-    "legal_name": "ИП Автор Пример",
+    "legal_name": "Example Author, sole proprietor",
     "registration_number": "0000000000006",
-    "address": "г. Пример"
+    "address": "Exampleville"
   },
   "disclose": [
     "organization",
     "legal_name"
   ],
   "card": {
-    "name": "Канал автора «Пример»",
+    "name": "Example Author's Channel",
     "kind": "channel",
-    "description": "Закрытые посты для подписчиков"
+    "description": "Private posts for subscribers"
   },
   "plans": [
     {
       "id": "channel",
-      "title": "Подписка на канал",
+      "title": "Channel subscription",
       "period_days": 30,
       "price": {
         "amount": 29900,

@@ -1,13 +1,13 @@
-// Командная строка арендодателя (профиль rental/v0): парк, акты, выдача и приём, претензия.
-//   bun examples/rental/owner-cli.ts unit-add --data <папка> --registry <did>=<url> --plate "ภก 1001" --vin … --model "Honda Click 125"
+// Owner's command line (profile rental/v0): fleet, acts, handover and return, damage claim.
+//   bun examples/rental/owner-cli.ts unit-add --data <folder> --registry <did>=<url> --plate "ภก 1001" --vin … --model "Honda Click 125"
 //        --kind scooter --category A --per-day 25000 --deposit 300000 --at 7891000,98301000 [--currency RUB]
-//   bun examples/rental/owner-cli.ts publish  --data <папка> --indexer <did> --name "…" --owner-kind company|private
-//   bun examples/rental/owner-cli.ts rentals  --data <папка>
-//   bun examples/rental/owner-cli.ts act-handover <id> --data <папка> [--odometer 12340 --fuel 100 --photos h1,h2]
-//   bun examples/rental/owner-cli.ts act-return <id> --data <папка> [--odometer … --fuel …]
-// Выдача и приём по акту — встреча с арендатором по ближнему каналу с устройства арендодателя (RentalOwner.handOver,
+//   bun examples/rental/owner-cli.ts publish  --data <folder> --indexer <did> --name "…" --owner-kind company|private
+//   bun examples/rental/owner-cli.ts rentals  --data <folder>
+//   bun examples/rental/owner-cli.ts act-handover <id> --data <folder> [--odometer 12340 --fuel 100 --photos h1,h2]
+//   bun examples/rental/owner-cli.ts act-return <id> --data <folder> [--odometer … --fuel …]
+// Handover and return by the act are a meeting with the renter over the near channel from the owner's device (RentalOwner.handOver,
 // takeBack; ADR 0026).
-//   bun examples/rental/owner-cli.ts damage <id> --text "…" --data <папка>
+//   bun examples/rental/owner-cli.ts damage <id> --text "…" --data <folder>
 import { parseArgs } from 'node:util';
 import { HttpChannel, applyForCredential, awaitCredential, selectDisclosures, generateKeyPair, hashId, type Did, type HashId } from 'accord-core';
 import { Node } from '../../src/index.ts';
@@ -23,7 +23,7 @@ const node = await Node.open(dir);
 const owner = new RentalOwner(node, { chains: [], arbiters: [], ...(o['day-ms'] ? { day_ms: Number(o['day-ms']) } : {}) });
 for (const u of loadUnits(dir)) owner.addUnit(u);
 const photos = () => (o.photos ? o.photos.split(',') : [1, 2, 3, 4].map(i => hashId({ photo: i, at: Date.now(), id })));
-const chain = async () => { const c = node.config().chain; if (!c) throw new Error('узел не подключён к сети'); await node.connectChain(c); };
+const chain = async () => { const c = node.config().chain; if (!c) throw new Error('the node is not connected to the network'); await node.connectChain(c); };
 const show = (a: Act) => console.log(JSON.stringify(a, null, 2));
 try {
   switch (cmd) {
@@ -33,21 +33,21 @@ try {
       const app = await applyForCredential(new HttpChannel(ru), keys, rd, { kind: 'vehicle', claims: { vin: o.vin!, country: 'TH', plate: o.plate!, model: o.model!, category: o.category!, keeper: node.did,
         inspection_until: new Date(Date.now() + 180 * 86_400_000).toISOString() } });
       const r = app.credential ? app : await awaitCredential(ru, keys, rd, app.id);
-      if (!r.credential || !r.disclosures) throw new Error(`паспорт транспорта не выдан: ${r.reason ?? r.status}`);
+      if (!r.credential || !r.disclosures) throw new Error(`vehicle passport not issued: ${r.reason ?? r.status}`);
       const [lat, lon] = o.at!.split(',').map(Number);
       const cur = o.currency ?? 'RUB';
       saveUnit(dir, { plate: o.plate!, keys, bundle: { credential: r.credential, disclosures: selectDisclosures(r.disclosures, ['vehicle', 'plate', 'model', 'category', 'inspection_until', 'keeper', 'anchor']) },
         kind: o.kind as 'scooter', category: o.category as 'A', model: o.model!, per_day: { amount: Number(o['per-day']), currency: cur }, deposit: { amount: Number(o.deposit), currency: cur }, location: { lat_e6: lat!, lon_e6: lon! } });
-      console.log(`в парке: ${o.plate}, паспорт до ${r.credential.expires_at}`);
+      console.log(`in the fleet: ${o.plate}, passport until ${r.credential.expires_at}`);
       break;
     }
-    case 'publish': await publishFleet(owner, o.indexer as Did, { name: o.name ?? 'Прокат', kind: (o['owner-kind'] ?? 'company') as 'company' }); node.stopIndexers(); console.log(`опубликовано: ${owner.units.size} ед.`); break;
+    case 'publish': await publishFleet(owner, o.indexer as Did, { name: o.name ?? 'Rental', kind: (o['owner-kind'] ?? 'company') as 'company' }); node.stopIndexers(); console.log(`published: ${owner.units.size} vehicles`); break;
     case 'rentals': for (const d of node.deals().deals().filter(x => x.agreement.offer.profile === PROFILE)) console.log(`${d.id}  ${d.status}  ${d.updated_at}`); break;
     case 'act-handover': show(owner.handoverAct(id as HashId, { photos: photos(), odometer_km: Number(o.odometer ?? 10_000), fuel_pct: Number(o.fuel ?? 100) })); break;
     case 'act-return': show(owner.returnAct(id as HashId, { photos: photos(), odometer_km: Number(o.odometer ?? 10_100), fuel_pct: Number(o.fuel ?? 80) })); break;
-    case 'hand': case 'take': console.error('встреча подтверждается по ближнему каналу (Bluetooth LE, NFC) с устройства арендодателя рядом с арендатором, а не из командной строки (ADR 0026)'); process.exit(2);
-    case 'damage': { await chain(); const r = await owner.claimDamage(id as HashId, o.text ?? 'повреждение', photos()); console.log(r.ok ? `претензия в блоке ${r.height}` : `отказ: ${r.error}`); process.exit(r.ok ? 0 : 1); }
-    default: console.log('команды: unit-add | publish | rentals | act-handover | act-return | damage'); if (cmd) process.exit(2);
+    case 'hand': case 'take': console.error('the meeting is confirmed over the near channel (Bluetooth LE, NFC) from the owner\'s device next to the renter, not from the command line (ADR 0026)'); process.exit(2);
+    case 'damage': { await chain(); const r = await owner.claimDamage(id as HashId, o.text ?? 'damage', photos()); console.log(r.ok ? `claim in block ${r.height}` : `refused: ${r.error}`); process.exit(r.ok ? 0 : 1); }
+    default: console.log('commands: unit-add | publish | rentals | act-handover | act-return | damage'); if (cmd) process.exit(2);
   }
-} catch (e) { console.error('ошибка:', (e as Error).message); process.exit(1); }
+} catch (e) { console.error('error:', (e as Error).message); process.exit(1); }
 process.exit(0);

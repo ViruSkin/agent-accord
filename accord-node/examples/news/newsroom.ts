@@ -1,8 +1,8 @@
-// Пример: источник новостей на узле организации (ADR 0020) — редакция, пресс-служба, городская служба. Факты и материалы —
-// записи журнала узла по схеме news индексатора. Правка — новая запись с тем же code (старая остаётся в журнале и видна),
-// отзыв — запись со статусом withdrawn и причиной. Подписчики получают всё сразу: индексатор и агенты подписаны на журнал.
-// Источник видит отклики о своих записях (подписка на запрос у индексатора) и отвечает от своего имени; партнёрам
-// отдаёт записи заранее под эмбарго.
+// Example: a news source on an organization's node (ADR 0020) — a newsroom, a press office, a city service. Facts and stories are
+// records of the node's journal by the indexer's news schema. A correction is a new record with the same code (the old one stays in the journal and is visible),
+// a withdrawal is a record with the status withdrawn and a reason. Subscribers get everything at once: the indexer and agents are subscribed to the journal.
+// The source sees responses to its records (a query subscription at the indexer) and answers in its own name; it gives records
+// to partners in advance under embargo.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -17,65 +17,65 @@ import type { MediaService } from '../media/media-service.ts';
 type Partner = { did: Did; url: string };
 type Scheduled = { at: string; kind: 'fact' | 'story'; body: Fact | Story; partners?: Partner[] };
 
-/** Эмбарго: источник заранее отдаёт партнёру запись, запечатанную для него, со сроком; в срок — запись в журнале и весть партнёрам. */
+/** Embargo: the source gives a partner a record in advance, sealed for them, with a release time; on time — the record is in the journal and partners get a notice. */
 export const MT_NEWS_EMBARGO = 'news.embargo';
 export const MT_NEWS_EMBARGO_LIFTED = 'news.embargo.lifted';
 export const MT_NEWS_ACK = 'news.ack';
-/** Что лежит у партнёра до срока. */
+/** What a partner holds before the release time. */
 export interface Embargoed { from: Did; code: string; kind: 'fact' | 'story'; at: string; body: Fact | Story; got_at: string }
-/** Отклик о записи источника — как его видит сам источник. */
+/** A response to the source's record — as the source itself sees it. */
 export interface ResponseSeen { id: RecordId; type: string; author: Did; claims: Record<string, Json>; body: Record<string, Json>; at: string }
 
-/** Что раскрывает редакция индексатору: организация, название и номер (по номеру — одна редакция, сколько бы узлов ни было). */
+/** What a newsroom discloses to the indexer: organization, name and number (by the number it is one newsroom, however many nodes it has). */
 export const NEWSROOM_DISCLOSE = ['organization', 'legal_name', 'registration_number'];
 
 export class Newsroom {
-  /** shop — продажа платных материалов: та же покупка навсегда, что у цифровых сервисов (ADR 0017). */
+  /** shop — selling paid stories: the same purchase forever as with digital services (ADR 0017). */
   constructor(readonly node: Node, readonly indexer: Did, readonly shop?: MediaService) {}
 
   private async latest(type: string, code: string): Promise<SignedRecord | null> {
     return (await this.node.log.list()).filter(r => r.type === type && (r.body as { code?: string }).code === code).at(-1) ?? null;
   }
-  /** Карточка источника (одна, code 'card'): с неё начинается журнал, по ней источник находят. */
+  /** The source's profile (one, code 'card'): the journal starts with it, the source is found by it. */
   card(c: Omit<SourceCard, 'code'>) { return this.put(SOURCE, { code: 'card', ...c }); }
 
   private async put(type: string, body: Fact | Story | SourceCard | Translation) { return this.node.publish(this.indexer, SCHEMA, type, body as never); }
 
-  /** Сообщить факт. happened_at по умолчанию — сейчас. */
+  /** Report a fact. happened_at is now by default. */
   report(f: Omit<Fact, 'status' | 'happened_at'> & { happened_at?: string }) {
     return this.put(FACT, { ...f, happened_at: f.happened_at ?? new Date().toISOString(), status: 'published' } as Fact);
   }
-  /** Материал: подача фактов (репортаж, разбор, мнение) со ссылками на них. */
+  /** Story: a presentation of facts (report, analysis, opinion) with links to them. */
   publishStory(s: Omit<Story, 'status'>) { return this.put(STORY, { ...s, status: 'published' }); }
 
   /**
-   * Платный материал: в журнал — вступление и цена, полный текст продаёт источник. Купивший получает именной доступ
-   * навсегда; текст — по свежему коду владения (пересланный чужой код не сработает).
+   * Paid story: the journal has the introduction and the price, the source sells the full text. The buyer gets access bound to a person,
+   * forever; the text — for a fresh holder proof (someone else's forwarded proof does not work).
    */
   publishPaid(s: Omit<Story, 'status' | 'price'> & { price: { amount: number; currency: string }; full: string }) {
-    if (!this.shop) throw new Error('у источника нет продажи материалов');
+    if (!this.shop) throw new Error('the source does not sell stories');
     const { full, ...story } = s;
     this.shop.data.items = [...this.shop.data.items.filter(i => i.code !== s.code), { code: s.code, title: s.title, kind: 'article', price: s.price, rental_hours: null, in_subscription: true, content: full }];
     return this.put(STORY, { ...story, status: 'published' });
   }
 
-  /** Перевод записи (своей или чужой): переводчик подписывает свой текст. */
+  /** Translation of a record (own or someone else's): the translator signs their text. */
   translate(t: Translation) { return this.put(TRANSLATION, t); }
 
-  // ---------- отложенная публикация: разовый триггер ровно в срок ----------
+  // ---------- delayed publication: a one-shot trigger exactly on time ----------
   private sPath() { return join(this.node.dir, 'news-scheduled.json'); }
   private scheduled(): Scheduled[] { return existsSync(this.sPath()) ? JSON.parse(readFileSync(this.sPath(), 'utf8')) as Scheduled[] : []; }
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private published = new Set<(r: SignedRecord) => void>();
-  /** Узнать, что отложенная запись вышла. */
+  /** Learn that a delayed record is out. */
   onPublished(fn: (r: SignedRecord) => void): () => void { this.published.add(fn); return () => this.published.delete(fn); }
-  /** Опубликовать не раньше at: запись ложится в журнал в этот момент, не раньше (до срока её нет нигде). */
+  /** Publish no earlier than at: the record goes into the journal at that moment, not earlier (before that it is nowhere). */
   schedule(at: string, kind: 'fact' | 'story', body: Omit<Fact, 'status'> | Omit<Story, 'status'>, partners: Partner[] = []) {
     const s: Scheduled = { at, kind, body: { ...body, status: 'published' } as Fact | Story, ...(partners.length ? { partners } : {}) };
     writeFileSync(this.sPath(), JSON.stringify([...this.scheduled(), s], null, 2));
     this.arm(s);
   }
-  /** После запуска узла: снова поставить триггеры (просроченные — выйдут сразу). */
+  /** After the node starts: set the triggers again (overdue ones go out at once). */
   resume() { for (const s of this.scheduled()) this.arm(s); }
   stop() { for (const t of this.timers) clearTimeout(t); this.timers.clear(); for (const w of this.watches) w.close(); this.watches = []; }
   private arm(s: Scheduled) {
@@ -90,23 +90,23 @@ export class Newsroom {
     for (const fn of this.published) { try { fn(r); } catch { /* */ } }
     for (const p of s.partners ?? []) {
       try { await request(new HttpChannel(p.url), this.node.keys, createEnvelope(this.node.keys, { to: p.did, type: MT_NEWS_EMBARGO_LIFTED, body: { record: r } as unknown as Json }), MT_NEWS_ACK); }
-      catch (e) { console.error(`партнёр ${p.did} не получил весть о выходе: ${(e as Error).message}`); }
+      catch (e) { console.error(`partner ${p.did} did not get the release notice: ${(e as Error).message}`); }
     }
   }
 
-  // ---------- эмбарго: партнёры получают запись заранее ----------
+  // ---------- embargo: partners get a record in advance ----------
   /**
-   * Отложенная публикация, но партнёры (другие редакции, переводчики) получают запись сейчас — запечатанной каждому
-   * отдельно и подписанной источником: успеют подготовить перевод или свой материал. В срок запись выходит в журнале,
-   * и каждому партнёру приходит весть с самой подписанной записью — он публикует подготовленное в ту же секунду.
-   * Эмбарго — договорённость: кому отдано, источник знает точно, копия у партнёра подписана и запечатана только для него.
+   * Delayed publication, but partners (other newsrooms, translators) get the record now — sealed for each one
+   * separately and signed by the source: they have time to prepare a translation or their own story. On time the record goes out in the journal,
+   * and each partner gets a notice with the signed record itself — it publishes what it prepared the same second.
+   * An embargo is an arrangement: the source knows exactly who got the record, a partner's copy is signed and sealed only for them.
    */
   async embargo(at: string, kind: 'fact' | 'story', body: Omit<Fact, 'status'> | Omit<Story, 'status'>, partners: Partner[]) {
     const out: { partner: Did; ok: boolean; error?: string }[] = [];
     const full = { ...body, status: 'published' } as Fact | Story;
     for (const p of partners) {
       try {
-        await fetchLog(new HttpChannel(p.url), this.node.keys, p.did);          // журнал партнёра: подписи — и его ключи шифрования
+        await fetchLog(new HttpChannel(p.url), this.node.keys, p.did);          // the partner's journal: signatures — and its encryption keys
         const sealed = await seal({ code: body.code, kind, at, body: full } as unknown as Json, [p.did]);
         await request(new HttpChannel(p.url), this.node.keys, createEnvelope(this.node.keys, { to: p.did, type: MT_NEWS_EMBARGO, body: { sealed } as unknown as Json }), MT_NEWS_ACK);
         out.push({ partner: p.did, ok: true });
@@ -118,28 +118,28 @@ export class Newsroom {
 
   private ePath() { return join(this.node.dir, 'news-embargoed.json'); }
   private pPath() { return join(this.node.dir, 'news-prepared.json'); }
-  /** Что лежит у нас под эмбарго других источников. */
+  /** What we hold under other sources' embargo. */
   embargoed(): Embargoed[] { return existsSync(this.ePath()) ? JSON.parse(readFileSync(this.ePath(), 'utf8')) as Embargoed[] : []; }
   private prepared(): { from: Did; code: string; t: Omit<Translation, 'of'> }[] { return existsSync(this.pPath()) ? JSON.parse(readFileSync(this.pPath(), 'utf8')) : []; }
   private embargoListeners = new Set<(e: Embargoed) => void>();
   onEmbargo(fn: (e: Embargoed) => void): () => void { this.embargoListeners.add(fn); return () => this.embargoListeners.delete(fn); }
   private liftedListeners = new Set<(x: { from: Did; code: string; record: SignedRecord; published: SignedRecord[] }) => void>();
-  /** Источник опубликовал запись под эмбарго; published — что мы выпустили следом (подготовленные переводы). */
+  /** A source published a record that was under embargo; published — what we released after it (prepared translations). */
   onLifted(fn: (x: { from: Did; code: string; record: SignedRecord; published: SignedRecord[] }) => void): () => void { this.liftedListeners.add(fn); return () => this.liftedListeners.delete(fn); }
-  /** Подготовить перевод записи под эмбарго: выйдет сам, как только источник опубликует оригинал (по его вести, не по таймеру). */
+  /** Prepare a translation of a record under embargo: it goes out by itself as soon as the source publishes the original (on its notice, not by a timer). */
   prepareTranslation(from: Did, code: string, t: Omit<Translation, 'of'>) {
-    if (!this.embargoed().some(e => e.from === from && e.code === code)) throw new Error('такой записи под эмбарго у нас нет');
+    if (!this.embargoed().some(e => e.from === from && e.code === code)) throw new Error('we have no such record under embargo');
     writeFileSync(this.pPath(), JSON.stringify([...this.prepared(), { from, code, t }], null, 2));
   }
 
-  /** Сообщения партнёру: запись под эмбарго и весть о выходе. Подключаются к серверу узла рядом с остальными. */
+  /** Messages to a partner: a record under embargo and a release notice. Connected to the node's server next to the others. */
   handlers(): Record<string, MessageHandler> {
     return {
       [MT_NEWS_EMBARGO]: async env => {
         const s = (env.body as { sealed?: unknown } | null)?.sealed;
-        if (!isSealed(s)) throw new AccordError('bad_request', 'sealed: запечатанная запись');
+        if (!isSealed(s)) throw new AccordError('bad_request', 'sealed: a sealed record');
         const x = await unseal(s as Sealed, this.node.keys) as unknown as { code: string; kind: 'fact' | 'story'; at: string; body: Fact | Story };
-        if (typeof x?.code !== 'string' || x.body?.code !== x.code || Number.isNaN(Date.parse(x.at))) throw new AccordError('bad_request', 'запись под эмбарго: { code, kind, at, body }');
+        if (typeof x?.code !== 'string' || x.body?.code !== x.code || Number.isNaN(Date.parse(x.at))) throw new AccordError('bad_request', 'record under embargo: { code, kind, at, body }');
         const e: Embargoed = { from: env.from, code: x.code, kind: x.kind, at: x.at, body: x.body, got_at: new Date().toISOString() };
         writeFileSync(this.ePath(), JSON.stringify([...this.embargoed().filter(y => !(y.from === e.from && y.code === e.code)), e], null, 2));
         for (const fn of this.embargoListeners) { try { fn(e); } catch { /* */ } }
@@ -148,7 +148,7 @@ export class Newsroom {
       [MT_NEWS_EMBARGO_LIFTED]: async env => {
         const r = (env.body as { record?: SignedRecord } | null)?.record;
         const v = verifyRecord(r);
-        if (!v.ok || r!.author !== env.from) throw new AccordError('bad_request', 'весть о выходе: подписанная запись самого источника');
+        if (!v.ok || r!.author !== env.from) throw new AccordError('bad_request', 'release notice: a signed record of the source itself');
         const code = (r!.body as { code?: string }).code;
         const e = this.embargoed().find(y => y.from === env.from && y.code === code);
         if (!e) return replyTo(this.node.keys, env, { type: MT_NEWS_ACK, body: { ok: true } });
@@ -163,18 +163,18 @@ export class Newsroom {
     };
   }
 
-  // ---------- отклики о своих записях ----------
+  // ---------- responses to own records ----------
   private watches: StreamSubscription[] = [];
   private rPath() { return join(this.node.dir, 'news-responses.jsonl'); }
-  /** Отклики о записях источника, которые уже пришли (хранит сам источник — показать у себя на сайте, ответить). */
+  /** Responses to the source's records that have already arrived (kept by the source itself — to show on its site, to answer). */
   responses(about?: RecordId): ResponseSeen[] {
     if (!existsSync(this.rPath())) return [];
     const all = readFileSync(this.rPath(), 'utf8').split('\n').filter(Boolean).map(x => JSON.parse(x) as ResponseSeen);
     return about ? all.filter(x => x.body.about === about) : all;
   }
   /**
-   * Подписка на отклики о своих записях у индексатора: комментарии, реакции, проверки приходят в момент приёма.
-   * Каждый отклик источник проверяет сам (подпись, что подходит под запрос) и складывает к себе.
+   * A subscription at the indexer to responses to own records: comments, reactions, checks arrive at the moment of admission.
+   * The source checks each response itself (signature, that it fits the query) and keeps it.
    */
   async watchResponses(fn?: (r: ResponseSeen) => void): Promise<void> {
     const ix = this.node.indexer(this.indexer);
@@ -195,22 +195,22 @@ export class Newsroom {
     }
     await Promise.all(ready);
   }
-  /** Ответ редакции на комментарий о её записи — обычный комментарий от имени источника (агент покажет «от источника»). */
+  /** The newsroom's answer to a comment on its record — an ordinary comment in the source's name (the agent shows "from the source"). */
   reply(to: ResponseSeen, text: string) {
-    if (to.type !== RT_COMMENT || to.body.about_author !== this.node.keys.did) throw new Error('отвечать — на комментарий о своей записи');
+    if (to.type !== RT_COMMENT || to.body.about_author !== this.node.keys.did) throw new Error('you can only answer a comment on your own record');
     return this.node.publish(this.indexer, RESPONSES_SCHEMA_NAME, RT_COMMENT, { about: to.body.about, about_author: this.node.keys.did, text, parent: to.id } as unknown as Json);
   }
 
-  /** Исправить: новая версия с пометкой, что изменено. */
+  /** Correct: a new version with a note on what was changed. */
   async correct(type: typeof FACT | typeof STORY, code: string, patch: Partial<Fact & Story>, note: string) {
     const last = await this.latest(type, code);
-    if (!last) throw new Error(`нет записи ${code}`);
+    if (!last) throw new Error(`no record ${code}`);
     return this.put(type, { ...(last.body as unknown as Fact & Story), ...patch, status: 'published', note });
   }
-  /** Отозвать: запись остаётся в истории, но помечена отозванной с причиной. */
+  /** Withdraw: the record stays in the history but is marked withdrawn with a reason. */
   async withdraw(type: typeof FACT | typeof STORY, code: string, reason: string) {
     const last = await this.latest(type, code);
-    if (!last) throw new Error(`нет записи ${code}`);
+    if (!last) throw new Error(`no record ${code}`);
     return this.put(type, { ...(last.body as unknown as Fact & Story), status: 'withdrawn', note: reason });
   }
 }

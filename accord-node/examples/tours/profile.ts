@@ -1,20 +1,20 @@
-// Профиль tours/v0 (accord-protocol/spec/domains/tours): групповые экскурсии и туры с порогом участников. Каждый
-// турист — своя сделка с гидом; все сделки ссылаются на группу сети: в момент решения сеть считает допущенные гидом
-// оплаты — набралось не меньше min, и деньги гиду по явке встречей; не набралось — всем всё назад само. ADR 0088
-// Одинаков у обеих сторон: копии в accord-node/examples/tours и accord-agent/examples/tours.
+// Profile tours/v0 (accord-protocol/spec/domains/tours): group excursions and trips with a participant threshold. Each
+// tourist has a separate deal with the guide; all deals refer to a network group: at the moment of decision the network counts the payments
+// admitted by the guide — at least min reached, and the money goes to the guide on check-in by meeting; not reached — everything goes back to everyone by itself. ADR 0088
+// The same for both sides: copies in accord-node/examples/tours and accord-agent/examples/tours.
 import { canonicalBytes, toB64u, type Did, type Json, type Cond } from 'accord-core';
 import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'tours/v0';
 export interface Money { amount: number; currency: string }
 
-/** Тур: время по часам сети (мс от эпохи). decide_at — момент решения «набралась ли группа», до начала. */
+/** Trip: times by network time (ms since the epoch). decide_at — the moment of deciding whether the group is complete, before the start. */
 export interface Trip { code: string; title: string; place: string; starts_at: number; ends_at: number; decide_at: number; price: Money; min: number; max: number }
 
 /**
- * План туриста: оплата гиду — когда группа набралась и турист пришёл (встреча по ближнему каналу). Всё назад —
- * группа не набралась (или сделку не допустили), гид отменил до встречи, турист отказался до решения, к концу тура
- * встречи не было.
+ * Tourist's plan: payment to the guide — when the group is complete and the tourist came (meeting over the near channel). Everything back —
+ * the group is not complete (or the deal was not admitted), the guide cancelled before the meeting, the tourist withdrew before the decision, there was
+ * no meeting by the end of the trip.
  */
 export function tourPlan(p: { group: string; end_at: number }): PlanPublic {
   const reached: Cond = { group: { id: p.group, outcome: 'reached' } }, failed: Cond = { group: { id: p.group, outcome: 'failed' } };
@@ -28,6 +28,6 @@ export function tourPlan(p: { group: string; end_at: number }): PlanPublic {
 }
 export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
 
-/** Котировка гида на одно место: тур, цена, группа сети, ключ сделки и адрес. */
+/** The guide's quote for one seat: trip, price, network group, deal key and address. */
 export interface TourQuoteTerms { trip: Trip; group: string; hold: string; deal_key: Did; pay_to: ShieldedAddress }
 export interface TourPayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }

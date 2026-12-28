@@ -1,6 +1,6 @@
-// Пример узла такси — машина (ADR 0012, профиль taxi/v0). Держит присутствие у индексатора такси по сокету,
-// отвечает на заказы рядом (тариф или торг), выдаёт котировку со сменой водителя и паспортом машины,
-// соглашается только по плану профиля, вносит залог неустойки, сообщает «подал», «посадка» (встреча с телефоном пассажира по ближнему каналу), «высадил».
+// Example of a taxi node — a car (ADR 0012, profile taxi/v0). Keeps its presence at the taxi indexer over a socket,
+// responds to nearby ride requests (tariff or haggling), gives a quote with the driver's shift and the car passport,
+// accepts only by the profile's plan, makes the penalty deposit, reports "arrived", "boarding" (a meeting with the passenger's phone over the near channel), "dropped off".
 import {
   offerId, seal, unseal, subscribeStream, request, createEnvelope, HttpChannel, AccordError, selectDisclosures, distanceM,
   type Did, type Json, type Offer, type StreamSubscription, type HashId, type StreamHandler, type ArbiterFeeCap, type Quote,
@@ -19,39 +19,39 @@ export interface CarOptions {
   class: string;
   seats: number;
   policy?: TaxiPolicy;
-  /** Торг: цену пассажира машина принимает, если она не ниже этой доли своего тарифа (базисные пункты), иначе называет свою. */
+  /** Haggling: the car accepts the passenger's price if it is not below this share of its tariff (basis points), otherwise it names its own. */
   bid_floor_bp?: number;
-  /** Скорость подачи для времени подачи, м/с. */
+  /** Speed on the way to pickup, used for the pickup ETA, m/s. */
   speed_mps?: number;
-  /** Сдвиг к обещанному времени подачи, с: машина может обещать честно или «я рядом» (для сценариев). */
+  /** Offset to the promised pickup ETA, s: the car may promise honestly or say "I am nearby" (for scenarios). */
   eta_bias_s?: number;
-  /** Не меньше стольких секунд до подачи (по умолчанию 60). */
+  /** At least this many seconds to pickup (60 by default). */
   min_eta_s?: number;
-  /** Каких арбитров машина принимает (живой список — по журналам доверенных аккредиторов). */
+  /** Which arbiters the car accepts (a live list — by the journals of trusted accreditors). */
   arbiters?: Did[];
   arbiter_fee_cap?: ArbiterFeeCap;
   require_arbiter?: boolean;
-  /** Платное ожидание после бесплатного (ADR 0044). */
+  /** Paid waiting after the free one (ADR 0044). */
   paid_wait?: PaidWait;
-  /** За сколько до предзаказа машина перестаёт брать заказы и едет к пассажиру (по умолчанию 30 мин). */
+  /** How long before a pre-order the car stops taking requests and drives to the passenger (30 min by default). */
   preorder_lead_ms?: number;
-  /** Счётчик накручивает (базисные пункты) — для сценариев. */
+  /** The meter overcounts (basis points) — for scenarios. */
   meter_bias_bp?: number;
   log?: (s: string) => void;
 }
 
-/** Плата арбитра поездки — из его котировки в соглашении; null — без арбитра. */
+/** The arbiter's fee for the ride — from their quote in the agreement; null — without an arbiter. */
 export function arbiterFee(offer: Offer): number | null {
   const arb = offer.roles.arbiter;
   const q = arb ? ((offer.terms as Record<string, Json>).arbiter_quotes as unknown as Quote[] | undefined)?.find(x => x.issuer === arb) : undefined;
   return q ? ((q.terms as Record<string, Json>).fee as unknown as Money).amount : null;
 }
 
-/** Что машина раскрывает о себе в котировке: из паспорта vehicle. */
+/** What the car discloses about itself in a quote: from the vehicle passport. */
 export const VEHICLE_CLAIMS = ['vehicle', 'plate', 'model', 'color', 'taxi_permit', 'inspection_until', 'anchor', 'autonomous'];
 
 interface Bid { passenger: Did; price: Money; eta_s: number; distance_m: number; request: string; fare: FareT; meter: boolean; at?: string; duration_s: number }
-/** Поездка по счётчику: пробег от посадки по движению машины. */
+/** A metered ride: mileage from boarding by the car's movement. */
 interface Ride { meter: boolean; boarded: boolean; dist: number }
 
 export class Car {
@@ -66,34 +66,34 @@ export class Car {
   get did(): Did { return this.node.did; }
   private log(s: string) { this.opts.log?.(s); }
 
-  /** Цена по тарифу за расстояние маршрута. */
+  /** Price by the tariff for the route distance. */
   priceFor(distance_m: number): number { return tariffPrice(this.opts.tariff, distance_m); }
-  /** Предзаказы: время подачи по каждой сделке; разовые триггеры «пора ехать». */
+  /** Pre-orders: pickup time for each deal; one-shot triggers "time to go". */
   private preorders = new Map<HashId, number>();
   private timers = new Map<HashId, ReturnType<typeof setTimeout>>();
   private rides = new Map<HashId, Ride>();
   private get lead() { return this.opts.preorder_lead_ms ?? 30 * 60_000; }
-  /** Успеет ли машина сделать поездку с from по to и не опоздать на предзаказы. */
+  /** Whether the car can make a ride between the points from and to and not be late for its pre-orders. */
   private fits(from: number, to: number) { return [...this.preorders.values()].every(at => to + this.lead <= at || from >= at + this.lead); }
 
-  /** Паспорт машины с раскрытыми утверждениями — для индексатора и котировок. */
+  /** The car passport with disclosed claims — for the indexer and quotes. */
   vehicle(): BundleT {
     const c = this.node.credentialState();
-    if (!c?.credential || !c.disclosures) throw new Error('у машины нет паспорта');
+    if (!c?.credential || !c.disclosures) throw new Error('the car has no passport');
     return { credential: c.credential, disclosures: selectDisclosures(c.disclosures, VEHICLE_CLAIMS) };
   }
 
-  /** Водитель заступил на смену (или беспилотник: смены нет). */
+  /** The driver started a shift (or a driverless car: no shift). */
   setShift(s: Shift | null) { this.shift = s; }
 
-  /** Выйти на линию: постоянное соединение с индексатором такси. Закрылось — машины нет в поиске. */
+  /** Go on duty: a persistent connection to the taxi indexer. If it closes, the car is not in search. */
   async goOnline(indexer: { did: Did; url: string }): Promise<void> {
     this.indexer = indexer;
     const url = this.node.config().public_url;
-    if (!url) throw new Error('не задан public_url машины');
+    if (!url) throw new Error('the car\'s public_url is not set');
     const sub = subscribeStream(indexer.url, this.node.keys, indexer.did, 'taxi.presence',
       { url, cell: cellOf(this.position), status: this.status, class: this.opts.class, seats: this.opts.seats, vehicle: this.vehicle() as unknown as Json },
-      { onEvent: env => { if (env.type === 'taxi.order') void this.onOrder(env.body as Record<string, Json>).catch(e => this.log(`заказ: ${(e as Error).message}`)); } });
+      { onEvent: env => { if (env.type === 'taxi.order') void this.onOrder(env.body as Record<string, Json>).catch(e => this.log(`request: ${(e as Error).message}`)); } });
     this.presence = sub;
     await sub.ready;
   }
@@ -103,7 +103,7 @@ export class Car {
     if (!this.indexer || !this.presence) return;
     await request(new HttpChannel(this.indexer.url), this.node.keys, createEnvelope(this.node.keys, { to: this.indexer.did, type: 'taxi.presence.update', body }), 'taxi.ok');
   }
-  /** Машина переехала: пассажирам текущих поездок — сразу, индексатору — только если сменилась клетка. Без таймеров. */
+  /** The car moved: passengers of current rides learn it at once, the indexer — only if the cell changed. No timers. */
   async moveTo(g: Geo) {
     const was = cellOf(this.position), from = this.position; this.position = g;
     for (const r of this.rides.values()) if (r.boarded) r.dist += distanceM(from, g);
@@ -113,16 +113,16 @@ export class Car {
   private trackers = new Set<(g: Geo) => void>();
 
   /**
-   * Поток taxi.track: пассажир текущей поездки видит, где машина, в момент движения. Другим — отказ.
-   * Точное место машины — только её пассажиру; индексатор знает лишь клетку.
+   * Stream taxi.track: the passenger of the current ride sees where the car is at the moment it moves. Others are refused.
+   * The exact position of the car goes only to its passenger; the indexer knows only the cell.
    */
   streams(): Record<string, StreamHandler> {
     return {
       'taxi.track': (env, send) => {
         const id = String((env.body as { agreement?: unknown } | null)?.agreement ?? '') as HashId;
         const d = this.node.deals().deal(id);
-        if (!d || d.agreement.offer.roles.passenger !== env.from) throw new Error('это не ваша поездка');
-        if (this.node.party?.deal(id)?.closed) throw new Error('поездка закрыта');
+        if (!d || d.agreement.offer.roles.passenger !== env.from) throw new Error('this is not your ride');
+        if (this.node.party?.deal(id)?.closed) throw new Error('the ride is closed');
         send('taxi.position', this.position as unknown as Json);
         const fn = (g: Geo) => send('taxi.position', g as unknown as Json);
         this.trackers.add(fn);
@@ -132,7 +132,7 @@ export class Car {
   }
   async setStatus(s: 'free' | 'busy') { this.status = s; await this.update({ status: s }); }
 
-  /** Заказ рядом: цена по тарифу или ответ на цену пассажира, время подачи — от своего места до точки подачи. */
+  /** A nearby request: the tariff price or a response to the passenger's price, pickup ETA — from the car's position to the pickup point. */
   private async onOrder(o: Record<string, Json>) {
     if (this.status !== 'free' || !this.indexer) return;
     const route = o.route as { distance_m: number; duration_s: number }, pickup = o.pickup as unknown as Geo;
@@ -144,7 +144,7 @@ export class Car {
       price = offer * 10_000 >= tariffPrice * (this.opts.bid_floor_bp ?? 8_000) ? offer : tariffPrice;
     }
     const drive = Math.max(this.opts.min_eta_s ?? 60, Math.round(distanceM(this.position, pickup) / (this.opts.speed_mps ?? 8)) + (this.opts.eta_bias_s ?? 0));
-    // предзаказ: подача — к назначенному времени; сейчас — не берём, если не успеем к своим предзаказам
+    // pre-order: pickup is at the set time; now — do not take it if we would be late for our pre-orders
     const eta_s = at !== null ? Math.max(drive, Math.round((at - Date.now()) / 1000)) : drive;
     const start = Date.now() + eta_s * 1000;
     if (!this.fits(at !== null ? start - this.lead : Date.now(), start + route.duration_s * 1000)) return;
@@ -158,18 +158,18 @@ export class Car {
       request: id, eta_s, distance_m: route.distance_m, class: this.opts.class,
       fare: await seal(fare as unknown as Json, [passenger, this.did]) as unknown as Json } });
     await request(new HttpChannel(this.indexer.url), this.node.keys, createEnvelope(this.node.keys, { to: this.indexer.did, type: 'taxi.bid', body: { request: id, bid: bid as unknown as Json } }), 'taxi.ok');
-    this.log(`ответ на заказ ${id.slice(0, 12)}…: ${price / 100} ${money.currency}, подача ${Math.round(eta_s / 60)} мин`);
+    this.log(`response to request ${id.slice(0, 12)}…: ${price / 100} ${money.currency}, pickup in ${Math.round(eta_s / 60)} min`);
   }
 
   behavior(): DealBehavior {
     const policy = this.opts.policy ?? DEFAULT_POLICY;
     return {
-      // котировка — только на свой же ответ этому пассажиру
+      // a quote only for our own response to this passenger
       quote: async req => {
         const b = (req.body ?? {}) as { request?: unknown };
         const bid = typeof b.request === 'string' ? this.bids.get(b.request) : undefined;
-        if (!bid || bid.passenger !== req.from) throw new AccordError('forbidden', 'мы на этот заказ вам не отвечали');
-        if (this.status !== 'free' && !bid.at) throw new AccordError('conflict', 'машина уже занята');
+        if (!bid || bid.passenger !== req.from) throw new AccordError('forbidden', 'we did not respond to you on this request');
+        if (this.status !== 'free' && !bid.at) throw new AccordError('conflict', 'the car is already busy');
         const terms: CarQuoteTerms = {
           request: bid.request, eta_s: bid.eta_s, distance_m: bid.distance_m,
           fare: await seal(bid.fare as unknown as Json, [req.from, this.did]) as unknown as Json,
@@ -181,21 +181,21 @@ export class Car {
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 5 * 60_000 };
       },
       accept: async (offer: Offer, ctx) => {
-        if (!ctx.roles.includes('car') || ctx.roles.length !== 1) throw new AccordError('forbidden', 'мы в поездке только машина');
+        if (!ctx.roles.includes('car') || ctx.roles.length !== 1) throw new AccordError('forbidden', 'we are only the car in a ride');
         const roles = Object.keys(offer.roles).sort().join(',');
-        if (roles !== 'car,passenger' && roles !== 'arbiter,car,passenger') throw new AccordError('forbidden', 'в поездке роли passenger, car и, по желанию, arbiter');
+        if (roles !== 'car,passenger' && roles !== 'arbiter,car,passenger') throw new AccordError('forbidden', 'the roles in a ride are passenger, car and, optionally, arbiter');
         const q = ctx.myQuotes[0];
-        if (!q) throw new AccordError('forbidden', 'в предложении нет нашей котировки');
+        if (!q) throw new AccordError('forbidden', 'our quote is not in the offer');
         const qt = q.terms as unknown as CarQuoteTerms;
         const p = (offer.terms as { payment?: TaxiPayment } | null)?.payment;
-        if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'оплата — через доверенную сеть Accord');
-        if (p.currency !== this.opts.tariff.currency) throw new AccordError('forbidden', 'не наша валюта');
+        if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
+        if (p.currency !== this.opts.tariff.currency) throw new AccordError('forbidden', 'not our currency');
         let fee: number | null;
         try { fee = checkRideArbiter(offer, q, { arbiters: this.opts.arbiters ?? [], ...(this.opts.require_arbiter ? { require: true } : {}) }); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
-        if (fee !== null && (!p.keys?.arbiter || !p.pay_to?.arbiter)) throw new AccordError('forbidden', 'нет ключа или адреса арбитра');
-        if (!samePlan(p.plan, taxiPlan({ eta_s: qt.eta_s, policy, arbiter: fee !== null, ...(qt.paid_wait_ms ? { paid_wait_ms: qt.paid_wait_ms } : {}), ...(qt.meter ? { meter: true } : {}) }))) throw new AccordError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
-        if (p.keys?.car !== qt.deal_key || JSON.stringify(p.pay_to?.car) !== JSON.stringify(qt.pay_to) || !p.keys?.passenger || !p.pay_to?.passenger) throw new AccordError('forbidden', 'ключи и адреса — из котировки');
-        if (this.status !== 'free' && !qt.at) throw new AccordError('conflict', 'машина уже занята');
+        if (fee !== null && (!p.keys?.arbiter || !p.pay_to?.arbiter)) throw new AccordError('forbidden', 'the arbiter key or address is missing');
+        if (!samePlan(p.plan, taxiPlan({ eta_s: qt.eta_s, policy, arbiter: fee !== null, ...(qt.paid_wait_ms ? { paid_wait_ms: qt.paid_wait_ms } : {}), ...(qt.meter ? { meter: true } : {}) }))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        if (p.keys?.car !== qt.deal_key || JSON.stringify(p.pay_to?.car) !== JSON.stringify(qt.pay_to) || !p.keys?.passenger || !p.pay_to?.passenger) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
+        if (this.status !== 'free' && !qt.at) throw new AccordError('conflict', 'the car is already busy');
       },
       concluded: async a => {
         const q = a.offer.quotes.find(x => x.issuer === this.did);
@@ -204,15 +204,15 @@ export class Car {
         const aid = offerId(a.offer);
         this.rides.set(aid, { meter: bid.meter, boarded: false, dist: 0 });
         if (bid.at) {
-          // предзаказ: машина свободна до «пора ехать» — разовый триггер ровно в этот момент, не опрос
+          // pre-order: the car is free until "time to go" — a one-shot trigger exactly at that moment, not polling
           const at = Date.parse(bid.at);
           this.preorders.set(aid, at);
-          this.timers.set(aid, setTimeout(() => { this.timers.delete(aid); void this.setStatus('busy').catch(() => {}); this.log(`предзаказ ${aid}: пора ехать`); }, Math.max(0, at - this.lead - Date.now())));
-          this.log(`предзаказ принят на ${bid.at}`);
+          this.timers.set(aid, setTimeout(() => { this.timers.delete(aid); void this.setStatus('busy').catch(() => {}); this.log(`pre-order ${aid}: time to go`); }, Math.max(0, at - this.lead - Date.now())));
+          this.log(`pre-order accepted for ${bid.at}`);
           return;
         }
         await this.setStatus('busy');
-        this.log('заказ принят: едем к пассажиру');
+        this.log('request accepted: driving to the passenger');
       },
       escrow: async (e: DealEvent) => {
         const d = this.node.deals().deal(e.escrow as HashId);
@@ -221,31 +221,31 @@ export class Car {
         const q = d.agreement.offer.quotes.find(x => x.issuer === this.did);
         const fare = q ? (await unseal((q.terms as unknown as CarQuoteTerms).fare as never, this.node.keys).catch(() => null)) as FareT | null : null;
         if (e.kind === 'line' && e.line?.payout === PAYOUT.fare && e.line.opening?.recipient.owner === this.node.payTo().owner) {
-          // проезд заблокирован для нас ровно на цену котировки — тогда вносим залог неустойки и едем
-          if (!fare || e.line.opening.cap !== fareCap(fare)) { this.log(`строка проезда по ${e.escrow} не та — не едем`); return; }
-          // залоги машины: неустойка пассажиру и, если в поездке есть арбитр, гарантия его платы (платит проигравший)
+          // the fare is locked for us exactly at the quoted price — then we make the penalty deposit and drive
+          if (!fare || e.line.opening.cap !== fareCap(fare)) { this.log(`the fare line for ${e.escrow} is wrong — not driving`); return; }
+          // the car's deposits: a penalty for the passenger and, if the ride has an arbiter, a guarantee of their fee (the loser pays)
           const fee = arbiterFee(d.agreement.offer);
           const lines = [{ payout: PAYOUT.late, cap: feesOf(fare.price.amount).late_fee, to: p.pay_to.passenger! }, ...(fee !== null && p.pay_to.arbiter ? [{ payout: PAYOUT.arbiter, cap: fee, to: p.pay_to.arbiter }] : [])];
           const r = await this.node.deposit(e.escrow as HashId, 'car', p.currency, lines).catch(err => ({ ok: false, error: (err as Error).message }));
-          this.log(r.ok ? `оплата по ${e.escrow} заблокирована, залог неустойки внесён — едем` : `залог неустойки не внесён: ${(r as { error?: string }).error}`);
+          this.log(r.ok ? `payment for ${e.escrow} locked, penalty deposit made — driving` : `penalty deposit not made: ${(r as { error?: string }).error}`);
         }
         if (e.kind === 'closed') {
           const t = this.timers.get(e.escrow as HashId);
           if (t) clearTimeout(t);
           this.timers.delete(e.escrow as HashId); this.preorders.delete(e.escrow as HashId); this.rides.delete(e.escrow as HashId);
-          await this.setStatus('free').catch(() => {}); this.log(`поездка ${e.escrow} закрыта`); }
+          await this.setStatus('free').catch(() => {}); this.log(`ride ${e.escrow} closed`); }
       },
     };
   }
 
-  /** Подал машину. */
+  /** The car arrived at the pickup point. */
   arrived(id: HashId) { return this.node.fact(id, 'arrived'); }
   /**
-   * Посадка: машина вызывает телефон пассажира по ближнему каналу (Bluetooth LE, NFC), пассажир подтверждает — его токен
-   * на вызов машины уходит в факт met (ADR 0026).
+   * Boarding: the car calls the passenger's phone over the near channel (Bluetooth LE, NFC), the passenger confirms — their token
+   * for the car's challenge goes into the fact met (ADR 0026).
    */
   async board(id: HashId, link: ProximityLink) { return this.met(id, await this.node.meet(id, link, { with: 'passenger' })); }
-  /** Факт посадки с готовым подтверждением встречи. */
+  /** The boarding fact with a ready meeting proof. */
   async met(id: HashId, cosign: MeetingToken) {
     const r = await this.node.fact(id, 'met', { cosign: cosign as unknown as Json });
     const ride = this.rides.get(id);
@@ -253,8 +253,8 @@ export class Car {
     return r;
   }
   /**
-   * Высадил. По счётчику или с платным ожиданием — сумма в факте (fare, скрыто, открытия — обеим сторонам):
-   * цена или счётчик по пробегу плюс ожидание по времени фактов «подал» и «посадка». Пробег — открыто.
+   * Dropped off. With a meter or paid waiting the amount is in the fact (fare, hidden, openings go to both sides):
+   * the price or the meter by mileage plus waiting by the times of the facts "arrived" and "boarding". The mileage is open.
    */
   async dropped(id: HashId) {
     const d = this.node.deals().deal(id);
@@ -273,10 +273,10 @@ export class Car {
   }
 }
 
-// ---------- служба машины ----------
-// bun examples/taxi/car-service.ts --data data/car1 --port 7410 --chain <did сети>=<url> --chain-id <имя> --taxi-indexer <did>=<url> [--accreditor <did>=<url> …]
+// ---------- car service ----------
+// bun examples/taxi/car-service.ts --data data/car1 --port 7410 --chain <network did>=<url> --chain-id <name> --taxi-indexer <did>=<url> [--accreditor <did>=<url> …]
 //   --at 55750000,37610000 --tariff 5000,1500,10000 [--currency RUB --class standard --seats 4 --bid-floor 80]
-// Смена водителя — файл <data>/shift.json (driver.ts shift); новый файл подхватывается сразу (по событию файловой системы).
+// The driver's shift is the file <data>/shift.json (driver.ts shift); a new file is picked up at once (on a file system event).
 if (import.meta.main) {
   const { parseArgs } = await import('node:util');
   const { existsSync, readFileSync, watch } = await import('node:fs');
@@ -284,12 +284,12 @@ if (import.meta.main) {
   const { Node, startServer } = await import('../../src/index.ts');
   const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' },
     'taxi-indexer': { type: 'string' }, accreditor: { type: 'string', multiple: true }, at: { type: 'string' }, tariff: { type: 'string' }, currency: { type: 'string' }, class: { type: 'string' }, seats: { type: 'string' }, 'bid-floor': { type: 'string' } } });
-  if (!o.chain?.includes('=') || !o['chain-id'] || !o['taxi-indexer']?.includes('=') || !o.at || !o.tariff) { console.error('нужны --chain, --chain-id, --taxi-indexer <did>=<url>, --at lat_e6,lon_e6, --tariff base,per_km,min'); process.exit(2); }
+  if (!o.chain?.includes('=') || !o['chain-id'] || !o['taxi-indexer']?.includes('=') || !o.at || !o.tariff) { console.error('required: --chain, --chain-id, --taxi-indexer <did>=<url>, --at lat_e6,lon_e6, --tariff base,per_km,min'); process.exit(2); }
   const dir = o.data ?? 'data/car';
   const node = await Node.open(dir);
   const [lat, lon] = o.at.split(',').map(Number), [base, per_km, min] = o.tariff.split(',').map(Number);
   const chainDid = o.chain.slice(0, o.chain.indexOf('=')) as Did;
-  // арбитры — из журналов доверенных аккредиторов: аккредитован — в списке, отозван — сразу выпал
+  // arbiters — from the journals of trusted accreditors: accredited — on the list, revoked — drops out at once
   const arbiters: Did[] = [];
   if (o.accreditor?.length) {
     const { TrustFeed } = await import('accord-core');
@@ -302,12 +302,12 @@ if (import.meta.main) {
     bid_floor_bp: Number(o['bid-floor'] ?? 80) * 100, arbiters, log: s => console.log(`${new Date().toISOString()}  ${s}`) }, { lat_e6: lat!, lon_e6: lon! });
   await node.connectChain({ url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'] });
   const shiftFile = join(dir, 'shift.json');
-  const loadShift = () => { if (existsSync(shiftFile)) { car.setShift(JSON.parse(readFileSync(shiftFile, 'utf8')) as Shift); console.log(`смена водителя до ${car.shift!.until}`); } };
+  const loadShift = () => { if (existsSync(shiftFile)) { car.setShift(JSON.parse(readFileSync(shiftFile, 'utf8')) as Shift); console.log(`driver shift until ${car.shift!.until}`); } };
   loadShift();
   watch(dir, (_e, f) => { if (f === 'shift.json') loadShift(); });
   const s = startServer(node, Number(o.port ?? 7410), o.host ?? '127.0.0.1', { behavior: car.behavior(), streams: car.streams() });
-  node.onEscrow(e => console.log(`${new Date().toISOString()}  ${e.escrow}  ${e.kind === 'fact' ? 'факт «' + String((e.change.fact as { event?: string } | null)?.event) + '»' : e.kind}`));
+  node.onEscrow(e => console.log(`${new Date().toISOString()}  ${e.escrow}  ${e.kind === 'fact' ? 'fact "' + String((e.change.fact as { event?: string } | null)?.event) + '"' : e.kind}`));
   const ti = o['taxi-indexer'];
   await car.goOnline({ did: ti.slice(0, ti.indexOf('=')) as Did, url: ti.slice(ti.indexOf('=') + 1) });
-  console.log(`машина ${node.did} (${String(car.vehicle().disclosures.find(d => d.name === 'plate')?.value)}) на линии, узел http://${s.hostname}:${s.port}`);
+  console.log(`car ${node.did} (${String(car.vehicle().disclosures.find(d => d.name === 'plate')?.value)}) on duty, node http://${s.hostname}:${s.port}`);
 }

@@ -1,22 +1,22 @@
 {
   "organization_claims": {
-    "legal_name": "ООО «Онлайн-кино Пример»",
+    "legal_name": "Example Online Cinema LLC",
     "registration_number": "0000000000004",
-    "address": "г. Пример"
+    "address": "Exampleville"
   },
   "disclose": [
     "organization",
     "legal_name"
   ],
   "card": {
-    "name": "Онлайн-кино «Пример»",
+    "name": "Example Online Cinema",
     "kind": "video",
-    "description": "Фильмы по подписке; новинки — напрокат на 48 часов"
+    "description": "Films by subscription; new releases — 48-hour rental"
   },
   "plans": [
     {
       "id": "base",
-      "title": "Подписка на каталог",
+      "title": "Catalog subscription",
       "period_days": 30,
       "price": {
         "amount": 39900,
@@ -28,21 +28,21 @@
   "items": [
     {
       "code": "f-river",
-      "title": "Тихая река",
+      "title": "Quiet River",
       "kind": "film",
       "in_subscription": true,
-      "content": "поток фильма «Тихая река»"
+      "content": "stream of the film \"Quiet River\""
     },
     {
       "code": "f-north",
-      "title": "Северный маршрут",
+      "title": "Northern Route",
       "kind": "film",
       "in_subscription": true,
-      "content": "поток фильма «Северный маршрут»"
+      "content": "stream of the film \"Northern Route\""
     },
     {
       "code": "f-new",
-      "title": "Новинка недели",
+      "title": "New Release of the Week",
       "kind": "film",
       "price": {
         "amount": 29900,
@@ -50,7 +50,7 @@
       },
       "rental_hours": 48,
       "in_subscription": false,
-      "content": "поток фильма «Новинка недели»"
+      "content": "stream of the film \"New Release of the Week\""
     }
   ]
 }

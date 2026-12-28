@@ -1,138 +1,138 @@
-# accord-node — фреймворк узла организации Accord
+# accord-node — Accord organization node framework
 
-Узел — программа организации (магазина, службы доставки…): хранит её журнал и ключи,
-получает паспорт организации, регистрируется у индексаторов, отвечает на запросы и
-исполняет сделки в сети Accord (`accord-chain`).
+A node is an organization's program (a shop, a carrier…): it keeps the organization's journal and keys,
+obtains the organization passport, registers with indexers, answers requests and
+fulfills deals in the Accord network (`accord-chain`).
 
-Это фреймворк: класс `Node`, служба и командная строка. Конкретные узлы — в
-[examples/](examples/). Специфика сферы (схемы, каталоги, профиль сделки) живёт только в примерах.
+This is a framework: the `Node` class, a service and a command line. Specific nodes are in
+[examples/](examples/). Everything specific to a sphere (schemas, catalogs, deal profile) lives only in the examples.
 
-## Регистрация
-- **Журнал** в файле, отдаётся по `accord.log.get`.
-- **Паспорт организации:** заявка верификатору (`verifier.apply`), паспорт приходит сам
-  по подписке (`verifier.watch`) в момент одобрения. Паспорт и утверждения хранятся у узла (права 0600).
-- **Схемы индексатора:** получение (`indexer.schemas`), проверка подписи и формата,
-  локальное хранение.
-- **Публикация по схеме:** запись проверяется по схеме **до** подписи. Неподходящую
-  запись узел не опубликует.
-- **Регистрация** (`indexer.register`): адрес узла и паспорт с выбранными
-  утверждениями — только теми, что требует индексатор.
-- **Обновления без запросов:** индексатор подписан на журнал узла и забирает новые записи
-  сразу. Квитанции приходят узлу по подписке (`indexer.watch`). При запуске узел снова
-  представляется индексаторам, у которых зарегистрирован.
-- **Проверка квитанций:** подпись индексатора, квитанция именно о нас, и индексатор
-  видит ту же голову журнала, что у нас.
+## Registration
+- **Journal** in a file, served via `accord.log.get`.
+- **Organization passport:** an application to a verifier (`verifier.apply`), the passport arrives by itself
+  by subscription (`verifier.watch`) at the moment of approval. The passport and claims are kept by the node (permissions 0600).
+- **Indexer schemas:** fetching (`indexer.schemas`), signature and format check,
+  local storage.
+- **Publishing by a schema:** a record is checked against the schema **before** signing. The node does not
+  publish a record that does not fit.
+- **Registration** (`indexer.register`): the node's address and the passport with selected
+  claims — only those the indexer requires.
+- **Updates without requests:** the indexer is subscribed to the node's journal and fetches new records
+  at once. Receipts reach the node by subscription (`indexer.watch`). At start the node introduces itself
+  again to the indexers where it is registered.
+- **Receipt check:** the indexer's signature, the receipt is indeed about us, and the indexer
+  sees the same journal head as we do.
 
-- **Без индексатора:** узел показывает паспорт любому, кто спросит (`accord.credential.request`), но
-  раскрывает только утверждения из `present_claims` (по умолчанию `organization`, `legal_name`), и
-  отдаёт схемы своих записей (`accord.schemas.get`). Так агент проверяет узел из своего списка сам (ADR 0011).
+- **Without an indexer:** the node shows its passport to anyone who asks (`accord.credential.request`), but
+  discloses only the claims from `present_claims` (by default `organization`, `legal_name`), and
+  serves the schemas of its records (`accord.schemas.get`). This way an agent checks a node from its own list by itself (ADR 0011).
 
-## Сделки
-- **Поведение** (`DealBehavior`): конкретный узел задаёт, как считать котировку, когда
-  соглашаться и что делать по событиям сделки. Фреймворк сам подписывает котировки и
-  хранит их, проверяет предложения (выдавали ли мы эти котировки, не истекли ли они),
-  подписывает согласие и хранит соглашения (`agreement.propose` / `agreement.complete`).
-- **Сторона в сети** (`node.party`, `Party` из `accord-chain`): закрытый кошелёк узла и
-  одноразовый ключ на каждую сделку. В котировку узел кладёт `deal_key` (ключ своей роли в
-  этой сделке) и `pay_to` (закрытый адрес для выплат). По ключу сделки чужой не свяжет её
-  с организацией, а по адресу — не узнает, сколько ей заплатили.
-- **Каждой стороне — её часть.** Чувствительное в котировке (цены, состав, адрес)
-  запечатано для тех, кому оно нужно. В сети лежит план без сумм, строки эскроу — хеши.
-  Узел получает открытие своей строки прямо в операции блокировки и **проверяет её до
-  того, как действовать**: магазин не передаёт товар, пока его строка не сошлась.
-- **Залог** (`node.deposit(id, role, currency, lines)`) — из закрытого кошелька узла в
-  строки сделки, например залог-гарантия исполнителя при арбитре.
-- **Факты** (`node.fact(id, событие, data, role, amounts)`) — подписанный ключом роли
-  факт в сеть; суммы в нём (например, «собрано на») — только хешами, открытия
-  зашифрованы для тех, кому нужны.
-- **События приходят сами.** Узел подписан на сеть: «оплата заблокирована — можно
-  собирать», «магазин передал — можно забирать», «к выплате» попадают в
-  `behavior.escrow` и `node.onEscrow` в момент блока. Узел ничего не переспрашивает.
-- **Выплаты узел забирает сам:** как только сеть отметила строку «к выплате» или «к
-  возврату», `Party` забирает её в закрытый кошелёк.
-- **Арбитры** — из журналов доверенных аккредиторов (`--accreditor <did>=<url>`,
-  `followAccreditedArbiters`): отозван — арбитр сразу выпадает.
-- **Страховка груза** — у магазина по желанию (`--insurer <did>=<url>`), только при арбитре.
+## Deals
+- **Behavior** (`DealBehavior`): a specific node defines how to calculate a quote, when
+  to accept and what to do on deal events. The framework signs and stores
+  quotes itself, checks offers (whether we issued these quotes, whether they have expired),
+  signs the acceptance and stores agreements (`agreement.propose` / `agreement.complete`).
+- **A party in the network** (`node.party`, `Party` from `accord-chain`): the node's shielded wallet and
+  a one-time key for each deal. The node puts into a quote `deal_key` (the key of its role in
+  this deal) and `pay_to` (a shielded payout address). An outsider cannot link the deal key
+  to the organization, nor learn from the address how much it was paid.
+- **Each party gets its own part.** Sensitive data in a quote (prices, contents, address)
+  is sealed for those who need it. The network holds a plan without amounts, escrow lines are hashes.
+  The node receives the opening of its line right in the lock operation and **checks it
+  before acting**: the shop does not hand over the goods until its line matches.
+- **Deposit** (`node.deposit(id, role, currency, lines)`) — from the node's shielded wallet into
+  the deal's lines, for example the contractor's guarantee deposit when there is an arbiter.
+- **Facts** (`node.fact(id, event, data, role, amounts)`) — a fact signed with the role key,
+  sent to the network; amounts in it (for example, "packed for") are only hashes, the openings
+  are encrypted for those who need them.
+- **Events arrive by themselves.** The node is subscribed to the network: "payment locked — ready
+  to pack", "the shop handed over — ready to pick up", "to be paid out" reach
+  `behavior.escrow` and `node.onEscrow` at the moment of the block. The node never asks again.
+- **The node claims payouts itself:** as soon as the network marks a line "to be paid out" or "to be
+  refunded", `Party` claims it into the shielded wallet.
+- **Arbiters** come from the journals of trusted accreditors (`--accreditor <did>=<url>`,
+  `followAccreditedArbiters`): once revoked, an arbiter drops out at once.
+- **Cargo insurance** is optional for the shop (`--insurer <did>=<url>`), only with an arbiter.
 
-## Сотрудники
-Курьер, кассир, мастер на выезде подписывают за организацию ключом роли одной сделки, а не ключом организации
-(spec 01 §Сотрудники организации, ADR 0063):
-- `node.addStaff(did, name?)`, `node.removeStaff(did)` — закрытый список устройств сотрудников;
-- `node.assign(сделка, did, { task })` — устройство сразу получает ключ роли этой сделки по подписке `staff.watch`;
-  по закрытию сделки поручение снимается само (`staff.release`);
-- устройство: `watchStaffTasks(url, ключи, did узла)` из ядра — поручения, встреча (`requestMeeting`),
-  факт в сеть (`sendFact` из accord-chain).
+## Staff
+A courier, a cashier, a field technician sign for the organization with the role key of one deal, not with the organization's key
+(spec 01 §Organization staff, ADR 0063):
+- `node.addStaff(did, name?)`, `node.removeStaff(did)` — a private list of staff devices;
+- `node.assign(deal, did, { task })` — the device gets the role key of this deal at once by the `staff.watch` subscription;
+  when the deal closes, the assignment is withdrawn by itself (`staff.release`);
+- the device: `watchStaffTasks(url, keys, node did)` from the core — assignments, meeting (`requestMeeting`),
+  a fact to the network (`sendFact` from accord-chain).
 
-## Доверенность (ADR 0096)
-Узел принимает сделки, где покупатель действует за другого, только если задано, как проверять доверенность:
-`behavior.powers = node.powerCheck(() => картина доверия, authority?)` — паспорта подписавших по картине доверия узла,
-отзыв — разовым запросом к сети в момент предложения; `authority` — кому узел доверяет назначать представителей по
-закону. В `accept` приходит `ctx.principals` — за кого заключается сделка. Пример — сервис подписок
+## Power of attorney (ADR 0096)
+The node accepts deals where the buyer acts for someone else only if it is told how to check a power of attorney:
+`behavior.powers = node.powerCheck(() => trust view, authority?)` — signers' passports by the node's trust view,
+revocation by a single request to the network at the moment of the offer; `authority` — whom the node trusts to appoint representatives by
+law. `accept` receives `ctx.principals` — for whom the deal is concluded. An example is the subscription service
 ([examples/media](examples/media/media-service.ts)).
 
-## Отзывы
-Сеть подписывает справку о закрытии (больше 2/3 валидаторов). `node.review(...)` /
-`cli review` — отзыв о стороне закрытой сделки в журнал узла и копии индексаторам. В
-отзыве — справка, котировка или предложение того, о ком отзыв, и подпись ключом роли
-автора: так проверяющий видит, что автор действительно был стороной.
+## Reviews
+The network signs a closure certificate (more than 2/3 of validators). `node.review(...)` /
+`cli review` — a review of a party of a closed deal, written to the node's journal with copies to indexers. The
+review holds the certificate, the quote or offer of the reviewed party, and a signature with the author's role
+key: this shows a verifying party that the author really was a party to the deal.
 
-## Командная строка
+## Command line
 ```bash
 bun run cli init --data data/org --public-url http://127.0.0.1:7400
-bun run cli chain --data data/org --url http://127.0.0.1:7600 --id accord-local   # подключение к сети (запоминается)
+bun run cli chain --data data/org --url http://127.0.0.1:7600 --id accord-local   # connect to the network (remembered)
 bun run cli serve --data data/org --port 7400
 bun run cli deals --data data/org
-bun run cli fact <id> <событие> [--payload '<json>'] [--role <роль>] --data data/org
-bun run cli review <id> --role <роль> --rating 1..5 --text "…" --data data/org
+bun run cli fact <id> <event> [--payload '<json>'] [--role <role>] --data data/org
+bun run cli review <id> --role <role> --rating 1..5 --text "…" --data data/org
 ```
-Запуск из кода: `startServer(node, port, host, { behavior, extra })`.
+Starting from code: `startServer(node, port, host, { behavior, extra })`.
 
-## Примеры
-- [examples/shop](examples/shop/README.md) — магазин товаров для дома: каталог, котировки с резервом. Отмена до передачи, возврат купленного по правилам
-  магазина: сумму блокирует магазин, приём у прилавка — встречей с телефоном покупателя (`acceptReturnAtCounter`, ADR 0041).
-  Узел отвечает на встречу сам (`Node.answerMeeting`).
-- [examples/carrier](examples/carrier/README.md) — служба доставки: зона, тарифы, проверка адреса.
-- [examples/commerce.ts](examples/commerce.ts) — профиль `commerce/v1`: план оплаты, запечатанные части, проверки сторон.
-- [examples/rental](examples/rental/owner-service.ts) — арендодатель (прокат или частник, профиль `rental/v0`, ADR 0013):
-  парк с паспортом на каждую единицу, бронь дат, проверка прав арендатора, акты выдачи и возврата, претензия.
-- [examples/taxi](examples/taxi/car-service.ts) — машина такси (профиль `taxi/v0`, ADR 0012): присутствие у индексатора
-  такси по сокету, ответы на заказы (тариф или торг), котировка со сменой водителя и паспортом машины, залог неустойки;
-  `car-cli.ts` — «подал», «посадка» по коду пассажира, «высадил».
-- [examples/works](examples/works/contractor-service.ts) — исполнитель работ (мастер на дом или удалённый, профиль `works/v0`,
-  ADR 0036): смета этапами, допуск к работам в паспорте, гарантия платы арбитру, акт этапа с фото или файлами, сдача,
-  остановка.
-- [examples/lease](examples/lease/landlord-service.ts) — хозяин жилья на месяцы (частник или агентство, профиль `lease/v0`,
-  ADR 0037): документ о собственности в котировке, акты заселения и выезда, приём платежей за месяцы отдельными
-  сделками по договору, долг при выезде — из залога по акту.
-- [examples/food](examples/food/kitchen-service.ts) — кухня и [курьер](examples/food/courier-service.ts) (профиль `food/v0`,
-  ADR 0038): составной заказ из нескольких кухонь, подтверждение фактом `accepted`, готовить — только когда подтвердили
-  все, пакет с пломбой, вручение встречей с покупателем.
-- [examples/gov](examples/gov/agency-service.ts) — ведомство (профиль `gov/v0`, ADR 0039): справки, выписки, разрешения;
-  пошлина в эскроу со сроком по закону, проверка документов других ведомств и их отзыва, выдача, отказ, отзыв —
-  выданное на основании отозванного отзывается следом по событию сети.
-- [examples/hire](examples/hire/) — выдавший (вуз, совет по лицензиям) и работодатель (профиль `hire/v0`, ADR 0040):
-  документы пачкой копий на одноразовые ключи, отклик от одноразового ключа, шорт-лист, предложение только автору
-  отклика, договор с паспортом человека, отзыв лицензии — событием.
+## Examples
+- [examples/shop](examples/shop/README.md) — a home goods shop: catalog, quotes with a reserve. Cancellation before the handover, purchase return by the
+  shop's rules: the shop locks the amount, acceptance at the counter is a meeting with the buyer's phone (`acceptReturnAtCounter`, ADR 0041).
+  The node answers the meeting itself (`Node.answerMeeting`).
+- [examples/carrier](examples/carrier/README.md) — a carrier: zone, tariffs, address check.
+- [examples/commerce.ts](examples/commerce.ts) — the profile `commerce/v1`: payment plan, sealed parts, checks by the parties.
+- [examples/rental](examples/rental/owner-service.ts) — an owner renting out vehicles (a rental company or a private person, profile `rental/v0`, ADR 0013):
+  a fleet with a passport for each vehicle, date booking, check of the renter's driving license, handover and return acts, damage claim.
+- [examples/taxi](examples/taxi/car-service.ts) — a taxi car (profile `taxi/v0`, ADR 0012): presence at the taxi indexer
+  over a socket, responses to ride requests (tariff or haggling), a quote with the driver's shift and the car passport, a penalty deposit;
+  `car-cli.ts` — "arrived", "boarding" by the passenger's code, "dropped off".
+- [examples/works](examples/works/contractor-service.ts) — a contractor (a home repairer or a remote worker, profile `works/v0`,
+  ADR 0036): an estimate by stages, work permits in the passport, a guarantee of the arbiter's fee, a stage act with photos or files, delivery,
+  stop.
+- [examples/lease](examples/lease/landlord-service.ts) — a landlord letting a home by the month (a private person or an agency, profile `lease/v0`,
+  ADR 0037): a title document in the quote, check-in and move-out acts, monthly payments accepted as separate
+  deals under the agreement, debt at move-out — from the deposit by the act.
+- [examples/food](examples/food/kitchen-service.ts) — a kitchen and a [courier](examples/food/courier-service.ts) (profile `food/v0`,
+  ADR 0038): a composite order from several kitchens, confirmation by the fact `accepted`, cooking starts only when everyone has
+  confirmed, a bag with a seal, delivery by a meeting with the buyer.
+- [examples/gov](examples/gov/agency-service.ts) — an agency (profile `gov/v0`, ADR 0039): certificates, extracts, permits;
+  the state fee in escrow with a statutory term, checks of other agencies' documents and their revocation, issue, refusal, revocation —
+  what was issued on the basis of a revoked document is revoked after it on a network event.
+- [examples/hire](examples/hire/) — an issuer (a university, a licensing board) and an employer (profile `hire/v0`, ADR 0040):
+  documents as a batch of copies to one-time keys, an application from a one-time key, a shortlist, an offer only to the author of the
+  application, a contract with the person's passport, license revocation as an event.
 
-Спецификация: `accord-protocol/spec/02`, `03`, `04`, `05`, `09`, профиль `commerce`. Общий код — `accord-core`, сеть — `accord-chain`.
-- [examples/cinema](examples/cinema/cinema-service.ts) — кинотеатр (профиль tickets/v0, ADR 0016).
-- [examples/clinic](examples/clinic/clinic-service.ts) — клиника выдаёт пациентам документы — записи медкарты (рецепт, аллергия, приём).
-- [examples/customs](examples/customs/customs-service.ts) — узел таможни (ADR 0048, профиль customs/v0): декларация — счёт магазина, пошлина до выдачи.
-- [examples/exchange](examples/exchange/exchanger-service.ts) — обменник валют (профиль exchange/v0, ADR 0087).
-- [examples/lender](examples/lender/lender-service.ts) — кредитор: кредит под залог с погашением по графику (профиль credit/v0, ADR 0101).
-- [examples/utility](examples/utility/supplier-service.ts) — поставщик коммунальных услуг: счёт по показанию, подписанному прибором учёта, и тарифу регулятора; акт окончания с долгом из залога (профиль utility/v0, ADR 0103).
-- [examples/repair](examples/repair/workshop-service.ts) — мастерская или химчистка: залог на ценность вещи, смета в пределах предела, акты под встречу (профиль repair/v0, ADR 0108).
-- [examples/parking](examples/parking/parking-service.ts) — парковка: места, отметки у ворот, счёт по тарифу из котировки (профиль parking/v0, ADR 0109).
-- [examples/fund](examples/fund/organizer-service.ts) — организатор сбора средств (профиль fund/v0, ADR 0089).
-- [examples/media](examples/media/media-service.ts) — цифровой сервис по подписке и с покупками (профиль media/v0, ADR 0017).
-- [examples/news](examples/news/newsroom.ts) — источник новостей на узле организации (ADR 0020).
-- [examples/pharmacy](examples/pharmacy/pharmacy-service.ts) — аптека — магазин торговли (commerce/v1), у которого часть позиций продаётся только по рецепту.
-- [examples/property](examples/property/) — переход права (профиль property/v0, ADR 0078–0085): продавец, реестр прав, банк-залогодержатель.
-- [examples/stay](examples/stay/host-service.ts) — узел хозяина гостиницы (ADR 0077, профиль stay/v0).
-- [examples/stocks](examples/stocks/venue-service.ts) — площадка торгов ценными бумагами (профиль stocks/v0, ADR 0093).
-- [examples/telecom](examples/telecom/operator-service.ts) — узел оператора связи (ADR 0075, профиль telecom/v0).
-- [examples/tours](examples/tours/guide-service.ts) — гид или турбюро (профиль tours/v0, ADR 0088).
+Specification: `accord-protocol/spec/02`, `03`, `04`, `05`, `09`, profile `commerce`. Shared code — `accord-core`, the network — `accord-chain`.
+- [examples/cinema](examples/cinema/cinema-service.ts) — a cinema (profile tickets/v0, ADR 0016).
+- [examples/clinic](examples/clinic/clinic-service.ts) — a clinic issues documents to patients — health card records (prescription, allergy, visit).
+- [examples/customs](examples/customs/customs-service.ts) — a customs node (ADR 0048, profile customs/v0): the declaration is the shop's invoice, the duty is paid before release.
+- [examples/exchange](examples/exchange/exchanger-service.ts) — a currency exchanger (profile exchange/v0, ADR 0087).
+- [examples/lender](examples/lender/lender-service.ts) — a lender: a loan against collateral with scheduled repayment (profile credit/v0, ADR 0101).
+- [examples/utility](examples/utility/supplier-service.ts) — a utility supplier: a bill by the reading signed by the utility meter and by the regulated tariff; a final act with the debt taken from the deposit (profile utility/v0, ADR 0103).
+- [examples/repair](examples/repair/workshop-service.ts) — a workshop or a dry cleaner: a deposit for the item's value, an estimate within the limit, acts under a meeting (profile repair/v0, ADR 0108).
+- [examples/parking](examples/parking/parking-service.ts) — parking: spaces, gate marks, a bill by the tariff from the quote (profile parking/v0, ADR 0109).
+- [examples/fund](examples/fund/organizer-service.ts) — a fundraising campaign organizer (profile fund/v0, ADR 0089).
+- [examples/media](examples/media/media-service.ts) — a digital service with subscriptions and purchases (profile media/v0, ADR 0017).
+- [examples/news](examples/news/newsroom.ts) — a news source on an organization's node (ADR 0020).
+- [examples/pharmacy](examples/pharmacy/pharmacy-service.ts) — a pharmacy: a commerce shop (commerce/v1) that sells some of its items only by prescription.
+- [examples/property](examples/property/) — transfer of title (profile property/v0, ADR 0078–0085): seller, title registry, lender bank.
+- [examples/stay](examples/stay/host-service.ts) — a hotel host's node (ADR 0077, profile stay/v0).
+- [examples/stocks](examples/stocks/venue-service.ts) — a securities trading venue (profile stocks/v0, ADR 0093).
+- [examples/telecom](examples/telecom/operator-service.ts) — a telecom operator's node (ADR 0075, profile telecom/v0).
+- [examples/tours](examples/tours/guide-service.ts) — a guide or a tour company (profile tours/v0, ADR 0088).
 
-## Лицензия
-[Apache 2.0](LICENSE): можно свободно использовать, менять и внедрять, в том числе в коммерческих и государственных
-системах; лицензия включает разрешение на патенты участников.
+## License
+[Apache 2.0](LICENSE): free to use, change and deploy, including in commercial and government
+systems; the license includes a patent grant from contributors.

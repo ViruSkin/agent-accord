@@ -1,5 +1,5 @@
-// Пример: поведение магазина в сделках (котировки, резерв, согласие, оплата через сеть). Профиль commerce/v1.
-// Состав и цены магазин запечатывает для покупателя; адрес покупателя он не видит; оплату доставки — тоже.
+// Example: the shop's behavior in deals (quotes, reserve, acceptance, payment through the network). Profile commerce/v1.
+// The shop seals the contents and prices for the buyer; it does not see the buyer's address, nor the delivery payment.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, distanceM, verifyDocumentPresentation, offerId, type Json, type Quote, type Offer, type HashId, type TrustView, type Document, type DocumentPresentation, type PresentedDocument, type ProximityLink } from 'accord-core';
@@ -9,25 +9,25 @@ import { RETURN_PROFILE, returnPlan, type ReturnPolicy, PROFILE, PAYOUT, arbiter
 import type { Did, ArbiterFeeCap } from 'accord-core';
 
 export interface ShopOptions {
-  /** Доверенные сети Accord (did сети из генезиса). */
+  /** Trusted Accord networks (network did from the genesis). */
   chains: Did[];
-  /** Арбитры, которых магазин принимает (сообщаются в котировке). */
+  /** Arbiters the shop accepts (stated in the quote). */
   arbiters: Did[];
-  /** Без арбитра не продаём. По умолчанию — нет: сделка без арбитра возможна, если общего нет. */
+  /** Do not sell without an arbiter. Off by default: a deal without an arbiter is possible if there is no common one. */
   require_arbiter?: boolean;
-  /** Сколько магазин готов платить арбитру, если проиграет спор. По умолчанию — 5% и не больше 1000 ₽. */
+  /** How much the shop is ready to pay the arbiter if it loses a dispute. By default — 5% and no more than 1000 ₽. */
   arbiter_fee_cap?: ArbiterFeeCap;
-  /** Страховка груза: страховщик и потолок взноса. Действует, только если в сделке есть арбитр. */
+  /** Cargo insurance: the insurer and the premium cap. Applies only if the deal has an arbiter. */
   insurance?: InsuranceChoice | null;
   policy?: PlanPolicy;
-  /** Как магазин отдаёт заказы: доставка, самовывоз из своих точек (магазин, пункт выдачи) или оба. По умолчанию — только доставка. */
+  /** How the shop hands out orders: delivery, pickup from its locations (shop, pickup point) or both. By default — delivery only. */
   fulfillment?: Fulfillment[];
   /**
-   * Позиции «по документу» (ADR 0014): картина доверия для паспортов подписавших и правило магазина, чьи подписи
-   * он принимает (например, аптека — врач с правом назначать и клиника). Возвращает причину отказа или null.
+   * "By document" items (ADR 0014): the trust view for the signers' passports and the shop's rule on whose signatures
+   * it accepts (for example, a pharmacy — a doctor entitled to prescribe and a clinic). Returns the refusal reason or null.
    */
   documents?: { view: TrustView; accept(d: Extract<PresentedDocument, { ok: true }>): string | null };
-  /** Возврат купленного (commerce/return/v1): правила открыты в котировке. Нет — магазин возвратов не принимает. */
+  /** Purchase return (commerce/return/v1): the rules are open in the quote. Absent — the shop does not accept returns. */
   returns?: ReturnPolicy;
   log?: (s: string) => void;
 }
@@ -36,20 +36,20 @@ const QUOTE_TTL_MS = 10 * 60_000;
 
 interface Variant { sku: string; price: Money; quantity?: number; stock?: { location: string; quantity: number }[]; package?: Package }
 interface Listing { product_code: string; title: string; sale_unit: 'piece' | 'packed' | 'weight'; measure?: { unit: string; tolerance_pct?: number }; delivery_constraints?: { max_hours?: number };
-  /** Позиция только для части способов (например, только самовывоз); нет поля — как у магазина. */
+  /** The item is available only for some of the ways (for example, pickup only); no field — same as the shop. */
   fulfillment?: Fulfillment[];
   /**
-   * Продаётся только по документу владельца: вид документа, поля, которые должны совпасть, и поле с количеством на одно
-   * погашение. Сам вид и поля — из схемы выдавшего (например, рецепт клиники); магазину они — просто строки.
+   * Sold only by the holder's document: document type, fields that must match, and the field with the quantity per
+   * use. The type and fields come from the issuer's schema (for example, a clinic's prescription); to the shop they are just strings.
    */
   requires_document?: DocumentRequirement;
   variants: Variant[] }
 export interface DocumentRequirement { type: string; fields: Record<string, Json>; quantity_field?: string }
 interface Location { code: string; name: string; kind?: 'store' | 'warehouse' | 'pickup'; address?: string; hours?: string; geo: { lat_e6: number; lon_e6: number } }
-/** Откуда можно забрать самому: магазин и пункт выдачи, не склад. */
+/** Where orders can be picked up: a shop and a pickup point, not a warehouse. */
 const servesPickup = (l: Location) => l.kind === 'store' || l.kind === 'pickup';
 
-/** Действующие позиции и точки магазина — из его собственного журнала (последняя запись по ключу). */
+/** The shop's active items and locations — from its own journal (the latest record by key). */
 async function catalog(node: Node) {
   const listings = new Map<string, Listing>(), locations = new Map<string, Location>();
   for (const r of await node.log.list()) {
@@ -60,10 +60,10 @@ async function catalog(node: Node) {
 }
 
 export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { reserved(): Map<string, number> } {
-  // резерв: quote id → { sku@location → количество, до }
+  // reserve: quote id → { sku@location → quantity, until }
   const holds = new Map<string, { until: number; items: Map<string, number> }>();
   const sold = new Map<string, number>();
-  // документы, предъявленные к котировке: id запроса → документы; при заключении — к сделке (файл узла)
+  // documents presented for a quote: request id → documents; at conclusion — moved to the deal (a node file)
   const quoteDocs = new Map<string, Document[]>();
   const reservedNow = () => {
     const m = new Map<string, number>();
@@ -82,7 +82,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       const how: Fulfillment = b.fulfillment ?? 'delivery';
       if (how !== 'delivery' && how !== 'pickup') throw new AccordError('bad_request', 'fulfillment: delivery | pickup');
       const ways = opts.fulfillment ?? ['delivery'];
-      if (!ways.includes(how)) throw new AccordError('not_offered', how === 'pickup' ? 'самовывоза у нас нет' : 'доставки у нас нет — только самовывоз');
+      if (!ways.includes(how)) throw new AccordError('not_offered', how === 'pickup' ? 'we have no pickup' : 'we have no delivery — pickup only');
       const pickup = how === 'pickup';
       const { listings, locations } = await catalog(node);
       const busy = reservedNow();
@@ -94,13 +94,13 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       for (const it of b.items) {
         const l = listings.get(it.product_code);
         const v = l?.variants.find(x => x.sku === it.sku);
-        if (!l || !v) throw new AccordError('not_found', `нет товара ${it.product_code}/${it.sku}`);
+        if (!l || !v) throw new AccordError('not_found', `no product ${it.product_code}/${it.sku}`);
         if (l.requires_document) docs.push(await checkDocument(node, opts, l.requires_document, it.quantity, b.documents ?? [], req.from, l.title));
-        if (l.fulfillment && !l.fulfillment.includes(how)) throw new AccordError('not_offered', `«${l.title}» — только ${l.fulfillment.map(f => f === 'pickup' ? 'самовывоз' : 'доставка').join(' или ')}`);
-        if (!Number.isSafeInteger(it.quantity) || it.quantity <= 0) throw new AccordError('bad_request', 'quantity: целое > 0');
+        if (l.fulfillment && !l.fulfillment.includes(how)) throw new AccordError('not_offered', `"${l.title}" — only ${l.fulfillment.map(f => f === 'pickup' ? 'pickup' : 'delivery').join(' or ')}`);
+        if (!Number.isSafeInteger(it.quantity) || it.quantity <= 0) throw new AccordError('bad_request', 'quantity: integer > 0');
         currency ??= v.price.currency;
-        if (v.price.currency !== currency) throw new AccordError('bad_request', 'разные валюты в одном заказе');
-        // весовой: quantity в единицах measure (г), цена за 1000 единиц
+        if (v.price.currency !== currency) throw new AccordError('bad_request', 'different currencies in one order');
+        // by weight: quantity in measure units (g), price per 1000 units
         const line = l.sale_unit === 'weight' ? Math.ceil(v.price.amount * it.quantity / 1000) : v.price.amount * it.quantity;
         const tol = l.sale_unit === 'weight' ? (l.measure?.tolerance_pct ?? 0) : 0;
         const lineMax = Math.ceil(line * (100 + tol) / 100);
@@ -108,12 +108,12 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
         lines.push({ product_code: l.product_code, sku: v.sku, title: l.title, sale_unit: l.sale_unit, quantity: it.quantity,
           unit_price: v.price as unknown as Json, total: money(line, currency) as unknown as Json, max_total: money(lineMax, currency) as unknown as Json });
         want.set(v.sku, it.quantity);
-        // посылка: для весовых упаковка — на 1000 единиц меры (кг), с допуском. При самовывозе посылки нет
+        // parcel: for goods by weight the package is per 1000 measure units (kg), with the tolerance. With pickup there is no parcel
         if (pickup) continue;
-        if (!v.package) throw new AccordError('bad_request', `у ${v.sku} не указана упаковка — посчитать доставку нельзя`);
+        if (!v.package) throw new AccordError('bad_request', `${v.sku} has no package specified — delivery cannot be calculated`);
         parcelLines.push({ pkg: v.package, units: l.sale_unit === 'weight' ? it.quantity * (100 + tol) / 100 / 1000 : it.quantity, ...(l.delivery_constraints?.max_hours ? { max_hours: l.delivery_constraints.max_hours } : {}) });
       }
-      // точка отгрузки: указанная или первая, где хватает всего; при самовывозе — только магазины и пункты выдачи, ближайшие к покупателю первыми
+      // ship-from location: the given one or the first that has enough of everything; for pickup — only shops and pickup points, nearest to the buyer first
       let candidates = b.ship_from ? [b.ship_from] : [...locations.keys()];
       if (pickup) {
         candidates = candidates.filter(c => locations.has(c) && servesPickup(locations.get(c)!));
@@ -125,10 +125,10 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
         const have = v.stock?.find(s => s.location === code)?.quantity ?? 0;
         return have - (busy.get(`${sku}@${code}`) ?? 0) >= q;
       }));
-      if (!from || !locations.has(from)) throw new AccordError('out_of_stock', pickup ? 'нет нужного количества ни в одной точке самовывоза' : 'нет нужного количества ни в одной точке');
+      if (!from || !locations.has(from)) throw new AccordError('out_of_stock', pickup ? 'no pickup location has the needed quantity' : 'no location has the needed quantity');
       const loc = locations.get(from)!;
       const ttl = QUOTE_TTL_MS;
-      // состав и цены — только покупателю (и нам); открыто то, что нужно другим: точка, посылка, правила
+      // contents and prices — only for the buyer (and us); open is what others need: location, parcel, rules
       const goods: GoodsPart = { items: lines, goods_total: money(total, currency!), goods_max_total: money(max, currency!) };
       const place: Body = { code: loc.code, name: loc.name, geo: loc.geo, ...(loc.address ? { address: loc.address } : {}), ...(loc.hours ? { hours: loc.hours } : {}) };
       const terms: Body = { goods: await sealFor(goods as unknown as Json, [req.from, node.did]), fulfillment: how,
@@ -137,7 +137,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
         ...(opts.returns ? { returns: opts.returns as unknown as Json } : {}),
         arbiters: opts.arbiters as unknown as Json, require_arbiter: opts.require_arbiter ?? false, arbiter_fee_cap: (opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as Json,
         ...(!pickup && opts.insurance && max >= (opts.insurance.min_goods ?? 0) ? { insurance: opts.insurance as unknown as Json } : {}) };
-      // резерв держим до срока котировки, ключ — id запроса (он же попадает в условия как hold)
+      // the reserve is held until the quote expires, the key is the request id (it also goes into the terms as hold)
       const hold = { until: Date.now() + ttl, items: new Map([...want].map(([sku, q]) => [`${sku}@${from}`, q])) };
       holds.set(req.id, hold);
       if (docs.length) quoteDocs.set(req.id, docs);
@@ -146,47 +146,47 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
 
     async accept(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[] }) {
       if (offer.profile === RETURN_PROFILE) return acceptReturn(node, opts, offer, ctx.myQuotes);
-      if (!ctx.roles.includes('seller')) throw new AccordError('forbidden', 'в этом соглашении мы должны быть продавцом');
+      if (!ctx.roles.includes('seller')) throw new AccordError('forbidden', 'we must be the seller in this agreement');
       const t = offer.terms as Body;
       const q = ctx.myQuotes.find(x => x.id === t.seller_quote);
-      if (!q) throw new AccordError('forbidden', 'в предложении нет нашей котировки');
+      if (!q) throw new AccordError('forbidden', 'our quote is not in the offer');
       const qt = q.terms as Body;
       const mine = await openPart<GoodsPart>(qt.goods, node.keys), theirs = await openPart<GoodsPart>(t.goods, node.keys);
-      if (!mine || !theirs || !same(theirs.items, mine.items) || !same(theirs.goods_max_total, mine.goods_max_total)) throw new AccordError('forbidden', 'условия не совпадают с нашей котировкой');
+      if (!mine || !theirs || !same(theirs.items, mine.items) || !same(theirs.goods_max_total, mine.goods_max_total)) throw new AccordError('forbidden', 'the terms do not match our quote');
       const how = fulfillmentOf(offer);
-      if (how !== (qt.fulfillment ?? 'delivery')) throw new AccordError('forbidden', 'способ получения не тот, что в нашей котировке');
+      if (how !== (qt.fulfillment ?? 'delivery')) throw new AccordError('forbidden', 'the way of receiving the order is not the one in our quote');
       if (how === 'pickup') {
-        // самовывоз: точка — из нашей котировки; ни доставки, ни страховщика груза, ни адреса покупателя
-        if (!same((t.pickup as Body | undefined)?.at, qt.pickup_at)) throw new AccordError('forbidden', 'точка самовывоза не та, что в нашей котировке');
+        // pickup: the location comes from our quote; no delivery, no cargo insurer, no buyer's address
+        if (!same((t.pickup as Body | undefined)?.at, qt.pickup_at)) throw new AccordError('forbidden', 'the pickup location is not the one in our quote');
         const extra = Object.keys(offer.roles).filter(r => !['buyer', 'seller', 'arbiter'].includes(r));
-        if (extra.length) throw new AccordError('forbidden', `при самовывозе в сделке лишние роли: ${extra.join(', ')}`);
+        if (extra.length) throw new AccordError('forbidden', `extra roles in a pickup deal: ${extra.join(', ')}`);
       } else {
-        if (!same((t.delivery as Body | undefined)?.from, qt.ship_from)) throw new AccordError('forbidden', 'условия не совпадают с нашей котировкой');
-        if (!offer.roles.carrier) throw new AccordError('forbidden', 'нужна служба доставки');
+        if (!same((t.delivery as Body | undefined)?.from, qt.ship_from)) throw new AccordError('forbidden', 'the terms do not match our quote');
+        if (!offer.roles.carrier) throw new AccordError('forbidden', 'a carrier is required');
         checkParcel(offer);
       }
       const fee = checkArbiter(offer, { arbiters: opts.arbiters, require_arbiter: opts.require_arbiter ?? false });
       const ins = await checkInsurance(offer, fee, node.keys, mine.goods_max_total);
       const p = checkPayment(offer, { role: 'seller', quote: q, chains: opts.chains, policy: opts.policy ?? DEFAULT_POLICY, arbiter: fee !== null, insurance: !!offer.roles.insurer });
-      if (p.currency !== mine.goods_max_total.currency) throw new AccordError('forbidden', 'валюта оплаты не та');
+      if (p.currency !== mine.goods_max_total.currency) throw new AccordError('forbidden', 'wrong payment currency');
       void ins;
     },
 
     async escrow(e: DealEvent) {
       const d0 = node.deals().deal(e.escrow as HashId);
-      // закрытие покупки — с него считаются дни возврата
+      // closing of the purchase — the days for a return are counted from it
       if (e.kind === 'closed' && d0 && d0.agreement.offer.profile === PROFILE) markClosed(node, e.escrow as HashId);
-      // покупатель отменил заказ до передачи: деньги ему вернёт сеть, товар — снова в наличии; заказ не собираем
+      // the buyer cancelled the order before the handover: the network returns their money, the goods are in stock again; the order is not packed
       if (e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'cancel' && d0 && d0.agreement.offer.profile === PROFILE) {
         const t = d0.agreement.offer.terms as Body;
         const from = (fulfillmentOf(d0.agreement.offer) === 'pickup' ? (t.pickup as Body).at as Body : (t.delivery as Body).from as Body).code as string;
         const goods = await openPart<GoodsPart>(t.goods, node.keys);
         for (const it of (goods?.items ?? []) as unknown as { sku: string; quantity: number }[]) sold.set(`${it.sku}@${from}`, Math.max(0, (sold.get(`${it.sku}@${from}`) ?? 0) - it.quantity));
-        opts.log?.(`заказ ${e.escrow} отменён покупателем — не собираем`);
+        opts.log?.(`order ${e.escrow} cancelled by the buyer — not packing it`);
         return;
       }
-      // пришло открытие строки: магазин сверяет, что для него заблокировано столько, сколько в котировке,
-      // и только тогда вносит залоги (плата арбитру, страховой взнос) — сам, без запросов
+      // a line opening arrived: the shop checks that the amount locked for it is the one in the quote,
+      // and only then makes the deposits (arbiter's fee, insurance premium) — by itself, without requests
       if (e.kind !== 'line' || !e.line?.opening || e.line.opening.recipient.owner !== node.payTo().owner) return;
       const d = node.deals().deal(e.escrow as HashId);
       if (!d) return;
@@ -194,11 +194,11 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       const goods = await openPart<GoodsPart>(t.goods, node.keys);
       const pickup = fulfillmentOf(d.agreement.offer) === 'pickup';
       if (e.line.payout === PAYOUT.seller) {
-        if (!goods || e.line.opening.cap !== goods.goods_max_total.amount) { opts.log?.(`строка оплаты по ${e.escrow} не та — заказ не передаём`); return; }
-        opts.log?.(`оплата по ${e.escrow} заблокирована для нас (${goods.goods_max_total.amount} ${p.currency}) — можно собирать${pickup ? ' к выдаче' : ''}`);
+        if (!goods || e.line.opening.cap !== goods.goods_max_total.amount) { opts.log?.(`the payment line for ${e.escrow} is wrong — not handing the order over`); return; }
+        opts.log?.(`the payment for ${e.escrow} is locked for us (${goods.goods_max_total.amount} ${p.currency}) — ready to pack${pickup ? ' for pickup' : ''}`);
         await depositSeller(node, e.escrow as HashId, opts.log);
       }
-      if (!pickup && e.line.payout === PAYOUT.indemnity) opts.log?.(`страховщик внёс покрытие по ${e.escrow}: ${e.line.opening.cap}`);
+      if (!pickup && e.line.payout === PAYOUT.indemnity) opts.log?.(`the insurer deposited the cover for ${e.escrow}: ${e.line.opening.cap}`);
     },
 
     async concluded(a) {
@@ -217,7 +217,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
   };
 }
 
-/** Залоги магазина: плата арбитру (гарантия на случай проигрыша) и страховой взнос. Без арбитра — не нужны. */
+/** The shop's deposits: the arbiter's fee (a guarantee in case of a loss) and the insurance premium. Not needed without an arbiter. */
 export async function depositSeller(node: Node, id: HashId, log?: (s: string) => void) {
   const d = node.deals().deal(id);
   if (!d) return;
@@ -232,33 +232,33 @@ export async function depositSeller(node: Node, id: HashId, log?: (s: string) =>
   }
   if (!lines.length) return;
   const r = await node.deposit(id, 'seller', p.currency, lines).catch(e => ({ ok: false, error: (e as Error).message }));
-  log?.(r.ok ? `залоги внесены: ${lines.map(l => l.cap).join(' + ')}` : `не удалось внести залоги: ${r.error}`);
+  log?.(r.ok ? `deposits made: ${lines.map(l => l.cap).join(' + ')}` : `failed to make the deposits: ${r.error}`);
 }
 
-// ---------- позиции «по документу» (ADR 0014) ----------
+// ---------- "by document" items (ADR 0014) ----------
 
-/** Проверить, что покупатель предъявил свой действующий документ для позиции и его ещё можно погасить. */
+/** Check that the buyer presented their own valid document for the item and that it can still be used. */
 async function checkDocument(node: Node, opts: ShopOptions, need: DocumentRequirement, quantity: number, shown: DocumentPresentation[], holder: string, title: string): Promise<Document> {
-  if (!opts.documents) throw new AccordError('not_offered', `«${title}» продаётся по документу, а документы мы не проверяем`);
+  if (!opts.documents) throw new AccordError('not_offered', `"${title}" is sold by document, and we do not check documents`);
   const cands = shown.filter(p => p?.document?.type === need.type);
-  if (!cands.length) throw new AccordError('document_required', `«${title}»: нужен документ ${need.type}`);
+  if (!cands.length) throw new AccordError('document_required', `"${title}": document ${need.type} is required`);
   const why: string[] = [];
   for (const p of cands) {
     const v = verifyDocumentPresentation(p, holder as never, opts.documents.view);
     if (!v.ok) { why.push(v.errors.join('; ')); continue; }
     const bad = Object.entries(need.fields).find(([k, val]) => !same(v.fields[k], val));
-    if (bad) { why.push(`поле ${bad[0]} не совпадает`); continue; }
-    if (need.quantity_field && !(typeof v.fields[need.quantity_field] === 'number' && (v.fields[need.quantity_field] as number) >= quantity)) { why.push(`по документу меньше, чем ${quantity}`); continue; }
+    if (bad) { why.push(`field ${bad[0]} does not match`); continue; }
+    if (need.quantity_field && !(typeof v.fields[need.quantity_field] === 'number' && (v.fields[need.quantity_field] as number) >= quantity)) { why.push(`the document allows less than ${quantity}`); continue; }
     const no = opts.documents.accept(v);
     if (no) { why.push(no); continue; }
     if (v.document.uses) {
       const st = await node.documentUseState(v.document);
-      if (st.next === null) { why.push('документ уже погашен полностью'); continue; }
-      if (st.ready_at > Date.now()) { why.push(`следующее погашение — не раньше ${new Date(st.ready_at).toISOString()}`); continue; }
+      if (st.next === null) { why.push('the document is already fully used'); continue; }
+      if (st.ready_at > Date.now()) { why.push(`next use — no earlier than ${new Date(st.ready_at).toISOString()}`); continue; }
     }
     return v.document;
   }
-  throw new AccordError('forbidden', `«${title}»: документ не подходит — ${why.join(' | ')}`);
+  throw new AccordError('forbidden', `"${title}": the document does not fit — ${why.join(' | ')}`);
 }
 
 const docsFile = (node: Node) => join(node.dir, 'deal-documents.json');
@@ -267,14 +267,14 @@ function saveDealDocuments(node: Node, id: HashId, docs: Document[]) {
   all[id] = docs;
   writeFileSync(docsFile(node), JSON.stringify(all));
 }
-/** Документы, по которым продана позиция в этой сделке. */
+/** Documents by which an item was sold in this deal. */
 export function dealDocuments(node: Node, id: HashId): Document[] {
   return existsSync(docsFile(node)) ? (JSON.parse(readFileSync(docsFile(node), 'utf8')) as Record<string, Document[]>)[id] ?? [] : [];
 }
 
 /**
- * Погасить документы сделки в сети — перед тем как отдать товар. Сеть не примет повтор (тот же рецепт в другой аптеке)
- * и погашение раньше интервала. Если погасить не удалось — товар не отдаём (сделка вернёт деньги по сроку).
+ * Record the use of the deal's documents in the network — before handing over the goods. The network refuses a repeat (the same prescription in another pharmacy)
+ * and a use before the interval. If the use could not be recorded, the goods are not handed over (the deal returns the money on timeout).
  */
 export async function useDealDocuments(node: Node, id: HashId): Promise<{ ok: boolean; error: string | null }> {
   for (const d of dealDocuments(node, id)) {
@@ -285,18 +285,18 @@ export async function useDealDocuments(node: Node, id: HashId): Promise<{ ok: bo
 }
 
 /**
- * Самовывоз: выдать заказ у прилавка. Терминал магазина вызывает встречу по ближнему каналу (Bluetooth LE, NFC,
- * ADR 0026), телефон покупателя подтверждает; подтверждение — в факт `collected`, сеть проверяет подпись покупателя
- * на этот вызов. Без встречи по сроку ничего не выплачивается.
+ * Pickup: hand out the order at the counter. The shop's terminal calls a meeting over the near channel (Bluetooth LE, NFC,
+ * ADR 0026), the buyer's phone confirms; the confirmation goes into the fact `collected`, the network checks the buyer's signature
+ * on this challenge. Without a meeting nothing is paid out on timeout.
  */
 export async function handOut(node: Node, id: HashId, link: ProximityLink) {
-  const cosign = await node.meet(id, link, { with: 'buyer', role: 'seller' }) as unknown as Json;   // встреча — до погашения документов
+  const cosign = await node.meet(id, link, { with: 'buyer', role: 'seller' }) as unknown as Json;   // the meeting comes before the document use
   const u = await useDealDocuments(node, id);
-  if (!u.ok) return { id: '' as HashId, ok: false, error: `документ не погашен: ${u.error}`, height: 0 };
+  if (!u.ok) return { id: '' as HashId, ok: false, error: `document use not recorded: ${u.error}`, height: 0 };
   return node.fact(id, 'collected', { cosign });
 }
 
-/** Плата арбитру из его котировки в предложении; null — сделка без арбитра. */
+/** The arbiter's fee from their quote in the offer; null — a deal without an arbiter. */
 export function feeOf(offer: Offer): number | null {
   const arb = offer.roles.arbiter;
   const q = arb ? offer.quotes.find(x => x.issuer === arb) : undefined;
@@ -307,28 +307,28 @@ export function feeOf(offer: Offer): number | null {
 if (import.meta.main) {
   const { parseArgs } = await import('node:util');
   const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, insurer: { type: 'string' }, pickup: { type: 'boolean' } } });
-  if (!o.chain?.includes('=') || !o['chain-id'] || !o.accreditor?.length) { console.error('нужны --chain <did сети>=<url узла> --chain-id <имя сети> и --accreditor <did>=<url> (доверенные)'); process.exit(2); }
+  if (!o.chain?.includes('=') || !o['chain-id'] || !o.accreditor?.length) { console.error('required: --chain <network did>=<node url> --chain-id <network name> and --accreditor <did>=<url> (trusted)'); process.exit(2); }
   const { TrustFeed } = await import('accord-core');
   const { followAccreditedArbiters } = await import('../commerce.ts');
   const __node = await Node.open(o.data ?? 'data/shop');
   const node = __node;
   const chainDid = o.chain.slice(0, o.chain.indexOf('=')) as Did;
   await node.connectChain({ url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'] });
-  // арбитры — все, кого сейчас аккредитовали доверенные аккредиторы (подписка на их журналы)
+  // arbiters — everyone currently accredited by trusted accreditors (a subscription to their journals)
   const accreditors = Object.fromEntries(o.accreditor.map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]));
   const feed = new TrustFeed(node.keys, accreditors as Record<Did, string>);
   await feed.start();
   const arbiters: Did[] = [];
   followAccreditedArbiters(feed, arbiters);
   const s = startServer(node, Number(o.port ?? 7400), o.host ?? '127.0.0.1', { behavior: shopBehavior(node, { chains: [chainDid], arbiters, log: console.log,
-    // --pickup: кроме доставки — самовывоз из магазинов и пунктов выдачи
+    // --pickup: besides delivery — pickup from shops and pickup points
     ...(o.pickup ? { fulfillment: ['delivery', 'pickup'] as Fulfillment[] } : {}),
-    // страховка груза: --insurer <did>=<url>; взнос не больше 3% и не больше 500 ₽
+    // cargo insurance: --insurer <did>=<url>; premium no more than 3% and no more than 500 ₽
     ...(o.insurer?.includes('=') ? { insurance: { insurer: o.insurer.slice(0, o.insurer.indexOf('=')) as Did, url: o.insurer.slice(o.insurer.indexOf('=') + 1), premium_cap: { bp: 300, max: 50_000 } } } : {}) }) });
-  console.log(`магазин ${node.did} принимает котировки и предложения на http://${s.hostname}:${s.port}`);
+  console.log(`shop ${node.did} accepts quote requests and offers at http://${s.hostname}:${s.port}`);
 }
 
-// ---------- возврат купленного (commerce/return/v1) ----------
+// ---------- purchase return (commerce/return/v1) ----------
 interface ReturnQuoteTerms { return_of: HashId; refund: Json; at: Body; bring_ms: number; deal_key: Did }
 const closedFile = (node: Node) => join(node.dir, 'closed-deals.json');
 const closedAt = (node: Node): Record<string, number> => existsSync(closedFile(node)) ? JSON.parse(readFileSync(closedFile(node), 'utf8')) as Record<string, number> : {};
@@ -337,55 +337,55 @@ const returnedFile = (node: Node) => join(node.dir, 'returns.json');
 const returned = (node: Node): Record<string, HashId> => existsSync(returnedFile(node)) ? JSON.parse(readFileSync(returnedFile(node), 'utf8')) as Record<string, HashId> : {};
 
 /**
- * Котировка возврата: только покупателю этой покупки, по правилам из нашей котировки, в срок после закрытия сделки,
- * всё, кроме весового товара. Возвращаем то, что получили: сумму заказа. Сдать — в точку магазина (не склад).
+ * Return quote: only to the buyer of this purchase, by the rules from our quote, within the term after the deal closed,
+ * everything except goods by weight. We return what we received: the order amount. Bring the goods to a shop location (not a warehouse).
  */
 async function returnQuote(node: Node, opts: ShopOptions, from: Did, reqId: string, id: unknown) {
   const d = typeof id === 'string' ? node.deals().deal(id as HashId) : null;
-  if (!d || d.agreement.offer.profile !== PROFILE || d.agreement.offer.roles.buyer !== from) throw new AccordError('not_found', 'такой покупки у нас с вами нет');
+  if (!d || d.agreement.offer.profile !== PROFILE || d.agreement.offer.roles.buyer !== from) throw new AccordError('not_found', 'we have no such purchase with you');
   const mine = d.agreement.offer.quotes.find(q => q.issuer === node.did);
   const rules = (mine?.terms as Body | undefined)?.returns as unknown as ReturnPolicy | undefined;
-  if (!rules) throw new AccordError('not_offered', 'по этой покупке возврат не предусмотрен');
+  if (!rules) throw new AccordError('not_offered', 'this purchase cannot be returned');
   const closed = closedAt(node)[d.id], released = node.party?.deal(d.id)?.lines.some(l => l?.payout === PAYOUT.seller && (l.state === 'released' || l.state === 'claimed'));
-  if (!closed || !released) throw new AccordError('forbidden', 'покупка ещё не завершена — отмените заказ или откройте спор');
-  if (Date.now() - closed > rules.days * 86_400_000) throw new AccordError('expired', `срок возврата — ${rules.days} дн. после покупки — прошёл`);
-  if (returned(node)[d.id]) throw new AccordError('conflict', 'возврат по этой покупке уже оформлен');
+  if (!closed || !released) throw new AccordError('forbidden', 'the purchase is not completed yet — cancel the order or open a dispute');
+  if (Date.now() - closed > rules.days * 86_400_000) throw new AccordError('expired', `the return term — ${rules.days} days after the purchase — has passed`);
+  if (returned(node)[d.id]) throw new AccordError('conflict', 'a return for this purchase has already been arranged');
   const goods = await openPart<GoodsPart>((d.agreement.offer.terms as Body).goods, node.keys);
-  if (!goods) throw new AccordError('internal', 'не открыть состав покупки');
-  if ((goods.items as unknown as { sale_unit: string }[]).some(i => i.sale_unit === 'weight')) throw new AccordError('not_offered', 'весовой товар не возвращается');
+  if (!goods) throw new AccordError('internal', 'cannot open the purchase contents');
+  if ((goods.items as unknown as { sale_unit: string }[]).some(i => i.sale_unit === 'weight')) throw new AccordError('not_offered', 'goods sold by weight cannot be returned');
   const { locations } = await catalog(node);
   const t = d.agreement.offer.terms as Body;
   const at = fulfillmentOf(d.agreement.offer) === 'pickup' ? (t.pickup as Body).at as Body
-    : (() => { const l = [...locations.values()].find(servesPickup); if (!l) throw new AccordError('not_offered', 'нет точки, куда принести'); return { code: l.code, name: l.name, geo: l.geo, ...(l.address ? { address: l.address } : {}) } as Body; })();
+    : (() => { const l = [...locations.values()].find(servesPickup); if (!l) throw new AccordError('not_offered', 'no location to bring the goods to'); return { code: l.code, name: l.name, geo: l.geo, ...(l.address ? { address: l.address } : {}) } as Body; })();
   const terms: ReturnQuoteTerms = { return_of: d.id, refund: await sealFor(goods.goods_total as unknown as Json, [from, node.did]), at, bring_ms: rules.bring_ms, deal_key: node.dealKey(`return:${reqId}`) };
   return { profile: RETURN_PROFILE, terms: terms as unknown as Json, ttlMs: QUOTE_TTL_MS };
 }
 
-/** Согласие на возврат: наша котировка, план возврата по нашему сроку, ключи, доверенная сеть. */
+/** Acceptance of a return: our quote, the return plan with our term, keys, a trusted network. */
 async function acceptReturn(node: Node, opts: ShopOptions, offer: Offer, myQuotes: Quote[]) {
   const q = myQuotes[0];
-  if (!q || q.profile !== RETURN_PROFILE) throw new AccordError('forbidden', 'нет нашей котировки возврата');
+  if (!q || q.profile !== RETURN_PROFILE) throw new AccordError('forbidden', 'our return quote is missing');
   const qt = q.terms as unknown as ReturnQuoteTerms, t = offer.terms as Body, p = t.payment as unknown as ChainPayment;
-  if (offer.roles.seller !== node.did || Object.keys(offer.roles).sort().join() !== 'buyer,seller') throw new AccordError('forbidden', 'роли: buyer и seller');
-  if (t.return_of !== qt.return_of || returned(node)[qt.return_of]) throw new AccordError('forbidden', 'возврат не по той покупке или уже оформлен');
-  if ((p as unknown as Body)?.mode !== 'chain-escrow' || !opts.chains.includes((p as unknown as Body).chain as Did)) throw new AccordError('forbidden', 'оплата — эскроу доверенной сети');
-  if (!same(p.plan, returnPlan(qt.bring_ms)) || p.keys.seller !== qt.deal_key || !p.pay_to.buyer) throw new AccordError('forbidden', 'план возврата не по нашим правилам');
+  if (offer.roles.seller !== node.did || Object.keys(offer.roles).sort().join() !== 'buyer,seller') throw new AccordError('forbidden', 'roles: buyer and seller');
+  if (t.return_of !== qt.return_of || returned(node)[qt.return_of]) throw new AccordError('forbidden', 'the return is for another purchase or has already been arranged');
+  if ((p as unknown as Body)?.mode !== 'chain-escrow' || !opts.chains.includes((p as unknown as Body).chain as Did)) throw new AccordError('forbidden', 'payment must be an escrow of a trusted network');
+  if (!same(p.plan, returnPlan(qt.bring_ms)) || p.keys.seller !== qt.deal_key || !p.pay_to.buyer) throw new AccordError('forbidden', 'the return plan does not follow our rules');
 }
 
-/** Заключено — блокируем сумму возврата для покупателя; срок «принести» пошёл. */
+/** Concluded — lock the refund amount for the buyer; the term to bring the goods has started. */
 async function lockReturn(node: Node, a: { offer: Offer }, log?: (s: string) => void) {
   const id = offerId(a.offer), t = a.offer.terms as Body, p = t.payment as unknown as ChainPayment;
   const q = a.offer.quotes.find(x => x.issuer === node.did)!, qt = q.terms as unknown as ReturnQuoteTerms;
   const refund = await openPart<Money>(qt.refund, node.keys);
-  if (!refund || !node.party) { log?.(`возврат ${id}: не заблокировать`); return; }
+  if (!refund || !node.party) { log?.(`return ${id}: cannot lock`); return; }
   const r = await node.party.lock(id, { plan: p.plan, keys: p.keys, currency: refund.currency, lines: [{ cap: refund.amount, to: p.pay_to.buyer! }] });
   if (r.ok) { const all = returned(node); all[qt.return_of] = id; writeFileSync(returnedFile(node), JSON.stringify(all)); }
-  log?.(r.ok ? `возврат по ${qt.return_of}: ${refund.amount} заблокировано для покупателя` : `возврат не заблокирован: ${r.error}`);
+  log?.(r.ok ? `return for ${qt.return_of}: ${refund.amount} locked for the buyer` : `the refund is not locked: ${r.error}`);
 }
 
 /**
- * Принять возврат у прилавка: товар осмотрен (inspect) — терминал подтверждает встречу, которую вызвал телефон
- * покупателя. Подпись остаётся у покупателя: он сам кладёт её в сеть, и деньги уходят ему.
+ * Accept a return at the counter: the goods are inspected (inspect) — the terminal confirms the meeting called by the buyer's
+ * phone. The signature stays with the buyer: they put it into the network themselves, and the money goes to them.
  */
 export function acceptReturnAtCounter(node: Node, id: HashId, link: ProximityLink, inspect: () => boolean = () => true) {
   return node.answerMeeting(link, r => r.escrow === id && r.peerRole === 'buyer' && inspect());

@@ -1,71 +1,71 @@
-# Пример: магазин «Пример-Хозтовары»
+# Example: the shop "Example Hardware"
 
-Конкретный узел на фреймворке `accord-node`. Магазин товаров для дома: две точки (магазин и
-склад) и каталог, в котором есть все виды товаров:
+A specific node built on the `accord-node` framework. A home goods shop: two locations (a shop and
+a warehouse) and a catalog with all kinds of goods:
 
-| Позиция | Как продаётся | Варианты |
+| Item | How it is sold | Variants |
 |---|---|---|
-| Лампа E27 | штучно | цветовая температура |
-| Краска | фасованная, мл | объём 0,9 и 2,5 л |
-| Саморезы | на вес, г, допуск 5% | покрытие |
-| Шланг | штучно | длина |
+| E27 bulb | by the piece | color temperature |
+| Paint | packed, ml | volume 0.9 and 2.5 l |
+| Wood screws | by weight, g, tolerance 5% | coating |
+| Hose | by the piece | length |
 
-Данные — в [shop.json](shop.json): карточка, точки, каталог и сведения об организации
-для паспорта. Цены — в копейках (только целые числа).
+The data is in [shop.json](shop.json): shop profile, locations, catalog and the organization details
+for the passport. Prices are in kopecks (integers only).
 
-## Как поднять (всё локально)
+## How to run it (everything locally)
 
-Нужны запущенные `accord-accreditor`, `accord-verifier` (аккредитованный) и `accord-indexer` с
-примером `goods-indexer`. Команды — из папки `accord-node`:
+You need running `accord-accreditor`, `accord-verifier` (accredited) and `accord-indexer` with
+the `goods-indexer` example. Run the commands from the `accord-node` folder:
 
 ```bash
 bun run cli init --data data/shop --public-url http://127.0.0.1:7400
-bun run cli serve --data data/shop --port 7400            # в отдельном терминале
+bun run cli serve --data data/shop --port 7400            # in a separate terminal
 
-# паспорт организации
+# organization passport
 jq .organization_claims examples/shop/shop.json > /tmp/claims.json
 bun run cli credential-apply --data data/shop --verifier <did>=http://127.0.0.1:7200 --claims /tmp/claims.json
-bun run cli credential-wait --data data/shop     # паспорт придёт сам, когда оператор верификатора одобрит
+bun run cli credential-wait --data data/shop     # the passport arrives by itself when the verifier's operator approves
 
-# схема и каталог
+# schema and catalog
 bun run cli schemas --data data/shop --indexer <did>=http://127.0.0.1:7300
 bun examples/shop/publish-catalog.ts --data data/shop --indexer <did>
 
-# регистрация (индексатор проверит паспорт и заберёт журнал)
+# registration (the indexer checks the passport and fetches the journal)
 bun run cli register --data data/shop --indexer <did> --disclose organization,legal_name
 
-# после изменений в shop.json — только опубликовать: индексатор подписан на журнал
-# магазина и получает изменения сразу, квитанция приходит сама
+# after changes in shop.json — only publish: the indexer is subscribed to the shop's
+# journal and gets changes at once, the receipt arrives by itself
 bun examples/shop/publish-catalog.ts --data data/shop --indexer <did>
 ```
 
-## Сделки — [shop-service.ts](shop-service.ts)
+## Deals — [shop-service.ts](shop-service.ts)
 
-Поведение магазина в сделках (профиль `commerce/v1`):
-- **котировка** по запросу `{ items: [{ product_code, sku, quantity }], ship_from? }`. Цены
-  берутся из собственного журнала магазина. Для весового товара `quantity` — в граммах, а
-  потолок суммы учитывает допуск. Точка отгрузки — первая, где хватает всего с учётом
-  резервов. **Резерв** держится до срока котировки (10 минут). Состав и цены запечатаны для
-  покупателя и магазина; открыты ключ сделки (`deal_key`) и закрытый адрес для выплат (`pay_to`);
-- **согласие** — только если план оплаты по правилам профиля, товары, суммы и точка отгрузки
-  совпадают с котировкой и в соглашении есть перевозчик;
-- **арбитр** — из аккредитованных у доверенных аккредиторов (`--accreditor`), выбранный жребием из общих;
-- **самовывоз** (`--pickup`, в коде `fulfillment: ['delivery', 'pickup']`) — по запросу `{ items, fulfillment: "pickup", near }`
-  магазин выбирает ближайшую к покупателю точку вида `store` или `pickup` (не склад), где есть всё. Соглашение — без
-  перевозчика и адреса. Магазин подписывает `ready`, когда заказ собран, а у прилавка — `collected` с подтверждением
-  встречи: терминал вызывает телефон покупателя по ближнему каналу (`handOut(node, id, link)`, ADR 0026). Не забрал к сроку — полный возврат (spec, домен commerce, «Самовывоз»);
-- **страховка груза** (`--insurer <did>=<url>`) — только при арбитре; взнос — из залога
-  магазина, не больше 3% и 500 ₽. Возмещение — по решению арбитра из депозита страховщика;
-- **по событию «оплата заблокирована»** магазин проверяет открытие своей строки, а при
-  арбитре вносит залог-гарантию и страховой взнос из своего закрытого кошелька. Когда
-  страховщик вносит покрытие, магазину приходит строка возмещения — по ней видно, что груз застрахован;
-- после заключения проданное вычитается из доступного остатка (в памяти примера);
-- исполнение — командами узла: `bun run cli fact <id> picked --payload '{"amount": …}'`
-  (сумма сборки уходит в сеть хешем), затем `fact <id> handed_over`. Выплату магазин заберёт сам.
+The shop's behavior in deals (profile `commerce/v1`):
+- **quote** for a request `{ items: [{ product_code, sku, quantity }], ship_from? }`. Prices
+  come from the shop's own journal. For goods sold by weight `quantity` is in grams, and
+  the amount cap includes the tolerance. The ship-from location is the first one that has enough of everything, counting
+  reserves. The **reserve** is held until the quote expires (10 minutes). The contents and prices are sealed for
+  the buyer and the shop; the deal key (`deal_key`) and the shielded payout address (`pay_to`) are open;
+- **acceptance** — only if the payment plan follows the profile's rules, the goods, amounts and ship-from location
+  match the quote and the agreement has a carrier;
+- **arbiter** — from those accredited by trusted accreditors (`--accreditor`), drawn by lot among the common ones;
+- **pickup** (`--pickup`, in code `fulfillment: ['delivery', 'pickup']`) — for a request `{ items, fulfillment: "pickup", near }`
+  the shop chooses the location nearest to the buyer of kind `store` or `pickup` (not a warehouse) that has everything. The agreement has
+  no carrier and no address. The shop signs `ready` when the order is packed, and at the counter — `collected` with a meeting
+  proof: the terminal calls the buyer's phone over the near channel (`handOut(node, id, link)`, ADR 0026). Not collected in time — a full refund (spec, commerce sphere, "Pickup");
+- **cargo insurance** (`--insurer <did>=<url>`) — only with an arbiter; the premium comes from the shop's
+  deposit, no more than 3% and 500 ₽. The indemnity is paid by the arbiter's ruling from the insurer's deposit;
+- **on the event "payment locked"** the shop checks the opening of its line and, with
+  an arbiter, makes the guarantee deposit and pays the insurance premium from its shielded wallet. When
+  the insurer deposits the cover, the shop receives the indemnity line — it shows that the cargo is insured;
+- after conclusion the sold goods are subtracted from the available stock (in the example's memory);
+- fulfillment — by node commands: `bun run cli fact <id> picked --payload '{"amount": …}'`
+  (the packed amount goes to the network as a hash), then `fact <id> handed_over`. The shop claims the payout itself.
 
 ```bash
 bun run cli chain --data data/shop --url http://127.0.0.1:7600 --id accord-local
 bun examples/shop/shop-service.ts --data data/shop --port 7400 \
-  --chain <did сети>=http://127.0.0.1:7600 --chain-id accord-local --accreditor <did>=http://127.0.0.1:7100 \
+  --chain <network did>=http://127.0.0.1:7600 --chain-id accord-local --accreditor <did>=http://127.0.0.1:7100 \
   [--insurer <did>=http://127.0.0.1:7900]
 ```

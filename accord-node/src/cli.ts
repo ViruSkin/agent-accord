@@ -1,36 +1,36 @@
-// Командная строка узла (общая для любых организаций).
+// Node command line (shared by all organizations).
 import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { Node } from './node.ts';
 import { startServer } from './server.ts';
 import { meetingFromQr, type Did, type Json } from 'accord-core';
 
-const HELP = `accord-node — узел организации Accord
+const HELP = `accord-node — an Accord organization node
 
-Использование: bun run cli <команда> [параметры]    данные: --data <папка> или ACCORD_DATA (по умолчанию ./data)
+Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (default ./data)
 
-  init [--public-url http://127.0.0.1:7400]   создать ключи и журнал
-  info                                         did, паспорт, индексаторы, записи
-  serve [--port 7400] [--host 127.0.0.1]       отдавать журнал (accord.log.get)
+  init [--public-url http://127.0.0.1:7400]   create keys and a journal
+  info                                         did, passport, indexers, records
+  serve [--port 7400] [--host 127.0.0.1]       serve the journal (accord.log.get)
 
-  credential-apply --verifier <did>=<url> --claims <файл.json> [--kind vehicle]   заявка на паспорт организации (или машины)
-  credential-wait                              дождаться решения верификатора (паспорт придёт сам)
+  credential-apply --verifier <did>=<url> --claims <file.json> [--kind vehicle]   apply for an organization (or car) passport
+  credential-wait                              wait for the verifier's decision (the passport arrives by itself)
 
-  schemas --indexer <did>=<url>                получить и запомнить схемы индексатора
-  publish --indexer <did> --schema <имя|id> --type <тип> --file <тело.json>   опубликовать запись по схеме
-  register --indexer <did> [--disclose organization,legal_name]   зарегистрироваться у индексатора
-                                               (дальше индексатор сам получает новые записи по подписке)
-  log                                          журнал
-  keys rotate [--next <файл>] [--after <файл>]   сменить ключи (did тот же): запись о смене — в журнал;
-                                               подключённому к сети — объявление сети (keys.rotate)
+  schemas --indexer <did>=<url>                get and remember the indexer's schemas
+  publish --indexer <did> --schema <name|id> --type <type> --file <body.json>   publish a record by a schema
+  register --indexer <did> [--disclose organization,legal_name]   register with an indexer
+                                               (after that the indexer gets new records itself by subscription)
+  log                                          the journal
+  keys rotate [--next <file>] [--after <file>]   change keys (same did): the rotation record goes to the journal;
+                                               when connected to the network — an announcement to the network (keys.rotate)
 
-  deals                                        соглашения узла
-  review <id-соглашения> --role <роль> --rating 1..5 --text <текст>   отзыв о стороне закрытой сделки
-  chain --url <url узла сети> --id <имя сети>   подключение к сети Accord (запоминается)
-  fact <id-соглашения> <событие> [--payload <json>] [--role <роль>] [--meeting <код встречи>]   факт исполнения в сеть;
-                                    --meeting — готовое подтверждение встречи строкой (отладка; планы с near его не примут — ADR 0026)
-                                               (события сделок узел получает сам: их печатает serve;
-                                               залоги и свои выплаты узел вносит и забирает сам)
+  deals                                        the node's agreements
+  review <agreement-id> --role <role> --rating 1..5 --text <text>   review of a party of a closed deal
+  chain --url <network node url> --id <network name>   connect to the Accord network (remembered)
+  fact <agreement-id> <event> [--payload <json>] [--role <role>] [--meeting <meeting code>]   fulfillment fact to the network;
+                                    --meeting — a ready meeting proof as a string (debugging; plans with near will not accept it — ADR 0026)
+                                               (the node gets deal events itself: serve prints them;
+                                               the node makes deposits and claims its payouts itself)
 `;
 
 const { values: o, positionals: [cmd, a1, a2] } = parseArgs({
@@ -42,49 +42,49 @@ const { values: o, positionals: [cmd, a1, a2] } = parseArgs({
   },
 });
 const dir = o.data ?? process.env.ACCORD_DATA ?? 'data';
-const need = (v: string | undefined, what: string): string => { if (!v) { console.error(`нужно указать ${what}`); process.exit(2); } return v; };
-const pair = (s: string): [Did, string] => { const i = s.indexOf('='); if (i < 0) throw new Error('ожидается <did>=<url>'); return [s.slice(0, i) as Did, s.slice(i + 1)]; };
+const need = (v: string | undefined, what: string): string => { if (!v) { console.error(`${what} is required`); process.exit(2); } return v; };
+const pair = (s: string): [Did, string] => { const i = s.indexOf('='); if (i < 0) throw new Error('expected <did>=<url>'); return [s.slice(0, i) as Did, s.slice(i + 1)]; };
 const json = (f: string) => JSON.parse(readFileSync(f, 'utf8')) as Json;
 
 try {
   switch (cmd) {
     case 'keys': {
-      if (a1 !== 'rotate') throw new Error('keys rotate [--next <файл>] [--after <файл>]');
+      if (a1 !== 'rotate') throw new Error('keys rotate [--next <file>] [--after <file>]');
       const n = await Node.open(dir), ch = n.config().chain;
       if (ch) await n.connectChain(ch);
       const r = await n.rotateKeys({ ...(o.next ? { nextPath: o.next } : {}), ...(o.after ? { afterPath: o.after } : {}) });
-      console.log(`ключи сменены: набор ${r.rotation.n}, did тот же (${n.did}). Новый запасной секрет — унесите с машины.`);
+      console.log(`keys rotated: key set ${r.rotation.n}, same did (${n.did}). Move the new next-key secret off this machine.`);
       process.exit(0);
     }
-    case 'init': { const n = await Node.init(dir, { public_url: o['public-url'] ?? null }); console.log(`создан узел ${n.did}`); break; }
+    case 'init': { const n = await Node.init(dir, { public_url: o['public-url'] ?? null }); console.log(`node created ${n.did}`); break; }
     case 'info': {
       const n = await Node.open(dir); const c = n.credentialState(); const h = await n.log.head();
-      console.log(`did: ${n.did}\npublic_url: ${n.config().public_url ?? '—'}\nпаспорт: ${c ? c.status + (c.credential ? ', до ' + c.credential.expires_at : '') : 'не запрашивался'}\nзаписей: ${h ? h.seq + 1 : 0}`);
-      for (const ix of n.indexers()) console.log(`индексатор ${ix.did} (${ix.url}): схемы ${ix.schemas.map(s => s.name + ' v' + s.version).join(', ')}; ${ix.registered_at ? 'зарегистрирован, дочитано до seq ' + ix.last_receipt?.seq : 'не зарегистрирован'}`);
+      console.log(`did: ${n.did}\npublic_url: ${n.config().public_url ?? '—'}\npassport: ${c ? c.status + (c.credential ? ', until ' + c.credential.expires_at : '') : 'not requested'}\nrecords: ${h ? h.seq + 1 : 0}`);
+      for (const ix of n.indexers()) console.log(`indexer ${ix.did} (${ix.url}): schemas ${ix.schemas.map(s => s.name + ' v' + s.version).join(', ')}; ${ix.registered_at ? 'registered, read up to seq ' + ix.last_receipt?.seq : 'not registered'}`);
       break;
     }
-    case 'chain': { const n = await Node.open(dir); n.setConfig({ chain: { url: need(o.url, '--url'), chain: need(o.id, '--id') } }); console.log('сеть запомнена'); break; }
+    case 'chain': { const n = await Node.open(dir); n.setConfig({ chain: { url: need(o.url, '--url'), chain: need(o.id, '--id') } }); console.log('network saved'); break; }
     case 'serve': {
       const n = await Node.open(dir);
       const c = n.config().chain;
       if (c) await n.connectChain(c);
       const s = startServer(n, Number(o.port ?? 7400), o.host ?? '127.0.0.1');
-      n.onEscrow(e => console.log(`${new Date().toISOString()}  ${e.escrow}  ${e.kind === 'fact' ? 'факт «' + String((e.change.fact as { event?: string } | null)?.event) + '»' : e.kind}`));
-      console.log(`узел ${n.did} слушает http://${s.hostname}:${s.port}`);
+      n.onEscrow(e => console.log(`${new Date().toISOString()}  ${e.escrow}  ${e.kind === 'fact' ? 'fact "' + String((e.change.fact as { event?: string } | null)?.event) + '"' : e.kind}`));
+      console.log(`node ${n.did} listening on http://${s.hostname}:${s.port}`);
       break;
     }
     case 'credential-apply': {
       const [did, url] = pair(need(o.verifier, '--verifier <did>=<url>'));
       const s = await (await Node.open(dir)).applyCredential(did, url, json(need(o.claims, '--claims')) as Record<string, Json>, o.kind === 'vehicle' || o.kind === 'person' ? o.kind : 'organization');
-      console.log(`заявка подана: ${s.application_id} (${s.status}). Дождаться решения: credential-wait`);
+      console.log(`application submitted: ${s.application_id} (${s.status}). Wait for the decision: credential-wait`);
       break;
     }
     case 'passport-bind': {
-      // привязать паспорт организации к счёту в сети: операции считаются по лимиту организации
-      const n = await Node.open(dir); const c = n.config().chain; if (!c) throw new Error('узел не подключён к сети — сначала chain');
-      await n.connectChain(c); const r = await n.bindPassport(); console.log(r.ok ? 'паспорт привязан в сети' : `отказ: ${r.error}`); process.exit(r.ok ? 0 : 1);
+      // bind the organization passport to the account in the network: operations count towards the organization's limit
+      const n = await Node.open(dir); const c = n.config().chain; if (!c) throw new Error('the node is not connected to the network — run chain first');
+      await n.connectChain(c); const r = await n.bindPassport(); console.log(r.ok ? 'passport bound in the network' : `refused: ${r.error}`); process.exit(r.ok ? 0 : 1);
     }
-    case 'credential-wait': { console.log('жду решения верификатора…'); const s = await (await Node.open(dir)).awaitCredential(); console.log(`статус: ${s.status}${s.credential ? ', паспорт ' + s.credential.id + ' до ' + s.credential.expires_at : ''}`); break; }
+    case 'credential-wait': { console.log('waiting for the verifier\'s decision…'); const s = await (await Node.open(dir)).awaitCredential(); console.log(`status: ${s.status}${s.credential ? ', passport ' + s.credential.id + ' until ' + s.credential.expires_at : ''}`); break; }
     case 'schemas': {
       const [did, url] = pair(need(o.indexer, '--indexer <did>=<url>'));
       for (const s of (await (await Node.open(dir)).fetchSchemas(did, url)).schemas) console.log(`${s.name} v${s.version}: ${s.id}  [${Object.keys(s.body.record_types).join(', ')}]`);
@@ -92,34 +92,34 @@ try {
     }
     case 'publish': {
       const r = await (await Node.open(dir)).publish(need(o.indexer, '--indexer') as Did, need(o.schema, '--schema'), need(o.type, '--type'), json(need(o.file, '--file')));
-      console.log(`опубликовано: #${r.seq} ${r.type}`);
+      console.log(`published: #${r.seq} ${r.type}`);
       break;
     }
     case 'register': {
       const n = await Node.open(dir);
       const r = await n.register(need(o.indexer, '--indexer') as Did, (o.disclose ?? 'organization').split(','));
-      n.stopIndexers();   // разовая команда: подписку на квитанции держит служба узла, а не командная строка
-      console.log(`зарегистрирован: дочитано до seq ${r.seq}, принято ${r.accepted.length}, отклонено ${r.rejected.length}`);
-      for (const x of r.rejected) console.log(`  отклонено ${x.id}: ${x.errors.join('; ')}`);
+      n.stopIndexers();   // a one-off command: the receipt subscription is kept by the node service, not the command line
+      console.log(`registered: read up to seq ${r.seq}, accepted ${r.accepted.length}, rejected ${r.rejected.length}`);
+      for (const x of r.rejected) console.log(`  rejected ${x.id}: ${x.errors.join('; ')}`);
       break;
     }
     case 'log': { for (const r of await (await Node.open(dir)).log.list()) console.log(`#${r.seq}  ${r.created_at}  ${r.type}  ${JSON.stringify(r.body).slice(0, 160)}`); break; }
-    case 'review': { const r = await (await Node.open(dir)).review({ agreement: need(a1, 'id соглашения'), role: need(o.role, '--role'), rating: Number(need(o.rating, '--rating')), text: o.text ?? '' }); console.log(`отзыв записан: #${r.seq}`); process.exit(0); }
-    case 'deals': for (const d of (await Node.open(dir)).deals().deals()) console.log(`${d.id}  ${d.status}  роли: ${Object.entries(d.agreement.offer.roles).map(([r, x]) => r + (x === d.agreement.offer.author ? '*' : '')).join(', ')}  ${d.updated_at}`); break;
+    case 'review': { const r = await (await Node.open(dir)).review({ agreement: need(a1, 'agreement id'), role: need(o.role, '--role'), rating: Number(need(o.rating, '--rating')), text: o.text ?? '' }); console.log(`review recorded: #${r.seq}`); process.exit(0); }
+    case 'deals': for (const d of (await Node.open(dir)).deals().deals()) console.log(`${d.id}  ${d.status}  roles: ${Object.entries(d.agreement.offer.roles).map(([r, x]) => r + (x === d.agreement.offer.author ? '*' : '')).join(', ')}  ${d.updated_at}`); break;
     case 'fact': {
       const n = await Node.open(dir);
       const c = n.config().chain;
-      if (!c) throw new Error('узел не подключён к сети: chain --url … --id …');
+      if (!c) throw new Error('the node is not connected to the network: chain --url … --id …');
       await n.connectChain(c);
       const data = { ...(o.payload ? JSON.parse(o.payload) as Record<string, Json> : {}), ...(o.meeting ? { cosign: meetingFromQr(o.meeting) as unknown as Json } : {}) };
-      const r = await n.fact(need(a1, 'id соглашения') as never, need(a2, 'событие'), data, o.role);
+      const r = await n.fact(need(a1, 'agreement id') as never, need(a2, 'event'), data, o.role);
       n.stopWatching();
-      console.log(r.ok ? `факт в блоке ${r.height}` : `отказ: ${r.error}`);
+      console.log(r.ok ? `fact in block ${r.height}` : `refused: ${r.error}`);
       break;
     }
     default: console.log(HELP); if (cmd && !o.help) process.exit(2);
   }
 } catch (e) {
-  console.error('ошибка:', (e as Error).message);
+  console.error('error:', (e as Error).message);
   process.exit(1);
 }

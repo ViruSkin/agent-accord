@@ -1,14 +1,14 @@
-// Профиль stay/v0 (accord-protocol/spec/domains/stay, ADR 0077): гостиницы — проживание по ночам. Полная цена в котировке,
-// правила отмены — строки плана со своими сроками, заселение и выезд — сдача на месте (ADR 0076), залог хозяина на
-// случай «мест нет», залог гостя в эскроу, цифровой ключ — документ. Одинаков у обеих сторон: копии в
-// accord-node/examples/stay и accord-agent/examples/stay.
+// Profile stay/v0 (accord-protocol/spec/domains/stay, ADR 0077): hotels — stays by the night. The full price is in the quote,
+// cancellation rules are plan lines with their own terms, check-in and check-out are on-site handovers (ADR 0076), a host bond for
+// the "no rooms" case, the guest's deposit in escrow, the digital key is a document. The same for both sides: copies in
+// accord-node/examples/stay and accord-agent/examples/stay.
 import { arbiterQuoteFee, hashId, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u, verifyDocumentPresentation,
   type Did, type Json, type Offer, type Quote, type ArbiterFeeCap, type Credential, type Disclosure, type TrustView } from 'accord-core';
 import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'stay/v0';
 export const KEY_TYPE = 'stay.key';
-/** Документ о собственности — общий для сфер (ADR 0078). */
+/** The title document is shared by spheres (ADR 0078). */
 export const TITLE_TYPE = 'property.title';
 export const MAX_TIERS = 3;
 export const MAX_NIGHTS = 30;
@@ -16,9 +16,9 @@ export interface Money { amount: number; currency: string }
 export interface Geo { lat_e6: number; lon_e6: number }
 export type BundleT = { credential: Credential; disclosures: Disclosure[] };
 
-/** Ступень отмены: отмена до until_ms (от блокировки оплаты) возвращает refund_bp проживания. */
+/** Cancellation step: cancelling before until_ms (from the payment lock) returns refund_bp of the stay. */
 export interface Tier { until_ms: number; refund_bp: number }
-/** Сроки от блокировки оплаты: заезд, конец дня заезда (неявка), выезд; претензия после заселения и выезда; льгота выезда. */
+/** Terms from the payment lock: arrival, end of the arrival day (no-show), check-out; claim after check-in and check-out; check-out grace. */
 export interface StayTiming { checkin_ms: number; noshow_ms: number; checkout_ms: number; claim_ms: number; grace_ms: number }
 export interface PricePart { night: Money; nights: number; taxes: { name: string; amount: Money }[]; total: Money; deposit: Money; bond: Money }
 
@@ -32,7 +32,7 @@ export function tiersOk(tiers: Tier[], t: StayTiming): boolean {
   }
   return true;
 }
-/** Строки проживания: [без возврата (если > 0), ступень 1, …]. Сумма — total. */
+/** Stay lines: [non-refundable (if > 0), step 1, …]. The sum is total. */
 export function stayLines(total: number, tiers: Tier[]): { amount: number; tier: number | null }[] {
   const R = tiers.map(x => Math.floor(total * x.refund_bp / 10_000));
   const out: { amount: number; tier: number | null }[] = [];
@@ -49,12 +49,12 @@ export function priceOk(p: PricePart): boolean {
     && p.deposit.amount > p.night.amount && p.bond.amount >= p.night.amount;
 }
 
-/** Номера выплат: строки проживания с нуля, затем залог хозяина, ночь и ущерб из залога гостя, плата арбитру. */
+/** Payout numbers: stay lines from zero, then the host bond, a night and damage from the guest's deposit, the arbiter's fee. */
 export const payoutsOf = (lines: number) => ({ bond: lines, overstay: lines + 1, damage: lines + 2, arbiter: lines + 3 });
 
 /**
- * План брони. Отмена до срока ступени отменяет её строку сразу (в момент факта) — поздняя отмена уже ничего не
- * вернёт; заселение и выезд — только со встречей гостя по ближнему каналу (ADR 0076).
+ * Booking plan. Cancelling before a step's deadline cancels its line at once (at the moment of the fact) — a late cancellation returns
+ * nothing more; check-in and check-out happen only with a meeting of the guest over the near channel (ADR 0076).
  */
 export function stayPlan(t: StayTiming, tiers: Tier[], lines: { tier: number | null }[]): PlanPublic {
   const checkedIn = { cosigned: { fact: 'checked_in', by: 'host', with: 'guest', near: true } };
@@ -80,9 +80,9 @@ export function stayPlan(t: StayTiming, tiers: Tier[], lines: { tier: number | n
     payer: 'guest',
     payouts: [
       ...stay,
-      // залог хозяина — гостю, если мест нет
+      // the host bond — to the guest, if there are no rooms
       { to: 'guest', from_deposit: 'host', amount_from: field('bond'), release: { any: [walkedBefore, ruling] }, cancel: { any: [checkedIn, { all: [cancel, { not: walked }] }, noShow] } },
-      // из залога гостя: ночь — при невыезде, остальное — только по решению арбитра
+      // from the guest's deposit: a night — if they do not check out, the rest — only by the arbiter's ruling
       { to: 'host', from_deposit: 'guest', amount_from: field('overstay'), release: { any: [overstay, ruling] }, cancel: { any: [calm, noStay] } },
       { to: 'host', from_deposit: 'guest', amount_from: field('damage'), release: ruling, cancel: { any: [calm, noStay] } },
       { to: 'arbiter', from_deposits: true, release: ruling, cancel: { all: [{ not: disputed }, { any: [calm, noStay] }] } },
@@ -94,29 +94,29 @@ export function stayPlan(t: StayTiming, tiers: Tier[], lines: { tier: number | n
 }
 export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
 
-// ---------- акты ----------
+// ---------- acts ----------
 
-/** Акт заселения или выезда: номер, категория (при заселении), фото состояния. Хеш — в факте, встреча гостя — под него. */
+/** Check-in or check-out act: room number, type (at check-in), photos of the condition. The hash is in the fact, the guest's meeting is under it. */
 export interface Act { kind: 'checkin' | 'checkout'; room: string; room_type?: string; photos: string[]; at: string }
 export const actHash = (a: Act): string => hashId(a as unknown as Json);
 
-// ---------- право принимать гостей ----------
+// ---------- right to host guests ----------
 
-/** Гостиница — lodging_license в паспорте; частник — документ о собственности на это место от реестра недвижимости. */
+/** A hotel — lodging_license in the passport; a private host — a title document for this place from the property registry. */
 export function checkRight(o: { host: Did; property: string; credential: unknown; title?: unknown; view: TrustView; verify: (b: unknown, d: Did, v: TrustView) => { ok: true; claims: Record<string, Json> } | { ok: false; errors: string[] } }): { ok: true; how: 'license' | 'title' } | { ok: false; errors: string[] } {
   const v = o.verify(o.credential, o.host, o.view);
-  if (!v.ok) return { ok: false, errors: [`паспорт хозяина: ${v.errors.join('; ')}`] };
+  if (!v.ok) return { ok: false, errors: [`host passport: ${v.errors.join('; ')}`] };
   if (v.claims.lodging_license === true) return { ok: true, how: 'license' };
-  if (o.title === undefined) return { ok: false, errors: ['нет права принимать гостей: ни лицензии, ни документа о собственности'] };
+  if (o.title === undefined) return { ok: false, errors: ['no right to host guests: neither a license nor a title document'] };
   const t = verifyDocumentPresentation(o.title, o.host, o.view);
   if (!t.ok) return { ok: false, errors: t.errors };
-  if (t.document.type !== TITLE_TYPE) return { ok: false, errors: ['это не документ о собственности'] };
-  if (!t.signers.some(s => s.kind === 'organization' && s.claims.title_registry === true)) return { ok: false, errors: ['документ подписан не реестром недвижимости'] };
-  if (t.fields.property !== o.property) return { ok: false, errors: ['документ — на другое место'] };
+  if (t.document.type !== TITLE_TYPE) return { ok: false, errors: ['this is not a title document'] };
+  if (!t.signers.some(s => s.kind === 'organization' && s.claims.title_registry === true)) return { ok: false, errors: ['the document is not signed by a property registry'] };
+  if (t.fields.property !== o.property) return { ok: false, errors: ['the document is for another place'] };
   return { ok: true, how: 'title' };
 }
 
-// ---------- котировка хозяина ----------
+// ---------- host's quote ----------
 
 export interface HostQuoteTerms {
   property: string; room: string; room_type: string; checkin: string; nights: number; guests: number;
@@ -127,7 +127,7 @@ export interface HostQuoteTerms {
 }
 export interface StayPayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
 
-// ---------- арбитр (обязателен) ----------
+// ---------- arbiter (required) ----------
 
 export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 1_000, max: 100_000 };
 export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees: Map<Did, number>; seed: string }): { pool: Did[]; pick: Did | null } {
@@ -140,13 +140,13 @@ export function checkStayArbiter(offer: Offer, myQuote: Quote, mine: Did[]): num
   const fees = new Map<Did, number>();
   for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
     const v = verifyQuote(q, { to: offer.author });
-    if (!v.ok) throw new Error(`котировка арбитра: ${v.errors.join('; ')}`);
+    if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
     fees.set(q.issuer, arbiterQuoteFee(q));
   }
   const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: myQuote.id });
-  if (pool.some(d => !fees.has(d))) throw new Error('нужны котировки всех общих арбитров');
-  if (!pick) throw new Error('без арбитра не принимаем, а подходящего общего нет');
-  if (offer.roles.arbiter !== pick) throw new Error('арбитр должен быть выбран жребием среди общих');
-  if (!mine.includes(pick)) throw new Error('арбитр не из нашего списка');
+  if (pool.some(d => !fees.has(d))) throw new Error('quotes from all common arbiters are required');
+  if (!pick) throw new Error('we do not host without an arbiter, and there is no suitable common one');
+  if (offer.roles.arbiter !== pick) throw new Error('the arbiter must be drawn by lot among the common ones');
+  if (!mine.includes(pick)) throw new Error('the arbiter is not on our list');
   return fees.get(pick)!;
 }

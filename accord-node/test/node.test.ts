@@ -14,7 +14,7 @@ const stops: { stop(f?: boolean): void }[] = [];
 afterAll(() => { stops.forEach(s => s.stop(true)); rmSync(dir, { recursive: true, force: true }); });
 const url = (s: { port: number | undefined }) => `http://127.0.0.1:${s.port}`;
 
-// --- подделка верификатора ---
+// --- fake verifier ---
 const verifier = generateKeyPair();
 let bundle: { credential: Credential; disclosures: Disclosure[] } | null = null;
 const verSrv = serveParticipant({ keys: verifier, port: 0, handlers: {
@@ -26,7 +26,7 @@ const verSrv = serveParticipant({ keys: verifier, port: 0, handlers: {
   'verifier.watch': (e, send) => { send(MT_VERIFIER_APPLICATION, { id: 'AAAAAAAAAAAAAAAAAAAAAA', status: 'approved', reason: null, ...(bundle as unknown as Record<string, Json>) }); },
 } }); stops.push(verSrv);
 
-// --- подделка индексатора со схемой из примера ---
+// --- fake indexer with the schema from the example ---
 const ixKeys = generateKeyPair();
 const ixLog = await Log.open(ixKeys, new MemoryLogStorage());
 const goods = JSON.parse(readFileSync(new URL('../../accord-indexer/examples/goods-indexer/schema.json', import.meta.url), 'utf8')) as SchemaBody;
@@ -49,25 +49,25 @@ node.setConfig({ public_url: url(nodeSrv) });
 
 const shop = JSON.parse(readFileSync(new URL('../examples/shop/shop.json', import.meta.url), 'utf8')) as ShopFile;
 
-describe('узел', () => {
-  test('паспорт организации: заявка и получение', async () => {
+describe('node', () => {
+  test('organization passport: application and receipt', async () => {
     await node.applyCredential(verifier.did, url(verSrv), shop.organization_claims);
     const s = await node.awaitCredential();
     expect(s.status).toBe('approved');
     expect(s.credential?.subject).toBe(node.did);
   });
 
-  test('схемы индексатора', async () => {
+  test('indexer schemas', async () => {
     const s = await node.fetchSchemas(ixKeys.did, url(ixSrv));
     expect(s.schemas.map(x => x.name)).toEqual(['goods']);
   });
 
-  test('запись не по схеме не публикуется', async () => {
-    await expect(node.publish(ixKeys.did, 'goods', 'commerce.listing', { title: 'без обязательных полей' })).rejects.toThrow(/не подходит/);
+  test('a record that does not follow the schema is not published', async () => {
+    await expect(node.publish(ixKeys.did, 'goods', 'commerce.listing', { title: 'without required fields' })).rejects.toThrow(/does not fit/);
     expect(await node.log.head()).toBeNull();
   });
 
-  test('пример магазина: каталог публикуется, повтор не дублирует', async () => {
+  test('shop example: the catalog is published, a repeat does not duplicate', async () => {
     expect(await publishCatalog(node, ixKeys.did, 'goods', shop)).toBe(1 + shop.locations.length + shop.listings.length);
     expect(await publishCatalog(node, ixKeys.did, 'goods', shop)).toBe(0);
     const changed = structuredClone(shop);
@@ -75,17 +75,17 @@ describe('узел', () => {
     expect(await publishCatalog(node, ixKeys.did, 'goods', changed)).toBe(1);
   });
 
-  test('регистрация раскрывает только выбранные утверждения', async () => {
+  test('registration discloses only the chosen claims', async () => {
     const r = await node.register(ixKeys.did, shop.disclose);
     expect(r.seq).toBe(7);
     const names = (lastRegister!.disclosures as unknown as Disclosure[]).map(d => d.name).sort();
     expect(names).toEqual(['legal_name', 'organization']);
-    expect(JSON.stringify(lastRegister)).not.toContain('Складская');
+    expect(JSON.stringify(lastRegister)).not.toContain('Warehouse');
   });
 
-  test('квитанция с чужой историей отклоняется', async () => {
+  test('a receipt with a foreign history is rejected', async () => {
     lie = true;
-    await expect(node.register(ixKeys.did, shop.disclose)).rejects.toThrow(/другую историю/);
+    await expect(node.register(ixKeys.did, shop.disclose)).rejects.toThrow(/different journal history/);
     lie = false;
     expect((await node.register(ixKeys.did, shop.disclose)).seq).toBe(7);
   });

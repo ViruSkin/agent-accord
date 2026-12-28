@@ -1,8 +1,8 @@
-// Командная строка кинотеатра (tickets/v0, ADR 0016): каталог, контроль на входе, отмена сеанса, продажи.
-//   bun examples/cinema/cinema-cli.ts publish --data <папка> --indexer <did>
-// Контроль на входе — турникет по ближнему каналу (Cinema.admit, ADR 0027), а не командная строка.
-//   bun examples/cinema/cinema-cli.ts cancel <сеанс> --data <папка>
-//   bun examples/cinema/cinema-cli.ts sales --data <папка>
+// Cinema command line (tickets/v0, ADR 0016): catalog, entry control, screening cancellation, sales.
+//   bun examples/cinema/cinema-cli.ts publish --data <folder> --indexer <did>
+// Entry control is a turnstile over the near channel (Cinema.admit, ADR 0027), not the command line.
+//   bun examples/cinema/cinema-cli.ts cancel <screening> --data <folder>
+//   bun examples/cinema/cinema-cli.ts sales --data <folder>
 import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { TrustFeed, type Did } from 'accord-core';
@@ -14,14 +14,14 @@ const { values: o, positionals: [cmd, arg] } = parseArgs({ allowPositionals: tru
 const node = await Node.open(o.data ?? 'data/cinema');
 const data = JSON.parse(readFileSync(o.file ?? new URL('./cinema.json', import.meta.url).pathname, 'utf8')) as CinemaFile;
 const cinema = new Cinema(node, data, { chains: [], view: new TrustFeed(node.keys, {}).view, idRegistries: [] });
-const chain = async () => { const c = node.config().chain; if (!c) throw new Error('узел не подключён к сети'); await node.connectChain(c); };
+const chain = async () => { const c = node.config().chain; if (!c) throw new Error('the node is not connected to the network'); await node.connectChain(c); };
 try {
   switch (cmd) {
-    case 'publish': await cinema.publish(o.indexer as Did); node.stopIndexers(); console.log(`опубликовано: площадка и ${cinema.sessions.size} сеансов`); break;
-    case 'admit': console.error('вход проверяет турникет по ближнему каналу (Bluetooth LE, NFC) с телефоном зрителя, а не командная строка (ADR 0027)'); process.exit(2);
-    case 'cancel': { await chain(); console.log(`сеанс отменён, покупок: ${await cinema.cancelSession(arg ?? '')}`); break; }
+    case 'publish': await cinema.publish(o.indexer as Did); node.stopIndexers(); console.log(`published: the venue and ${cinema.sessions.size} screenings`); break;
+    case 'admit': console.error('entry is checked by a turnstile over the near channel (Bluetooth LE, NFC) with the viewer\'s phone, not by the command line (ADR 0027)'); process.exit(2);
+    case 'cancel': { await chain(); console.log(`screening cancelled, purchases: ${await cinema.cancelSession(arg ?? '')}`); break; }
     case 'sales': for (const d of node.deals().deals().filter(x => x.agreement.offer.profile === PROFILE)) console.log(`${d.id}  ${d.status}  ${String((d.agreement.offer.terms as { session?: string }).session)}  ${d.updated_at}`); break;
-    default: console.log('команды: publish | cancel | sales'); if (cmd) process.exit(2);
+    default: console.log('commands: publish | cancel | sales'); if (cmd) process.exit(2);
   }
-} catch (e) { console.error('ошибка:', (e as Error).message); process.exit(1); }
+} catch (e) { console.error('error:', (e as Error).message); process.exit(1); }
 process.exit(0);

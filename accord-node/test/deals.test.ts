@@ -10,7 +10,7 @@ rmSync(dir, { recursive: true, force: true });
 const stops: { stop(f?: boolean): void }[] = [];
 afterAll(() => { stops.forEach(s => s.stop(true)); rmSync(dir, { recursive: true, force: true }); });
 
-// Выдуманная сфера: аренда лодок. Фреймворк не знает, что это.
+// A made-up sphere: boat rental. The framework does not know what it is.
 const concluded: Agreement[] = [];
 const behavior: DealBehavior = {
   async quote(req) {
@@ -19,9 +19,9 @@ const behavior: DealBehavior = {
     return { profile: 'boats-demo/v0', terms: { price: hours * 1000 }, ttlMs: 60_000 };
   },
   async accept(offer, ctx) {
-    if (!ctx.roles.includes('owner')) throw new AccordError('forbidden', 'мы здесь владелец лодки');
+    if (!ctx.roles.includes('owner')) throw new AccordError('forbidden', 'we are the boat owner here');
     const q = ctx.myQuotes[0];
-    if (!q || (offer.terms as { price: number }).price !== (q.terms as { price: number }).price) throw new AccordError('forbidden', 'цена не та, что в котировке');
+    if (!q || (offer.terms as { price: number }).price !== (q.terms as { price: number }).price) throw new AccordError('forbidden', 'the price is not the one in the quote');
   },
   async concluded(a) { concluded.push(a); },
 };
@@ -36,15 +36,15 @@ const quote = async (hours: number) => {
 const propose = async (offer: ReturnType<typeof createOffer>) =>
   (await request(ch, me, createEnvelope(me, { to: node.did, type: MT_AGREEMENT_PROPOSE, body: { offer } as never }), MT_AGREEMENT_ACCEPT)).body as unknown as { acceptance: Acceptance };
 
-describe('сделки узла', () => {
-  test('котировка подписана и выдана запросившему', async () => {
+describe('node deals', () => {
+  test('the quote is signed and issued to the requester', async () => {
     const q = await quote(3);
     expect(verifyQuote(q, { issuer: node.did, to: me.did }).ok).toBe(true);
     expect(q.terms).toEqual({ price: 3000 });
     await expect(quote(0)).rejects.toThrow(/hours/);
   });
 
-  test('предложение по своей котировке → согласие → заключение', async () => {
+  test('offer by own quote → acceptance → conclusion', async () => {
     const q = await quote(2);
     const offer = createOffer(me, { profile: 'boats-demo/v0', roles: { renter: me.did, owner: node.did }, terms: { price: 2000 }, quotes: [q], ttlMs: 60_000 });
     const { acceptance } = await propose(offer);
@@ -54,20 +54,20 @@ describe('сделки узла', () => {
     expect(concluded.length).toBe(1);
   });
 
-  test('отказ: чужая котировка, не та цена, не та роль', async () => {
+  test('refusal: someone else\'s quote, wrong price, wrong role', async () => {
     const q = await quote(2);
-    await expect(propose(createOffer(me, { profile: 'boats-demo/v0', roles: { renter: me.did, owner: node.did }, terms: { price: 1 }, quotes: [q], ttlMs: 60_000 }))).rejects.toThrow(/цена/);
-    await expect(propose(createOffer(me, { profile: 'boats-demo/v0', roles: { renter: me.did, guest: node.did }, terms: { price: 2000 }, quotes: [q], ttlMs: 60_000 }))).rejects.toThrow(/владелец/);
+    await expect(propose(createOffer(me, { profile: 'boats-demo/v0', roles: { renter: me.did, owner: node.did }, terms: { price: 1 }, quotes: [q], ttlMs: 60_000 }))).rejects.toThrow(/price/);
+    await expect(propose(createOffer(me, { profile: 'boats-demo/v0', roles: { renter: me.did, guest: node.did }, terms: { price: 2000 }, quotes: [q], ttlMs: 60_000 }))).rejects.toThrow(/owner/);
     const other = generateKeyPair();
     const fakeQ = { ...q, id: 'AAAAAAAAAAAAAAAAAAAAAA' };
     void other;
     await expect(propose(createOffer(me, { profile: 'boats-demo/v0', roles: { renter: me.did, owner: node.did }, terms: { price: 2000 }, quotes: [fakeQ], ttlMs: 60_000 }))).rejects.toThrow();
   });
 
-  test('о заключении без нашего согласия — отказ', async () => {
+  test('conclusion without our acceptance — refused', async () => {
     const offer = createOffer(me, { profile: 'boats-demo/v0', roles: { renter: me.did, owner: node.did }, terms: { price: 5 }, ttlMs: 60_000 });
-    // согласие «подделать» нельзя: его подписывает узел; без него — неполное соглашение
-    await expect(request(ch, me, createEnvelope(me, { to: node.did, type: MT_AGREEMENT_COMPLETE, body: { agreement: { offer, acceptances: [] } } as never }))).rejects.toThrow(/не все стороны/);
+    // an acceptance cannot be forged: the node signs it; without it the agreement is incomplete
+    await expect(request(ch, me, createEnvelope(me, { to: node.did, type: MT_AGREEMENT_COMPLETE, body: { agreement: { offer, acceptances: [] } } as never }))).rejects.toThrow(/not all parties/);
     void acceptOffer;
   });
 });

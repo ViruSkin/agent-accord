@@ -1,16 +1,16 @@
 {
   "organization_claims": {
-    "legal_name": "ООО «Пример-Хозтовары»",
+    "legal_name": "Example Hardware LLC",
     "registration_number": "0000000000000",
-    "address": "г. Пример, ул. Складская, 7"
+    "address": "7 Warehouse St, Exampleville"
   },
   "disclose": [
     "organization",
     "legal_name"
   ],
   "shop": {
-    "name": "Пример-Хозтовары",
-    "description": "Товары для дома и ремонта. Доставка своими курьерами по городу.",
+    "name": "Example Hardware",
+    "description": "Goods for home and repair. Delivery across the city by our own couriers.",
     "contacts": {
       "phone": "+0 000 000-00-00",
       "email": "shop@example.org",
@@ -24,9 +24,9 @@
   "locations": [
     {
       "code": "store-1",
-      "name": "Магазин на Центральной",
+      "name": "Shop on Central Street",
       "kind": "store",
-      "address": "ул. Центральная, 1",
+      "address": "1 Central St",
       "geo": {
         "lat_e6": 55751000,
         "lon_e6": 37618000
@@ -35,9 +35,9 @@
     },
     {
       "code": "wh-1",
-      "name": "Склад",
+      "name": "Warehouse",
       "kind": "warehouse",
-      "address": "ул. Складская, 7",
+      "address": "7 Warehouse St",
       "geo": {
         "lat_e6": 55690000,
         "lon_e6": 37550000
@@ -48,8 +48,8 @@
   "listings": [
     {
       "product_code": "lamp-e27-9w",
-      "title": "Лампа светодиодная E27, 9 Вт",
-      "brand": "Светоряд",
+      "title": "LED bulb E27, 9 W",
+      "brand": "Brightrow",
       "category": "lighting.bulbs",
       "sale_unit": "piece",
       "variants": [
@@ -111,8 +111,8 @@
     },
     {
       "product_code": "paint-int-white",
-      "title": "Краска интерьерная, белая матовая",
-      "brand": "Кистень",
+      "title": "Interior paint, matte white",
+      "brand": "Brushwork",
       "category": "paint.interior",
       "sale_unit": "packed",
       "measure": {
@@ -176,7 +176,7 @@
     },
     {
       "product_code": "screws-wood-4x40",
-      "title": "Саморезы по дереву 4×40, на развес",
+      "title": "Wood screws 4×40, by weight",
       "category": "fasteners.screws",
       "sale_unit": "weight",
       "measure": {
@@ -210,8 +210,8 @@
     },
     {
       "product_code": "hose-garden-1-2",
-      "title": "Шланг садовый 1/2\"",
-      "brand": "Полив",
+      "title": "Garden hose 1/2\"",
+      "brand": "Streamline",
       "category": "garden.hoses",
       "sale_unit": "piece",
       "variants": [

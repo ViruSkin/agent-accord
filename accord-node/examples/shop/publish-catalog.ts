@@ -1,5 +1,5 @@
-// Пример: магазин публикует карточку, точки и каталог по схеме индексатора.
-// bun examples/shop/publish-catalog.ts --data <папка узла> --indexer <did> [--schema goods] [--catalog examples/shop/shop.json]
+// Example: the shop publishes its profile, locations and catalog by the indexer's schema.
+// bun examples/shop/publish-catalog.ts --data <node folder> --indexer <did> [--schema goods] [--catalog examples/shop/shop.json]
 import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { Node } from '../../src/index.ts';
@@ -13,7 +13,7 @@ export interface ShopFile {
   listings: Json[];
 }
 
-/** Публикует только то, что изменилось по сравнению с уже опубликованным под этой схемой (по ключу объекта). */
+/** Publishes only what changed compared to what is already published under this schema (by object key). */
 export async function publishCatalog(node: Node, indexer: Did, schema: string, data: ShopFile): Promise<number> {
   const sid = node.schema(indexer, schema).id;
   const published = new Map<string, string>();
@@ -37,8 +37,8 @@ export async function publishCatalog(node: Node, indexer: Did, schema: string, d
 
 if (import.meta.main) {
   const { values: o } = parseArgs({ options: { data: { type: 'string' }, indexer: { type: 'string' }, schema: { type: 'string' }, catalog: { type: 'string' } } });
-  if (!o.indexer) { console.error('нужно --indexer <did>'); process.exit(2); }
+  if (!o.indexer) { console.error('--indexer <did> is required'); process.exit(2); }
   const node = await Node.open(o.data ?? 'data');
   const data = JSON.parse(readFileSync(o.catalog ?? new URL('./shop.json', import.meta.url).pathname, 'utf8')) as ShopFile;
-  console.log(`опубликовано записей: ${await publishCatalog(node, o.indexer as Did, o.schema ?? 'goods', data)}`);
+  console.log(`records published: ${await publishCatalog(node, o.indexer as Did, o.schema ?? 'goods', data)}`);
 }

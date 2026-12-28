@@ -2,15 +2,15 @@
   "v": 0,
   "name": "health-card",
   "version": "0.1",
-  "description": "Пример формата медкарты клиники: виды документов, которые клиника выдаёт пациенту. Формат — дело клиники, не ядра (ADR 0014).",
+  "description": "Example format of a clinic's health card: the types of documents the clinic issues to a patient. The format is up to the clinic, not the core (ADR 0014).",
   "record_types": {
     "health.rx": {
-      "description": "Рецепт: назначение лекарства",
+      "description": "Prescription: medicine prescribed",
       "fields": {
         "inn": {
           "type": "string",
           "required": true,
-          "description": "международное непатентованное название"
+          "description": "international nonproprietary name"
         },
         "form": {
           "type": "string",
@@ -24,14 +24,14 @@
           "type": "integer",
           "required": true,
           "min": 1,
-          "description": "упаковок на одну выдачу"
+          "description": "packages per dispensing"
         },
         "instructions": {
           "type": "text"
         },
         "diagnosis": {
           "type": "text",
-          "description": "аптеке не показывается"
+          "description": "not shown to the pharmacy"
         },
         "patient_name": {
           "type": "string"
@@ -39,7 +39,7 @@
       }
     },
     "health.allergy": {
-      "description": "Аллергия",
+      "description": "Allergy",
       "fields": {
         "substance": {
           "type": "string",
@@ -51,7 +51,7 @@
       }
     },
     "health.visit": {
-      "description": "Приём врача",
+      "description": "Doctor's visit",
       "fields": {
         "specialty": {
           "type": "string",

@@ -1,5 +1,5 @@
-// Профиль tickets/v0 (accord-protocol/spec/domains/tickets): билеты на сеансы и мероприятия. План оплаты и правила
-// организатора. Одинаков у сторон: копии в accord-node/examples/cinema и accord-agent/examples/cinema. ADR 0016
+// Profile tickets/v0 (accord-protocol/spec/domains/tickets): tickets for screenings and events. Payment plan and organizer
+// rules. The same for both sides: copies in accord-node/examples/cinema and accord-agent/examples/cinema. ADR 0016
 import { canonicalBytes, toB64u, type Did, type Json, type Cond } from 'accord-core';
 import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
@@ -8,22 +8,22 @@ export const TICKET_TYPE = 'event.ticket';
 export interface Money { amount: number; currency: string }
 
 /**
- * Правила организатора на сеанс — в котировке:
- * - transfers: сколько раз билет можно передать (0 — именной);
- * - per_person: сколько билетов на одного человека на сеанс (по якорю паспорта), против скупки;
- * - settle: когда деньги уходят организатору — on_issue (при выдаче билетов) или after_start (в начале сеанса;
- *   до этого отмена сеанса и возврат в кассу возвращают деньги);
- * - return_until_ms, return_fee_pct: сдать в кассу можно до стольких-то мс до начала, удержание (только after_start).
+ * The organizer's rules for a screening — in the quote:
+ * - transfers: how many times a ticket may be transferred (0 — bound to a person);
+ * - per_person: how many tickets per person per screening (by the passport anchor), against scalping;
+ * - settle: when the money goes to the organizer — on_issue (when the tickets are issued) or after_start (when the screening
+ *   starts; until then cancelling the screening or returning tickets to the box office gives the money back);
+ * - return_until_ms, return_fee_pct: tickets can be returned up to this many ms before the start, fee kept (after_start only).
  */
 export interface TicketRules { transfers: number; per_person: number; settle: 'on_issue' | 'after_start'; return_before_ms: number; return_fee_pct: number }
 
-/** Сроки плана от момента котировки: выдать билеты, начало сеанса. */
+/** Plan terms from the moment of the quote: issue the tickets, screening start. */
 export interface PlanParams { issue_ms: number; start_ms: number; settle: TicketRules['settle'] }
 
 /**
- * Одна выплата организатору из блокировки покупателя. on_issue — по факту «выдано». after_start — в начале сеанса, если
- * выдано, не отменено и не сдано; при сдаче (организатор подтвердил возврат) — только удержание (скрытая сумма в факте),
- * остальное покупателю; отмена сеанса — всё покупателю. Не выдали билеты к сроку — всё назад.
+ * One payout to the organizer from the buyer's locked money. on_issue — on the fact "issued". after_start — at the start of the
+ * screening, if issued, not cancelled and not returned; on a return (confirmed by the organizer) — only the fee (a hidden amount in
+ * the fact), the rest to the buyer; screening cancelled — everything to the buyer. Tickets not issued in time — everything back.
  */
 export function ticketsPlan(p: PlanParams): PlanPublic {
   const issued: Cond = { fact: 'issued', by: 'organizer' };
@@ -37,7 +37,7 @@ export function ticketsPlan(p: PlanParams): PlanPublic {
 }
 export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
 
-/** Цена — запечатана для покупателя и организатора. */
+/** The price — sealed for the buyer and the organizer. */
 export interface PricePart { per_seat: Money; total: Money }
 export interface TicketsQuoteTerms {
   session: { id: string; title: string; venue: string; hall: string; starts_at: string; duration_min: number };

@@ -1,32 +1,32 @@
 {
   "organization_claims": {
-    "legal_name": "ООО «Кино-Пример»",
+    "legal_name": "Example Cinema LLC",
     "registration_number": "0000000000003",
-    "address": "г. Пример, пр. Мира, 20"
+    "address": "20 Peace Ave, Exampleville"
   },
   "disclose": [
     "organization",
     "legal_name"
   ],
   "card": {
-    "name": "Кинотеатр «Пример»",
-    "address": "пр. Мира, 20",
+    "name": "Example Cinema",
+    "address": "20 Peace Ave",
     "geo": {
       "lat_e6": 55765000,
       "lon_e6": 37636000
     },
-    "description": "Два зала"
+    "description": "Two halls"
   },
   "halls": [
     {
       "id": "h1",
-      "name": "Зал 1",
+      "name": "Hall 1",
       "rows": 10,
       "seats": 14
     },
     {
       "id": "h2",
-      "name": "Зал 2",
+      "name": "Hall 2",
       "rows": 6,
       "seats": 10
     }
@@ -34,13 +34,13 @@
   "films": [
     {
       "code": "f-comedy",
-      "title": "Комедия выходного дня",
+      "title": "Weekend Comedy",
       "duration_min": 110,
       "age": "12+"
     },
     {
       "code": "f-premiere",
-      "title": "Премьера: закрытый показ",
+      "title": "Premiere: private screening",
       "duration_min": 130,
       "age": "16+"
     }

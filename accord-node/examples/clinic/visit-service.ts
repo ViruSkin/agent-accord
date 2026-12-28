@@ -1,7 +1,7 @@
-// Пример: клиника принимает пациентов (профиль clinic/v0, ADR 0015). Услуги и врачи — в каталоге индексатора,
-// свободное время — в котировке (живое расписание у самой клиники). Правила клиники — в котировке: плата за неявку,
-// неустойка за срыв, бесплатная отмена. Платит пациент или страховая с доплатой пациента (гарантия страховой).
-// На ресепшене — встреча с телефоном пациента по ближнему каналу; после приёма — запись в медкарту (документ у владельца, ADR 0014).
+// Example: a clinic sees patients (profile clinic/v0, ADR 0015). Services and doctors are in the indexer's catalog,
+// free time is in the quote (the clinic keeps the live schedule). The clinic's rules are in the quote: no-show fee,
+// penalty for a failed visit, free cancellation. The patient pays, or the insurer with the patient's co-payment (insurer guarantee).
+// At the reception — a meeting with the patient's phone over the near channel; after the visit — a health card record (a holder document, ADR 0014).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { arbiterQuoteFee, AccordError, seal, unseal, verifyQuote, keyPairFromSeed, fromHex, type Did, type Json, type HashId, type Quote, type ArbiterFeeCap, type ProximityLink } from 'accord-core';
@@ -18,14 +18,14 @@ export interface ClinicFile {
   organization_claims: Record<string, Json>; disclose: string[];
   card: { name: string; description?: string; address: string; geo: { lat_e6: number; lon_e6: number }; hours: string };
   doctors: DoctorSpec[]; services: ServiceSpec[];
-  /** Правила клиники: плата за неявку (доля цены, %), неустойка, бесплатная отмена за N минут, опоздание, подтверждение. */
+  /** Clinic rules: no-show fee (share of the price, %), penalty, free cancellation N minutes ahead, lateness, confirmation. */
   rules: { no_show_pct: number; penalty: Money; free_cancel_before_min: number; late_grace_min: number; confirm_hours: number };
 }
 export interface DeskOptions {
   chains: Did[]; arbiters: Did[]; arbiter_fee_cap?: ArbiterFeeCap;
-  /** Страховые, с которыми клиника работает. */
+  /** Insurers the clinic works with. */
   insurers: Did[];
-  /** Длина минуты (в тестах — меньше), чтобы сроки шли быстро. */
+  /** Length of a minute (shorter in tests) so that terms pass quickly. */
   minute_ms?: number;
   log?: (s: string) => void;
 }
@@ -46,7 +46,7 @@ export class ClinicDesk {
   }
   free(doctor: string, from: number, to: number) { return !this.bookings().some(b => b.doctor === doctor && b.from < to && from < b.to); }
 
-  /** Опубликовать карточку клиники и услуги в каталоге индексатора (схема clinic). */
+  /** Publish the clinic's profile and services in the indexer's catalog (schema clinic). */
   async publish(indexer: Did) {
     await this.node.publish(indexer, 'clinic', 'clinic.card', this.data.card as unknown as Json);
     for (const s of this.data.services) await this.node.publish(indexer, 'clinic', 'clinic.service', {
@@ -60,14 +60,14 @@ export class ClinicDesk {
       quote: async req => {
         const b = (req.body ?? {}) as { service?: unknown; at?: unknown; doctor?: unknown; insurer?: unknown };
         const s = this.data.services.find(x => x.code === b.service);
-        if (!s) throw new AccordError('not_found', 'такой услуги нет');
+        if (!s) throw new AccordError('not_found', 'no such service');
         const at = typeof b.at === 'string' ? Date.parse(b.at) : NaN;
-        if (!Number.isFinite(at) || at < Date.now()) throw new AccordError('bad_request', '{ service, at: время приёма в будущем, doctor?, insurer? }');
+        if (!Number.isFinite(at) || at < Date.now()) throw new AccordError('bad_request', '{ service, at: visit time in the future, doctor?, insurer? }');
         const dur = s.duration_min * this.minute;
         const doc = s.doctors.map(id => this.data.doctors.find(d => d.id === id)!).find(d => (!b.doctor || d.id === b.doctor) && this.free(d.id, at, at + dur));
-        if (!doc) throw new AccordError('conflict', 'на это время свободного врача нет');
+        if (!doc) throw new AccordError('conflict', 'no doctor is free at this time');
         const insurer = typeof b.insurer === 'string' ? b.insurer as Did : null;
-        if (insurer && !this.opts.insurers.includes(insurer)) throw new AccordError('not_offered', 'с этой страховой мы не работаем');
+        if (insurer && !this.opts.insurers.includes(insurer)) throw new AccordError('not_offered', 'we do not work with this insurer');
         const rules = this.rules(s.price);
         const price: PricePart = { price: s.price, no_show_fee: rules.no_show_fee, penalty: rules.penalty };
         const { insured: _i, ...plan } = planParams({ at, now: Date.now(), duration_ms: dur, rules, insured: false });
@@ -80,34 +80,34 @@ export class ClinicDesk {
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
-        if (!ctx.roles.includes('clinic') || ctx.roles.length !== 1) throw new AccordError('forbidden', 'мы в приёме только клиника');
+        if (!ctx.roles.includes('clinic') || ctx.roles.length !== 1) throw new AccordError('forbidden', 'we are only the clinic in a visit');
         const q = ctx.myQuotes[0];
-        if (!q) throw new AccordError('forbidden', 'в предложении нет нашей котировки');
+        if (!q) throw new AccordError('forbidden', 'our quote is not in the offer');
         const qt = q.terms as unknown as ClinicQuoteTerms, t = offer.terms as Record<string, Json>;
         const insured = !!offer.roles.insurer;
         const want = ['arbiter', 'clinic', ...(insured ? ['insurer'] : []), 'patient'].join(',');
-        if (Object.keys(offer.roles).sort().join(',') !== want) throw new AccordError('forbidden', `в приёме роли: ${want}`);
+        if (Object.keys(offer.roles).sort().join(',') !== want) throw new AccordError('forbidden', `the roles in a visit: ${want}`);
         const p = t.payment as unknown as ClinicPayment | undefined;
-        if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'оплата — через доверенную сеть');
-        if (!samePlan(p.plan, clinicPlan({ ...qt.plan, insured }))) throw new AccordError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
-        if (p.keys?.clinic !== qt.deal_key || JSON.stringify(p.pay_to?.clinic) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'ключ и адрес клиники — из нашей котировки');
+        if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted network');
+        if (!samePlan(p.plan, clinicPlan({ ...qt.plan, insured }))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        if (p.keys?.clinic !== qt.deal_key || JSON.stringify(p.pay_to?.clinic) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'the clinic key and address must be from our quote');
         const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
         if (insured) {
-          // доли из гарантии страховой: вместе — ровно цена; страховая — та, что назвали в нашей котировке и с кем работаем
-          if (offer.roles.insurer !== qt.insurer || !this.opts.insurers.includes(offer.roles.insurer!)) throw new AccordError('forbidden', 'страховая не та, что в котировке');
+          // shares from the insurer guarantee: together exactly the price; the insurer is the one named in our quote and one we work with
+          if (offer.roles.insurer !== qt.insurer || !this.opts.insurers.includes(offer.roles.insurer!)) throw new AccordError('forbidden', 'the insurer is not the one in the quote');
           const iq = offer.quotes.find(x => x.issuer === offer.roles.insurer);
-          if (!iq || !verifyQuote(iq, { to: offer.author }).ok || (iq.terms as Record<string, Json>).clinic_quote !== q.id) throw new AccordError('forbidden', 'нет гарантии страховой на нашу котировку');
+          if (!iq || !verifyQuote(iq, { to: offer.author }).ok || (iq.terms as Record<string, Json>).clinic_quote !== q.id) throw new AccordError('forbidden', 'no insurer guarantee for our quote');
           const share = await unseal((iq.terms as Record<string, Json>).share as never, this.node.keys) as unknown as SharePart;
-          if (share.insured.amount + share.patient.amount !== price.price.amount) throw new AccordError('forbidden', 'доли страховой и пациента не равны цене');
+          if (share.insured.amount + share.patient.amount !== price.price.amount) throw new AccordError('forbidden', 'the insurer\'s and the patient\'s shares do not equal the price');
         }
-        // арбитр обязателен: жребий из общих с подходящей платой, котировки всех общих приложены
+        // an arbiter is required: drawn by lot among the common ones with a suitable fee, quotes of all common ones are attached
         const fees = new Map<Did, number>();
         for (const aq of (t.arbiter_quotes ?? []) as unknown as Quote[]) if (verifyQuote(aq, { to: offer.author }).ok) fees.set(aq.issuer, arbiterQuoteFee(aq));
         const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: arbiterSeed(q.id) });
-        if (pool.some(d => !fees.has(d))) throw new AccordError('forbidden', 'нужны котировки всех общих арбитров');
-        if (!pick || offer.roles.arbiter !== pick) throw new AccordError('forbidden', 'арбитр должен быть выбран жребием среди общих');
+        if (pool.some(d => !fees.has(d))) throw new AccordError('forbidden', 'quotes from all common arbiters are required');
+        if (!pick || offer.roles.arbiter !== pick) throw new AccordError('forbidden', 'the arbiter must be drawn by lot among the common ones');
         const dur = this.data.services.find(s => s.code === qt.service.code)!.duration_min * this.minute;
-        if (!this.free(qt.doctor.id, Date.parse(qt.at), Date.parse(qt.at) + dur)) throw new AccordError('conflict', 'это время уже занято');
+        if (!this.free(qt.doctor.id, Date.parse(qt.at), Date.parse(qt.at) + dur)) throw new AccordError('conflict', 'this time is already taken');
       },
       concluded: async a => {
         const q = a.offer.quotes.find(x => x.issuer === this.did)!;
@@ -124,23 +124,23 @@ export class ClinicDesk {
         if (e.kind === 'closed') { this.saveBookings(this.bookings().filter(b => b.quote !== q.id)); return; }
         const ix = payoutIndex(!!offer.roles.insurer);
         if (e.kind !== 'line' || e.line?.payout !== ix.patient || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
-        // оплата пациента пришла: вносим залоги — неустойку пациенту (если сорвём приём) и гарантию платы арбитру
+        // the patient's payment arrived: make the deposits — a penalty for the patient (if we fail the visit) and a guarantee of the arbiter's fee
         const price = await unseal((q.terms as unknown as ClinicQuoteTerms).price as never, this.node.keys) as unknown as PricePart;
         const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
         const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
         const r = await this.node.deposit(e.escrow as HashId, 'clinic', p.currency, [{ payout: ix.penalty, cap: price.penalty.amount, to: p.pay_to.patient! }, { payout: ix.arbiter, cap: fee, to: p.pay_to.arbiter! }])
           .catch(err => ({ ok: false, error: (err as Error).message }));
-        this.opts.log?.(r.ok ? `запись ${e.escrow} оплачена: неустойка и гарантия арбитру внесены` : `залоги не внесены: ${(r as { error?: string }).error}`);
+        this.opts.log?.(r.ok ? `appointment ${e.escrow} paid: penalty and arbiter guarantee deposited` : `deposits not made: ${(r as { error?: string }).error}`);
       },
     };
   }
 
-  /** Ресепшен: встреча с пациентом по ближнему каналу (ADR 0026) — «пришёл». */
+  /** Reception: a meeting with the patient over the near channel (ADR 0026) — "arrived". */
   async checkIn(id: HashId, link: ProximityLink) {
     const cosign = await this.node.meet(id, link, { with: 'patient', role: 'clinic' });
     return this.node.fact(id, 'arrived', { cosign: cosign as unknown as Json });
   }
-  /** Приём состоялся: факт «принят» и запись о приёме в медкарту пациента (подпись врача и клиники); рецепты — отдельно. */
+  /** The visit took place: the fact "served" and a visit record in the patient's health card (signed by the doctor and the clinic); prescriptions are separate. */
   async serve(id: HashId, o: { doctor: Doctor; summary: string; diagnosis?: string; ttlMs?: number }) {
     const offer = this.node.deals().deal(id)!.agreement.offer;
     const qt = offer.quotes.find(x => x.issuer === this.did)!.terms as unknown as ClinicQuoteTerms;
@@ -150,19 +150,19 @@ export class ClinicDesk {
       fields: { specialty: qt.service.specialty, summary: o.summary, ...(o.diagnosis ? { diagnosis: o.diagnosis } : {}) } });
     return { ...r, document };
   }
-  /** Клиника отменяет приём (до прихода пациента): всё назад и неустойка пациенту. */
+  /** The clinic cancels the visit (before the patient arrives): everything back and a penalty to the patient. */
   cancel(id: HashId, reason: string) { return this.node.fact(id, 'cancelled', { reason }); }
 }
 
-// ---------- врачи на диске и служба ----------
+// ---------- doctors on disk and the service ----------
 
-/** Врач клиники на диске: <data>/doctors/<id>.json — ключ врача (секрет, права 0600) и паспорт реестра лицензий. */
+/** A clinic doctor on disk: <data>/doctors/<id>.json — the doctor's key (secret, permissions 0600) and the license registry passport. */
 export function loadDoctor(dir: string, id: string): Doctor {
   const { seed_hex, passport } = JSON.parse(readFileSync(join(dir, 'doctors', `${id}.json`), 'utf8')) as { seed_hex: string; passport: Doctor['passport'] };
   return { keys: keyPairFromSeed(fromHex(seed_hex)), passport };
 }
 
-// bun examples/clinic/visit-service.ts --data <папка> --port 7460 --chain <did сети>=<url> --chain-id <имя> --accreditor <did>=<url> [--insurer <did> …] [--file clinic.json]
+// bun examples/clinic/visit-service.ts --data <folder> --port 7460 --chain <network did>=<url> --chain-id <name> --accreditor <did>=<url> [--insurer <did> …] [--file clinic.json]
 if (import.meta.main) {
   const { parseArgs } = await import('node:util');
   const { Node, startServer } = await import('../../src/index.ts');
@@ -170,7 +170,7 @@ if (import.meta.main) {
   const { Clinic } = await import('./clinic-service.ts');
   const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' },
     accreditor: { type: 'string', multiple: true }, insurer: { type: 'string', multiple: true }, file: { type: 'string' }, 'minute-ms': { type: 'string' } } });
-  if (!o.chain?.includes('=') || !o['chain-id'] || !o.accreditor?.length) { console.error('нужны --chain <did сети>=<url>, --chain-id, --accreditor <did>=<url>'); process.exit(2); }
+  if (!o.chain?.includes('=') || !o['chain-id'] || !o.accreditor?.length) { console.error('required: --chain <network did>=<url>, --chain-id, --accreditor <did>=<url>'); process.exit(2); }
   const dir = o.data ?? 'data/clinic';
   const node = await Node.open(dir);
   const feed = new TrustFeed(node.keys, Object.fromEntries(o.accreditor.map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)])) as Record<Did, string>);
@@ -184,6 +184,6 @@ if (import.meta.main) {
     ...(o['minute-ms'] ? { minute_ms: Number(o['minute-ms']) } : {}), log: s => console.log(`${new Date().toISOString()}  ${s}`) });
   await node.connectChain({ url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'] });
   const s = startServer(node, Number(o.port ?? 7460), o.host ?? '127.0.0.1', { behavior: desk.behavior(), extra: desk.clinic.handlers() });
-  node.onEscrow(e => console.log(`${new Date().toISOString()}  ${e.escrow}  ${e.kind === 'fact' ? 'факт «' + String((e.change.fact as { event?: string } | null)?.event) + '»' : e.kind}`));
-  console.log(`клиника ${node.did} («${data.card.name}») принимает записи на http://${s.hostname}:${s.port}`);
+  node.onEscrow(e => console.log(`${new Date().toISOString()}  ${e.escrow}  ${e.kind === 'fact' ? 'fact "' + String((e.change.fact as { event?: string } | null)?.event) + '"' : e.kind}`));
+  console.log(`clinic ${node.did} ("${data.card.name}") accepts appointments at http://${s.hostname}:${s.port}`);
 }

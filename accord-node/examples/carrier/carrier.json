@@ -1,6 +1,6 @@
 {
   "organization_claims": {
-    "legal_name": "ООО «Пример-Доставка»",
+    "legal_name": "Example Delivery LLC",
     "registration_number": "1111111111111"
   },
   "disclose": [
@@ -9,7 +9,7 @@
   ],
   "card": {
     "code": "city-courier",
-    "name": "Пример-Доставка: курьеры по городу",
+    "name": "Example Delivery: city couriers",
     "services": [
       "standard",
       "express"

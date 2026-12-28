@@ -1,7 +1,7 @@
 {
   "organization_claims": {
-    "legal_name": "ГБУЗ «Клиника-Пример»",
-    "license_number": "ЛО-00-0001",
+    "legal_name": "Example Clinic, State Health Institution",
+    "license_number": "LO-00-0001",
     "license_kind": "clinic"
   },
   "disclose": [
@@ -9,9 +9,9 @@
     "legal_name"
   ],
   "card": {
-    "name": "Клиника-Пример",
-    "description": "Терапия, диагностика, стоматология",
-    "address": "ул. Садовая, 12",
+    "name": "Example Clinic",
+    "description": "Therapy, diagnostics, dentistry",
+    "address": "12 Garden St",
     "geo": {
       "lat_e6": 55762000,
       "lon_e6": 37645000
@@ -21,21 +21,21 @@
   "doctors": [
     {
       "id": "d-ivanova",
-      "name": "Иванова А. А.",
-      "specialty": "терапевт"
+      "name": "Ivanova A. A.",
+      "specialty": "general practitioner"
     },
     {
       "id": "d-orlov",
-      "name": "Орлов О. О.",
-      "specialty": "стоматолог"
+      "name": "Orlov O. O.",
+      "specialty": "dentist"
     }
   ],
   "services": [
     {
       "code": "therapy-visit",
-      "title": "Приём терапевта",
+      "title": "General practitioner visit",
       "category": "therapy",
-      "specialty": "терапевт",
+      "specialty": "general practitioner",
       "price": {
         "amount": 300000,
         "currency": "RUB"
@@ -47,9 +47,9 @@
     },
     {
       "code": "dental-filling",
-      "title": "Лечение кариеса, пломба",
+      "title": "Caries treatment, filling",
       "category": "dentistry",
-      "specialty": "стоматолог",
+      "specialty": "dentist",
       "price": {
         "amount": 800000,
         "currency": "RUB"

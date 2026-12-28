@@ -1,7 +1,7 @@
-// Пример узла поставщика коммунальных услуг (ADR 0103, профиль utility/v0): договор на точку учёта с залогом абонента
-// и арбитром по жребию, счётчик абонента — по документу о поверке, цена — только по тарифу регулятора. Каждый период
-// агент абонента приносит показание, подписанное счётчиком; поставщик сам считает счёт по тарифу и принимает платёж.
-// Ничего не списывает сам. Окончание — акт с долгом по последнему показанию; долг — из залога.
+// Example of a utility supplier node (ADR 0103, profile utility/v0): an agreement for a metering point with the subscriber's deposit
+// and an arbiter drawn by lot, the subscriber's meter by its verification document, the price only by the regulated tariff. Each period
+// the subscriber's agent brings a reading signed by the meter; the supplier calculates the bill by the tariff itself and accepts the payment.
+// It charges nothing by itself. The end is an act with the debt by the final reading; the debt comes from the deposit.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, replyTo, presentDocument, type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type MessageHandler, type HeldDocument, type TrustView } from 'accord-core';
@@ -13,17 +13,17 @@ import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, TARIFF_FIELDS, utilityPlan, perio
 
 export interface SupplierOptions {
   chains: Did[];
-  /** Картина доверия: паспорта лабораторий поверки и регулятора. */
+  /** Trust view: passports of verification laboratories and the regulator. */
   view: () => TrustView;
   arbiters: Did[];
   arbiter_fee_cap?: ArbiterFeeCap;
   resource: Resource; zone: string;
-  /** Тариф — документ регулятора на нас; новый тариф — setTariff. */
+  /** Tariff — the regulator's document for us; a new tariff — setTariff. */
   tariff: HeldDocument;
   timing: UtilityTiming;
   log?: (s: string) => void;
 }
-/** Что поставщик хранит о договоре: точка, абонент, счётчик и срок поверки, последнее принятое показание, оплаченные периоды. */
+/** What the supplier keeps about an agreement: point, subscriber, meter and verification term, last accepted reading, paid periods. */
 interface Contract { point: string; subscriber: Did; from: string; meter: Did; until: string; base: Reading | null; paid: number[]; closed?: { debt: number; reading: Reading; unpaid: number; tariff: Json } }
 
 export class UtilitySupplier {
@@ -36,11 +36,11 @@ export class UtilitySupplier {
   private save(id: string, c: Contract) { writeFileSync(this.file(id), JSON.stringify(c, null, 2) + '\n'); }
   private busyFile() { return join(this.dir, 'points.json'); }
   private busy(): Record<string, string> { return existsSync(this.busyFile()) ? JSON.parse(readFileSync(this.busyFile(), 'utf8')) : {}; }
-  /** Регулятор назначил новый тариф: со следующего счёта — по нему. */
+  /** The regulator set a new tariff: it applies from the next bill. */
   setTariff(doc: HeldDocument) { this.tariffDoc = doc; }
   private tariff(): Tariff {
     const v = checkTariff(this.tariffP(), this.did, this.opts.view(), { resource: this.opts.resource, zone: this.opts.zone });
-    if (!v.ok) throw new AccordError('conflict', `тариф: ${v.errors.join('; ')}`);
+    if (!v.ok) throw new AccordError('conflict', `tariff: ${v.errors.join('; ')}`);
     return v.tariff;
   }
   private tariffP() { return presentDocument(this.tariffDoc, TARIFF_FIELDS) as unknown as Json; }
@@ -49,20 +49,20 @@ export class UtilitySupplier {
     return {
       quote: async req => {
         const b = (req.body ?? {}) as { point?: unknown; meter?: unknown; reading?: unknown; utility?: unknown; period?: unknown };
-        if (!readingOk(b.reading)) throw new AccordError('bad_request', 'нужно показание, подписанное счётчиком');
+        if (!readingOk(b.reading)) throw new AccordError('bad_request', 'a reading signed by the meter is required');
         const r = b.reading;
         if (typeof b.utility === 'string') {
-          // платёж за период: только абонент договора, по порядку, показание — с конца периода
+          // period payment: only the subscriber of the agreement, in order, with a reading from the end of the period
           const c = this.contract(b.utility), k = Number(b.period);
-          if (!c || c.subscriber !== req.from) throw new AccordError('forbidden', 'это не ваш договор');
-          if (c.closed) throw new AccordError('conflict', 'договор закончен');
-          if (k !== c.paid.length) throw new AccordError('conflict', `платить нужно период ${c.paid.length}`);
-          if (Date.parse(r.at) < periodEnd(c.from, this.opts.timing, k)) throw new AccordError('conflict', 'показание — до конца периода');
+          if (!c || c.subscriber !== req.from) throw new AccordError('forbidden', 'this is not your agreement');
+          if (c.closed) throw new AccordError('conflict', 'the agreement has ended');
+          if (k !== c.paid.length) throw new AccordError('conflict', `the period to pay is ${c.paid.length}`);
+          if (Date.parse(r.at) < periodEnd(c.from, this.opts.timing, k)) throw new AccordError('conflict', 'the reading was taken before the end of the period');
           let { until, base } = c;
           if (b.meter !== undefined) {
-            // новая поверка того же счётчика
+            // a new verification of the same meter
             const m = checkMeter(b.meter, req.from, this.opts.view(), { resource: this.opts.resource });
-            if (!m.ok || m.meter.meter !== c.meter) throw new AccordError('forbidden', `поверка: ${m.ok ? 'другой счётчик' : m.errors.join('; ')}`);
+            if (!m.ok || m.meter.meter !== c.meter) throw new AccordError('forbidden', `verification: ${m.ok ? 'another meter' : m.errors.join('; ')}`);
             base = renewBase(base, until, r.at); until = m.meter.until;
           }
           const terms: PeriodQuoteTerms = { utility: b.utility, period: k, reading: r, tariff: this.tariffP(), bill: billOf(this.tariff(), base, r, c.meter, until),
@@ -70,13 +70,13 @@ export class UtilitySupplier {
           this.save(b.utility, { ...c, until, base });
           return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
         }
-        // договор на точку учёта: счётчик с поверкой лаборатории, показание этого счётчика, снятое только что
+        // agreement for a metering point: a meter verified by a laboratory, a reading of this meter taken just now
         if (typeof b.point !== 'string') throw new AccordError('bad_request', '{ point, meter, reading }');
-        if (this.busy()[b.point]) throw new AccordError('conflict', 'у точки уже есть договор');
+        if (this.busy()[b.point]) throw new AccordError('conflict', 'the point already has an agreement');
         const m = checkMeter(b.meter, req.from, this.opts.view(), { resource: this.opts.resource });
-        if (!m.ok) throw new AccordError('forbidden', `счётчик: ${m.errors.join('; ')}`);
-        if (m.meter.point !== b.point || r.meter !== m.meter.meter) throw new AccordError('forbidden', 'счётчик — не этой точки или показание — не с него');
-        if (Math.abs(Date.now() - Date.parse(r.at)) > 10 * 60_000) throw new AccordError('bad_request', 'показание старое');
+        if (!m.ok) throw new AccordError('forbidden', `meter: ${m.errors.join('; ')}`);
+        if (m.meter.point !== b.point || r.meter !== m.meter.meter) throw new AccordError('forbidden', 'the meter is not from this point or the reading is not from this meter');
+        if (Math.abs(Date.now() - Date.parse(r.at)) > 10 * 60_000) throw new AccordError('bad_request', 'the reading is old');
         const t = this.tariff();
         const terms: SupplierQuoteTerms = { resource: this.opts.resource, zone: this.opts.zone, point: b.point, from: new Date().toISOString(), timing: this.opts.timing,
           tariff: this.tariffP(), meter: m.meter.meter, until: m.meter.until, base: r, deposit: { amount: depositOf(t), currency: t.currency },
@@ -85,25 +85,25 @@ export class UtilitySupplier {
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
-        if (!ctx.roles.includes('supplier') || ctx.roles.length !== 1) throw new AccordError('forbidden', 'мы здесь только поставщик');
+        if (!ctx.roles.includes('supplier') || ctx.roles.length !== 1) throw new AccordError('forbidden', 'we are only the supplier here');
         const q = ctx.myQuotes[0];
-        if (!q) throw new AccordError('forbidden', 'в предложении нет нашей котировки');
+        if (!q) throw new AccordError('forbidden', 'our quote is not in the offer');
         const t = offer.terms as Record<string, Json>, p = t.payment as unknown as UtilityPayment | undefined;
-        if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'оплата — через доверенную сеть Accord');
+        if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
         if ((q.terms as Record<string, Json>).utility !== undefined) {
           const pq = q.terms as unknown as PeriodQuoteTerms;
-          if (Object.keys(offer.roles).sort().join(',') !== 'subscriber,supplier') throw new AccordError('forbidden', 'в платеже за период роли subscriber и supplier');
-          if (t.utility !== pq.utility || t.period !== pq.period) throw new AccordError('forbidden', 'платёж — не по нашей котировке');
-          if (!samePlan(p.plan, periodPlan())) throw new AccordError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
-          if (p.keys?.supplier !== pq.deal_key || JSON.stringify(p.pay_to?.supplier) !== JSON.stringify(pq.pay_to)) throw new AccordError('forbidden', 'ключи и адреса — из котировки');
+          if (Object.keys(offer.roles).sort().join(',') !== 'subscriber,supplier') throw new AccordError('forbidden', 'the roles in a period payment are subscriber and supplier');
+          if (t.utility !== pq.utility || t.period !== pq.period) throw new AccordError('forbidden', 'the payment does not follow our quote');
+          if (!samePlan(p.plan, periodPlan())) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+          if (p.keys?.supplier !== pq.deal_key || JSON.stringify(p.pay_to?.supplier) !== JSON.stringify(pq.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
           return;
         }
         const qt = q.terms as unknown as SupplierQuoteTerms;
-        if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,subscriber,supplier') throw new AccordError('forbidden', 'в договоре роли subscriber, supplier и arbiter');
+        if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,subscriber,supplier') throw new AccordError('forbidden', 'the roles in the agreement are subscriber, supplier and arbiter');
         try { checkArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
-        if (!samePlan(p.plan, utilityPlan(qt.timing))) throw new AccordError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
-        if (p.keys?.supplier !== qt.deal_key || JSON.stringify(p.pay_to?.supplier) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AccordError('forbidden', 'ключи и адреса — из котировок');
-        if (this.busy()[qt.point]) throw new AccordError('conflict', 'у точки уже есть договор');
+        if (!samePlan(p.plan, utilityPlan(qt.timing))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        if (p.keys?.supplier !== qt.deal_key || JSON.stringify(p.pay_to?.supplier) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (this.busy()[qt.point]) throw new AccordError('conflict', 'the point already has an agreement');
       },
       concluded: async a => {
         const q = a.offer.quotes.find(x => x.issuer === this.did)!;
@@ -123,46 +123,46 @@ export class UtilitySupplier {
         }
         if (!(e.kind === 'line' && e.line?.payout === 0 && e.line.opening?.recipient.owner === this.node.payTo().owner)) return;
         if (typeof t.utility === 'string') {
-          // платёж за период: счёт — из нашей котировки; принятое показание — начало следующего
+          // period payment: the bill is from our quote; the accepted reading is the start of the next period
           const pq = q.terms as unknown as PeriodQuoteTerms, c = this.contract(t.utility);
-          if (!c || e.line!.opening!.cap !== pq.bill.total || c.paid.includes(pq.period)) { this.opts.log?.(`платёж ${e.escrow} не по счёту`); return; }
+          if (!c || e.line!.opening!.cap !== pq.bill.total || c.paid.includes(pq.period)) { this.opts.log?.(`payment ${e.escrow} does not match the bill`); return; }
           this.save(t.utility, { ...c, paid: [...c.paid, pq.period], base: nextBase(pq.reading, c.meter, c.until) });
-          this.opts.log?.(`договор ${t.utility}: оплачен период ${pq.period + 1} — ${pq.bill.total} (${pq.bill.by === 'meter' ? `${pq.bill.units} по счётчику` : 'по нормативу'})`);
+          this.opts.log?.(`agreement ${t.utility}: period ${pq.period + 1} paid — ${pq.bill.total} (${pq.bill.by === 'meter' ? `${pq.bill.units} by the meter` : 'by the norm'})`);
           return;
         }
         const qt = q.terms as unknown as SupplierQuoteTerms;
-        if (e.line!.opening!.cap !== qt.deposit.amount) { this.opts.log?.(`залог по ${e.escrow} не тот — не подключаем`); return; }
+        if (e.line!.opening!.cap !== qt.deposit.amount) { this.opts.log?.(`the deposit for ${e.escrow} is wrong — not connecting`); return; }
         if (!this.contract(e.escrow)) this.save(e.escrow, { point: qt.point, subscriber: offer.roles.subscriber!, from: qt.from, meter: qt.meter, until: qt.until, base: qt.base, paid: [] });
         if (!this.node.hasLine(e.escrow, PAYOUT.arbiter, 'supplier')) {
           const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
           const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
           const r = await this.node.deposit(e.escrow as HashId, 'supplier', p.currency, [{ payout: PAYOUT.arbiter, cap: fee, to: p.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
-          if (!r.ok) { this.opts.log?.(`гарантия арбитру не внесена: ${(r as { error?: string }).error}`); return; }
+          if (!r.ok) { this.opts.log?.(`arbiter guarantee not deposited: ${(r as { error?: string }).error}`); return; }
         }
         if (!(this.node.party?.deal(e.escrow)?.facts ?? []).some(f => f.event === 'connected')) {
           const r = await this.node.fact(e.escrow as HashId, 'connected', { point: qt.point });
-          this.opts.log?.(r.ok ? `точка ${qt.point} подключена` : `не подключено: ${r.error}`);
+          this.opts.log?.(r.ok ? `point ${qt.point} connected` : `not connected: ${r.error}`);
         }
       },
     };
   }
 
-  /** utility.close: абонент прекращает договор и приносит последнее показание; долг — фактом `final` (скрыто, обеим сторонам). */
+  /** utility.close: the subscriber terminates the agreement and brings the final reading; the debt — by the fact `final` (hidden, to both sides). */
   handlers(): Record<string, MessageHandler> {
     return {
       [MT.close]: async env => {
         const b = (env.body ?? {}) as { agreement?: unknown; reading?: unknown };
         const id = String(b.agreement ?? '') as HashId, c = this.contract(id);
-        if (!c || c.subscriber !== env.from) throw new AccordError('forbidden', 'это не ваш договор');
+        if (!c || c.subscriber !== env.from) throw new AccordError('forbidden', 'this is not your agreement');
         if (c.closed) return replyTo(this.node.keys, env, { type: MT.close, body: c.closed as unknown as Json });
-        if (!readingOk(b.reading) || b.reading.meter !== c.meter || (c.base && b.reading.seq <= c.base.seq)) throw new AccordError('bad_request', 'нужно новое показание этого счётчика');
+        if (!readingOk(b.reading) || b.reading.meter !== c.meter || (c.base && b.reading.seq <= c.base.seq)) throw new AccordError('bad_request', 'a new reading of this meter is required');
         const unpaid = Math.max(0, started(c.from, this.opts.timing, b.reading.at) - c.paid.length);
         const debt = finalDebt(this.tariff(), c.base, b.reading, c.meter, c.until, unpaid);
         const r = await this.node.fact(id, 'final', { unpaid }, 'supplier', { debt: { value: debt, to: [c.subscriber, this.did] } });
-        if (!r.ok) throw new AccordError('conflict', r.error ?? 'сеть не приняла акт');
+        if (!r.ok) throw new AccordError('conflict', r.error ?? 'the network did not accept the act');
         const closed = { debt, reading: b.reading, unpaid, tariff: this.tariffP() };
         this.save(id, { ...c, closed });
-        this.opts.log?.(`договор ${id}: окончание, долг ${debt} за ${unpaid} период(а)`);
+        this.opts.log?.(`agreement ${id}: ended, debt ${debt} for ${unpaid} period(s)`);
         return replyTo(this.node.keys, env, { type: MT.close, body: closed as unknown as Json });
       },
     };

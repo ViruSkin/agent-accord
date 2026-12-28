@@ -1,7 +1,7 @@
-// Пример узла продавца (ADR 0078, профиль property/v0): человек или организация (автосалон, застройщик) продаёт то,
-// что записано на него в реестре прав. Котировка: цена, срок передачи, документ о собственности, реестр, арбитры.
-// Согласие — только по плану профиля с ценой из объявления и реестром, который выдал документ. Увидел в сети цену на
-// свою строку — вносит гарантию платы арбитру и подаёт заявку в реестр. Передача вещи — сдача на месте (ADR 0076).
+// Example of a seller node (ADR 0078, profile property/v0): a person or an organization (a car dealer, a developer) sells what
+// is recorded to them in a title registry. Quote: price, handover term, title document, registry, arbiters.
+// Acceptance only by the profile's plan with the price from the listing and the registry that issued the document. Having seen the price in the network on
+// its line, it deposits the guarantee of the arbiter's fee and applies to the registry. The item is passed by on-site handover (ADR 0076).
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, AUCTION_PROFILE, verifyQuote, presentDocument, selectDisclosures, request, createEnvelope, HttpChannel,
@@ -13,32 +13,32 @@ import { Lender } from './lender-service.ts';
 import { PROFILE, TITLE_FIELDS, LINE, DEFAULT_FEE_CAP, salePlan, earnestLines, extraLines, sellerPart, saleRoles, makeSchedule, samePlan, checkSaleArbiter, actHash,
   type Act, type Kind, type Money, type Geo, type BundleT, type SellerQuoteTerms, type RegistryQuoteTerms, type LenderQuoteTerms, type CreditQuoteTerms, type SalePayment } from './profile.ts';
 
-/** Объявление: объект, цена, место; у машины — марка, модель, год, пробег. Документ о собственности — у продавца. */
+/** Listing: object, price, place; for a car — make, model, year, mileage. The seller has the title document. */
 export interface Listing { property: string; kind: Kind; description: string; price: Money; location: Geo; title: HeldDocument;
   make?: string; model?: string; year?: number; mileage_km?: number; area_m2?: number;
-  /** Вещь в залоге: банк, которому долг гасится из цены (ADR 0080). В каталог не публикуется. */
+  /** The item is pledged: the bank whose debt is paid off from the price (ADR 0080). Not published in the catalog. */
   payoff?: { lender: Did; url: string } }
 export interface SellerOptions {
   chains: Did[];
   arbiters: Did[];
   arbiter_fee_cap?: ArbiterFeeCap;
-  /** Реестр, который выдал документы (там и регистрируют переход). */
+  /** The registry that issued the documents (the transfer is registered there too). */
   registry: { did: Did; url: string };
-  /** Срок передачи вещи от блокировки оплаты. */
+  /** Term for handing over the item, from the payment lock. */
   handover_ms: number;
-  /** Согласны на предварительный договор: задаток (доля цены), срок остатка, срок встречного задатка. */
+  /** We agree to a preliminary agreement: earnest money (a share of the price), term for the rest, term for the counter-earnest. */
   earnest?: { bp: number; due_ms: number; counter_ms: number };
-  /** Рассрочка (ADR 0085): первый взнос не меньше down_bp цены, остаток — installments платежей раз в period_ms, rate_bp за период на остаток, отсрочка до просрочки. */
+  /** Seller installments (ADR 0085): a down payment of at least down_bp of the price, the rest — installments payments every period_ms, rate_bp per period on the remaining debt, grace before a payment is overdue. */
   installments?: { down_bp: number; installments: number; rate_bp: number; period_ms: number; grace_ms: number };
   log?: (s: string) => void;
 }
 interface DealFile { property: string; buyer: Did; pending?: Act; handed?: Act; requested?: boolean; earnest?: number;
-  /** Покупка в кредит: пришла ли часть цены от банка покупателя и от самого покупателя. */
+  /** Purchase on credit: whether the part of the price from the buyer's bank and the buyer's own part have arrived. */
   credit?: boolean; price?: boolean }
 
 export class Seller {
   readonly listings = new Map<string, Listing>();
-  /** Ведение рассрочки: тот же модуль, что у банка (график, платежи, просрочка, снятие залога). */
+  /** Servicing installments: the same module as the bank's (schedule, payments, overdue, lifting the pledge). */
   readonly desk: Lender;
   constructor(readonly node: Node, readonly opts: SellerOptions) {
     mkdirSync(this.dDir, { recursive: true });
@@ -46,7 +46,7 @@ export class Seller {
   }
   private get deskB() { return this.desk.behavior(); }
   stop() { this.desk.stop(); }
-  /** Сделка ведётся модулем кредита: платёж по рассрочке, ставка на торгах, продажа по взысканию (ADR 0085). */
+  /** The deal is handled by the credit module: an installment payment, an auction bid, a foreclosure sale (ADR 0085). */
   private deskDeal(offer: { terms: Json; quotes: Quote[] }, profile?: string) {
     if (profile === AUCTION_PROFILE || (offer.terms as Record<string, Json>).credit !== undefined) return true;
     const mine = offer.quotes.find(q => q.issuer === this.node.did)?.terms as Record<string, Json> | undefined;
@@ -58,14 +58,14 @@ export class Seller {
   deal(id: string): DealFile | null { return existsSync(this.file(id)) ? JSON.parse(readFileSync(this.file(id), 'utf8')) as DealFile : null; }
   private save(id: string, d: DealFile) { writeFileSync(this.file(id), JSON.stringify(d, null, 2) + '\n'); }
   private get resFile() { return join(this.dDir, 'reserved.json'); }
-  /** Объекты, по которым идёт сделка: второй раз их не продаём. */
+  /** Objects with a deal in progress: we do not sell them a second time. */
   private reserved(): Record<string, string> { return existsSync(this.resFile) ? JSON.parse(readFileSync(this.resFile, 'utf8')) : {}; }
   private setReserved(r: Record<string, string>) { writeFileSync(this.resFile, JSON.stringify(r, null, 2)); }
   list(l: Listing) { this.listings.set(l.property, l); }
 
   private passport(): BundleT {
     const c = this.node.credentialState();
-    if (!c?.credential || !c.disclosures) throw new AccordError('internal', 'у продавца нет паспорта');
+    if (!c?.credential || !c.disclosures) throw new AccordError('internal', 'the seller has no passport');
     return { credential: c.credential, disclosures: selectDisclosures(c.disclosures, ['legal_name', 'organization', 'human']) };
   }
 
@@ -76,17 +76,17 @@ export class Seller {
         if (rb.installment || rb.foreclosure || this.desk.auction.isQuote(req)) return this.deskB.quote!(req);
         const b = (req.body ?? {}) as { property?: unknown; preliminary?: unknown; installments?: unknown };
         const l = this.listings.get(String(b.property ?? ''));
-        if (!l) throw new AccordError('not_found', 'такого объявления нет');
+        if (!l) throw new AccordError('not_found', 'no such listing');
         const e = this.opts.earnest;
-        if (b.preliminary === true && !e) throw new AccordError('forbidden', 'предварительный договор не предлагаем');
-        if (this.reserved()[l.property]) throw new AccordError('conflict', 'по этому объекту уже идёт сделка');
-        // рассрочка: покупатель просит сумму в долг; не больше доли цены
+        if (b.preliminary === true && !e) throw new AccordError('forbidden', 'we do not offer a preliminary agreement');
+        if (this.reserved()[l.property]) throw new AccordError('conflict', 'a deal for this object is already in progress');
+        // installments: the buyer asks for an amount on credit; no more than a share of the price
         let inst: SellerQuoteTerms['installments'];
         if (b.installments !== undefined) {
           const io = this.opts.installments, amount = Number(b.installments);
-          if (!io) throw new AccordError('forbidden', 'рассрочку не даём');
-          if (b.preliminary === true) throw new AccordError('forbidden', 'рассрочка и задаток в одной сделке — пока нет');
-          if (!Number.isSafeInteger(amount) || amount <= 0 || amount > Math.floor(l.price.amount * (10_000 - io.down_bp) / 10_000)) throw new AccordError('forbidden', `первый взнос — не меньше ${io.down_bp / 100}% цены`);
+          if (!io) throw new AccordError('forbidden', 'we do not offer installments');
+          if (b.preliminary === true) throw new AccordError('forbidden', 'installments and earnest money in one deal are not supported yet');
+          if (!Number.isSafeInteger(amount) || amount <= 0 || amount > Math.floor(l.price.amount * (10_000 - io.down_bp) / 10_000)) throw new AccordError('forbidden', `down payment — at least ${io.down_bp / 100}% of the price`);
           inst = { amount: { amount, currency: l.price.currency }, schedule: makeSchedule(amount, io.installments, io.rate_bp, io.period_ms) };
         }
         const terms: SellerQuoteTerms = { property: l.property, kind: l.kind, description: l.description, price: l.price, handover_ms: this.opts.handover_ms,
@@ -99,38 +99,38 @@ export class Seller {
       },
       accept: async (offer, ctx) => {
         if (this.deskDeal({ terms: offer.terms, quotes: ctx.myQuotes }, offer.profile)) return this.deskB.accept!(offer, ctx);
-        if (!ctx.roles.includes('seller') || ctx.roles.length !== 1) throw new AccordError('forbidden', 'мы в сделке только продавец');
+        if (!ctx.roles.includes('seller') || ctx.roles.length !== 1) throw new AccordError('forbidden', 'we are only the seller in this deal');
         const q0 = ctx.myQuotes[0]?.terms as unknown as SellerQuoteTerms | undefined;
         const want = saleRoles({ lender: !!q0?.payoff, creditor: !!offer.roles.creditor });
-        if (Object.keys(offer.roles).sort().join(',') !== want) throw new AccordError('forbidden', `роли: ${want}`);
-        if (q0?.payoff && offer.roles.lender !== q0.payoff.lender) throw new AccordError('forbidden', 'залогодержатель — наш банк');
-        if (offer.roles.registry !== this.opts.registry.did) throw new AccordError('forbidden', 'регистрация — в реестре, который выдал документ');
+        if (Object.keys(offer.roles).sort().join(',') !== want) throw new AccordError('forbidden', `roles: ${want}`);
+        if (q0?.payoff && offer.roles.lender !== q0.payoff.lender) throw new AccordError('forbidden', 'the lender must be our bank');
+        if (offer.roles.registry !== this.opts.registry.did) throw new AccordError('forbidden', 'registration must be in the registry that issued the document');
         const q = ctx.myQuotes[0];
-        if (!q) throw new AccordError('forbidden', 'нет нашей котировки');
+        if (!q) throw new AccordError('forbidden', 'our quote is missing');
         const qt = q.terms as unknown as SellerQuoteTerms;
         const rq = offer.quotes.find(x => x.issuer === this.opts.registry.did) as Quote | undefined;
-        if (!rq || !verifyQuote(rq, { to: offer.author }).ok) throw new AccordError('forbidden', 'нет котировки реестра');
+        if (!rq || !verifyQuote(rq, { to: offer.author }).ok) throw new AccordError('forbidden', 'no registry quote');
         const rt = rq.terms as unknown as RegistryQuoteTerms;
-        if (rt.statement.property !== qt.property || rt.statement.owner !== this.did) throw new AccordError('forbidden', 'выписка — не на наш объект');
-        if (this.reserved()[qt.property]) throw new AccordError('conflict', 'по этому объекту уже идёт сделка');
+        if (rt.statement.property !== qt.property || rt.statement.owner !== this.did) throw new AccordError('forbidden', 'the statement is not for our object');
+        if (this.reserved()[qt.property]) throw new AccordError('conflict', 'a deal for this object is already in progress');
         const t = offer.terms as Record<string, Json>, p = t.payment as unknown as SalePayment | undefined;
-        if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'оплата — через доверенную сеть Accord');
+        if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
         try { checkSaleArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (qt.payoff) {
           const lq = offer.quotes.find(x => x.issuer === qt.payoff!.lender);
           const lt = lq?.terms as unknown as LenderQuoteTerms | undefined;
-          if (!lq || !verifyQuote(lq, { to: offer.author }).ok || lt?.property !== qt.property || lt.borrower !== this.did) throw new AccordError('forbidden', 'нет котировки нашего банка');
-          if (sellerPart(qt, lt.payoff.amount) <= 0) throw new AccordError('forbidden', 'долг больше цены');
+          if (!lq || !verifyQuote(lq, { to: offer.author }).ok || lt?.property !== qt.property || lt.borrower !== this.did) throw new AccordError('forbidden', 'no quote from our bank');
+          if (sellerPart(qt, lt.payoff.amount) <= 0) throw new AccordError('forbidden', 'the debt is larger than the price');
         }
         if (offer.roles.creditor) {
           const cq = offer.quotes.find(x => x.issuer === offer.roles.creditor);
           const ct = cq?.terms as unknown as CreditQuoteTerms | undefined;
-          if (!cq || !verifyQuote(cq, { to: offer.author }).ok || ct?.property !== qt.property || ct.borrower !== offer.roles.buyer) throw new AccordError('forbidden', 'нет котировки банка покупателя');
+          if (!cq || !verifyQuote(cq, { to: offer.author }).ok || ct?.property !== qt.property || ct.borrower !== offer.roles.buyer) throw new AccordError('forbidden', 'no quote from the buyer\'s bank');
         }
         let plan;
         try { plan = salePlan(qt, rt, !!offer.roles.creditor); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
-        if (!samePlan(p.plan, plan)) throw new AccordError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
-        if (p.keys?.seller !== qt.deal_key || JSON.stringify(p.pay_to?.seller) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter || !p.pay_to?.buyer) throw new AccordError('forbidden', 'ключи и адреса — из котировок');
+        if (!samePlan(p.plan, plan)) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        if (p.keys?.seller !== qt.deal_key || JSON.stringify(p.pay_to?.seller) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter || !p.pay_to?.buyer) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
       },
       concluded: async a => {
         const qt = a.offer.quotes.find(x => x.issuer === this.did)!.terms as unknown as SellerQuoteTerms;
@@ -145,9 +145,9 @@ export class Seller {
         const qt = offer.quotes.find(x => x.issuer === this.did)?.terms as unknown as SellerQuoteTerms | undefined;
         if (!qt) return;
         if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'registered') {
-          this.listings.delete(qt.property); this.opts.log?.(`продажа ${e.escrow}: ${qt.property} записан на покупателя`);
-          // рассрочка: залог у нас записан той же регистрацией — ведём кредит по графику от времени факта
-          if (qt.installments && this.desk.loan(qt.property)?.credit?.deal !== e.escrow) this.desk.startCredit({ property: qt.property, borrower: offer.roles.buyer!, payoff: qt.installments.amount, note: `рассрочка, сделка ${e.escrow}`,
+          this.listings.delete(qt.property); this.opts.log?.(`sale ${e.escrow}: ${qt.property} recorded to the buyer`);
+          // installments: our pledge was recorded at the same registration — service the credit by the schedule from the time of the fact
+          if (qt.installments && this.desk.loan(qt.property)?.credit?.deal !== e.escrow) this.desk.startCredit({ property: qt.property, borrower: offer.roles.buyer!, payoff: qt.installments.amount, note: `installments, deal ${e.escrow}`,
             credit: { deal: e.escrow, start: Date.parse(String((e.change.fact as { at?: unknown }).at)), schedule: qt.installments.schedule, paid: [], overdue: [], registry: offer.roles.registry!, registry_url: String(t.registry_url) } });
         }
         if (e.kind === 'closed') { const r = this.reserved(); delete r[qt.property]; this.setReserved(r); }
@@ -160,31 +160,31 @@ export class Seller {
         const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
         const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
         const guarantee = { payout: LINE.arbiter, cap: fee, to: p.pay_to.arbiter! };
-        // предварительный договор: задаток пришёл — вносим встречный задаток и гарантию платы арбитру
+        // preliminary agreement: the earnest money arrived — deposit the counter-earnest and the guarantee of the arbiter's fee
         if (qt.earnest && e.line.payout === EL.earnest) {
           if (this.deal(e.escrow)) return;
-          if (e.line.opening.cap !== E) { this.opts.log?.(`продажа ${e.escrow}: задаток не тот`); return; }
+          if (e.line.opening.cap !== E) { this.opts.log?.(`sale ${e.escrow}: wrong earnest money`); return; }
           this.save(e.escrow, { property: qt.property, buyer: offer.roles.buyer!, earnest: E });
           const r = await this.node.deposit(e.escrow as HashId, 'seller', p.currency, [{ payout: EL.counter, cap: E, to: p.pay_to.buyer! }, guarantee]).catch(err => ({ ok: false, error: (err as Error).message }));
-          this.opts.log?.(r.ok ? `продажа ${e.escrow}: задаток получен, встречный внесён` : `встречный задаток не внесён: ${(r as { error?: string }).error}`);
+          this.opts.log?.(r.ok ? `sale ${e.escrow}: earnest money received, counter-earnest deposited` : `counter-earnest not deposited: ${(r as { error?: string }).error}`);
           return;
         }
-        // кредит банка покупателя — вторая часть цены: заявку подаём, когда пришли обе
+        // the credit of the buyer's bank is the second part of the price: we apply when both have arrived
         if (credit && e.line.payout === XL.loan) {
-          if (e.line.opening.cap !== loan) { this.opts.log?.(`продажа ${e.escrow}: кредит банка не на ту сумму`); return; }
+          if (e.line.opening.cap !== loan) { this.opts.log?.(`sale ${e.escrow}: the bank credit has a wrong amount`); return; }
           const d = this.deal(e.escrow);
           this.save(e.escrow, { ...(d ?? { property: qt.property, buyer: offer.roles.buyer! }), credit: true });
           if (d?.price && !d.requested) await this.requestRegistration(e.escrow as HashId);
           return;
         }
         if (e.line.payout !== LINE.price) return;
-        if (e.line.opening.cap !== sellerPart(qt, payoff, loan + (qt.installments?.amount.amount ?? 0))) { this.opts.log?.(`продажа ${e.escrow}: цена заблокирована не та — заявку не подаём`); return; }
+        if (e.line.opening.cap !== sellerPart(qt, payoff, loan + (qt.installments?.amount.amount ?? 0))) { this.opts.log?.(`sale ${e.escrow}: wrong price locked — not applying`); return; }
         if (!qt.earnest) {
           if (this.deal(e.escrow)?.price) return;
           this.save(e.escrow, { ...(this.deal(e.escrow) ?? { property: qt.property, buyer: offer.roles.buyer! }), price: true });
-          // гарантия платы арбитру — до заявки
+          // the guarantee of the arbiter's fee — before the application
           const r = await this.node.deposit(e.escrow as HashId, 'seller', p.currency, [guarantee]).catch(err => ({ ok: false, error: (err as Error).message }));
-          if (!r.ok) { this.opts.log?.(`гарантия арбитру не внесена: ${(r as { error?: string }).error}`); return; }
+          if (!r.ok) { this.opts.log?.(`arbiter guarantee not deposited: ${(r as { error?: string }).error}`); return; }
         } else if (!this.deal(e.escrow) || this.deal(e.escrow)!.requested) return;
         if (credit && !this.deal(e.escrow)!.credit) return;
         if (this.deal(e.escrow)!.requested) return;
@@ -193,36 +193,36 @@ export class Seller {
     };
   }
 
-  /** Заявка в реестр: цена на нашей строке заблокирована полностью — просим записать переход. */
+  /** Application to the registry: the price on our line is fully locked — we ask to record the transfer. */
   async requestRegistration(id: HashId) {
     const res = await request(new HttpChannel(this.opts.registry.url), this.node.keys, createEnvelope(this.node.keys, { to: this.opts.registry.did, type: 'property.register', body: { agreement: id } }), 'property.register');
     this.save(id, { ...this.deal(id)!, requested: true });
-    this.opts.log?.(`продажа ${id}: заявка в реестре`);
+    this.opts.log?.(`sale ${id}: application is with the registry`);
     return res.body as { accepted: boolean; term_ms: number };
   }
 
-  /** Акт передачи: что передаём (ключи, документы), фото, пробег. Покупатель подтверждает встречу под этот акт. */
+  /** Handover act: what we hand over (keys, documents), photos, mileage. The buyer confirms the meeting under this act. */
   handoverAct(id: HashId, o: { items: string[]; photos: string[]; mileage_km?: number }): Act {
     const d = this.deal(id);
-    if (!d) throw new Error('сделка не оплачена');
+    if (!d) throw new Error('the deal is not paid');
     const act: Act = { property: d.property, items: o.items, photos: o.photos, ...(o.mileage_km !== undefined ? { mileage_km: o.mileage_km } : {}), at: new Date().toISOString() };
     this.save(id, { ...d, pending: act });
     return act;
   }
-  /** Передать вещь: встреча с покупателем по ближнему каналу под акт (ADR 0076). */
+  /** Hand over the item: a meeting with the buyer over the near channel under the act (ADR 0076). */
   async handOver(id: HashId, act: Act, link: ProximityLink) {
     const cosign = await this.node.meet(id, link, { with: 'buyer', role: 'seller', about: actHash(act) });
     const r = await this.node.fact(id, 'handed', { about: actHash(act), cosign: cosign as unknown as Json }, 'seller');
     if (r.ok) { const { pending: _p, ...rest } = this.deal(id)!; this.save(id, { ...rest, handed: act }); }
     return r;
   }
-  /** Отказаться от предварительного договора до оплаты остатка: покупателю задаток назад и встречный задаток. */
+  /** Withdraw from a preliminary agreement before the rest is paid: the buyer gets the earnest money back and the counter-earnest. */
   withdraw(id: HashId, reason: string) { return this.node.fact(id, 'withdraw', { reason }, 'seller'); }
-  /** Спор — к арбитру. */
+  /** A dispute goes to the arbiter. */
   dispute(id: HashId, reason: string) { return this.node.fact(id, 'disputed', { reason }, 'seller'); }
 }
 
-/** Опубликовать объявления (схема property). */
+/** Publish the listings (schema property). */
 export async function publishListings(s: Seller, indexer: Did) {
   for (const l of s.listings.values()) {
     const { title: _t, payoff: _p, ...card } = l;
