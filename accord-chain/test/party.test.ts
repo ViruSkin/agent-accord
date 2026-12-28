@@ -1,7 +1,7 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import { generateKeyPair, keyPairFromSeed, rotateKeys, hashId, type KeyPair } from 'accord-core';
-import { ChainNode, Party, shutdownZk, hex, unhex, randomField, condCommitment, assetField, type PlanPublic, type DealEvent } from '../src/index.ts';
+import { generateKeyPair, keyPairFromSeed, rotateKeys, staffAssignment, openAssignment, hashId, type KeyPair } from 'accord-core';
+import { ChainNode, Party, sendFact, signTx, shutdownZk, hex, unhex, randomField, condCommitment, assetField, type PlanPublic, type DealEvent } from '../src/index.ts';
 import { world } from './helpers.ts';
 
 const dir = new URL('../.test-data/party/', import.meta.url).pathname;
@@ -128,6 +128,39 @@ describe('a party to a deal claims what is its own by itself', () => {
     expect(S2.dealIds()).not.toContain(id);
   }, 120_000);
 
+  test('a staff member is dismissed: the role key is replaced under the same did, the key they hold signs nothing, a restart keeps the new one', async () => {
+    const issuer = parties.find(p => p.did === W.issuerA.did) ?? await open(W.issuerA, 'issuer'), verifier = parties.find(p => p.did === W.verifier.did) ?? await open(W.verifier, 'verifier');
+    await verifier.client.send('reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000_00, until: Date.now() + 3600_000 });
+    const B = await open(generateKeyPair(), 'staff-buyer'), sk = generateKeyPair(), S = await open(sk, 'staff-shop'), phone = generateKeyPair();
+    expect((await issuer.wallet.mintTo(B.address, 50_00, 'THB')).ok).toBe(true); await B.wallet.waitBalance('THB', 50_00);
+    const id = hashId({ deal: crypto.randomUUID() }), ks = S.dealKey('q'), kb = B.dealKey('o');
+    S.bind('q', id); B.bind('o', id);
+    const plan: PlanPublic = { payer: 'buyer', payouts: [{ to: 'seller', release: { fact: 'received', by: 'buyer' } }], refund_all: { deadline: { ms: 3600_000 } } };
+    const seen = when(S, e => e.escrow === id && e.kind === 'line');
+    expect((await B.lock(id, { plan, keys: { buyer: kb.did, seller: ks.did }, currency: 'THB', lines: [{ cap: 30_00, to: S.address }] })).ok).toBe(true);
+    await seen;
+    const given = async () => (await openAssignment(phone, await staffAssignment(phone.did, { escrow: id, role: 'seller', secret: S.dealSecret(id), peers: { seller: ks.did } })))!;
+    const old = await given();
+    expect((await sendFact(S.client, old.key, { escrow: id, role: 'seller', event: 'packed' })).ok).toBe(true);
+    // the device cannot replace the key itself: it was not given the next secret
+    expect(() => rotateKeys(old.key, crypto.getRandomValues(new Uint8Array(32)))).toThrow(/not the announced next set/);
+    await S.client.sendTx(signTx(old.key, { chain: W.g.chain, type: 'keys.rotate', body: { escrow: id } }));
+    expect(node.state.key_rotations?.[ks.did] ?? []).toEqual([]);
+    await S.rollKey(id);
+    const r = await sendFact(S.client, old.key, { escrow: id, role: 'seller', event: 'handed_over' });
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/signature|key/);
+    const now = await given();
+    expect(now.key.did).toBe(old.key.did);
+    expect((await sendFact(S.client, now.key, { escrow: id, role: 'seller', event: 'handed_over' })).ok).toBe(true);
+    // after a restart the party goes on with the replaced key and can replace it once more
+    S.close();
+    const S2 = await open(sk, 'staff-shop');
+    expect(S2.keyFor(id).gen).toBe(1);
+    await S2.rollKey(id);
+    expect((await S2.fact(id, 'seller', 'called')).ok).toBe(true);
+    expect((await sendFact(S2.client, now.key, { escrow: id, role: 'seller', event: 'late' })).ok).toBe(false);
+  }, 120_000);
   test('a leaked key: the money moves to a new address at once, a deal opened earlier goes on and its payout is passed on', async () => {
     const issuer = parties.find(p => p.did === W.issuerA.did) ?? await open(W.issuerA, 'issuer'), verifier = parties.find(p => p.did === W.verifier.did) ?? await open(W.verifier, 'verifier');
     await verifier.client.send('reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000_00, until: Date.now() + 3600_000 });

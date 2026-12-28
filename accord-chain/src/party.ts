@@ -4,7 +4,9 @@
 // ADR 0009 item 21, ADR 0010.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { keyPairFromSeed, generateKeyPair, toB64u, fromB64u, signFact, canonicalString, hashId, reconnectPause, atTime, writeJson, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'accord-core';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { keyPairFromSeed, keyPairFromHistory, rotateKeys, roleKeySecret, utf8, type RoleKeySecret, type KeyRotation, type KeySetHead, type HashId, generateKeyPair, toB64u, fromB64u, signFact, canonicalString, hashId, reconnectPause, atTime, writeJson, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'accord-core';
 import { ChainClient, rememberTrust, type ChainTrust, type TxResult } from './client.ts';
 import { Wallet, commitAmount, type SumOpening, type LineOpening, type ShieldedAddress } from './wallet.ts';
 import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
@@ -46,6 +48,14 @@ interface Saved { keys: Record<string, string>; bind: Record<string, string>;
   hidden?: Record<string, { escrow: string; opening: LineOpening; pool_index: number; until: number; commit: string }>;
   /** Lines whose leaf is already spent (moved on or taken back). */
   hidden_done?: Record<string, true>;
+  /** From which the secrets of the next sets of deal keys are derived. It is not derived from a deal key and is never given to anybody. */
+  next_master?: string;
+  /** Deal keys that have been replaced (rollKey): the present secret and the history. */
+  rolled?: Record<string, { seed: string; next: HashId; inception: KeySetHead; rotations: KeyRotation[]; previous: string[] }>;
+  /** Replaced keys the network has not confirmed yet: deals. */
+  announce?: Record<string, true>;
+  /** The did of a key by its reference: to find a key without deriving all of them. */
+  dids?: Record<string, Did>;
   /** Which key set the wallet's spending key comes from (moveWallet). */
   wallet_gen?: number;
   /** Deals we know to be closed: on startup we do not ask for their outcome. */
@@ -117,6 +127,7 @@ export class Party {
     await p.recoverClosed();
     // someone may have paid to a former address, or the move was interrupted
     for (const w of p.former) void p.passOn(w);
+    for (const escrow of Object.keys(p.saved.announce ?? {})) void p.announceKey(escrow);
     return p;
   }
 
@@ -132,7 +143,7 @@ export class Party {
         if (!err || this.closed) return;
         console.error(`from the former address: ${err.message}`);
         const wait = /limit/.test(err.message) ? EPOCH_MS - Date.now() % EPOCH_MS + 500 : reconnectPause(attempt + 1);
-        await new Promise<void>(r => { this.pauses.set(r, atTime(Date.now() + wait, () => { this.pauses.delete(r); r(); })); });
+        await this.pause(wait);
       }
     });
     this.passing.set(from, run);
@@ -140,6 +151,7 @@ export class Party {
   }
   private passing = new Map<Wallet, Promise<void>>();
   private pauses = new Map<() => void, () => void>();
+  private pause(ms: number): Promise<void> { return new Promise<void>(r => { this.pauses.set(r, atTime(Date.now() + ms, () => { this.pauses.delete(r); r(); })); }); }
   /**
    * After a key rotation: move the shielded wallet to an address of the current key set, so that the former secrets no longer spend the money
    * (spec 12 §Shielded wallets). The money at hand moves at once. Open deals go on: their lines are bound to the former address, and what comes
@@ -188,15 +200,51 @@ export class Party {
   // ---------- one-time deal keys ----------
   /** A deal key by reference (for example, a quote id): a new one or the one already given out. */
   dealKey(ref: string): KeyPair {
-    let s = this.saved.keys[ref];
-    if (!s) { s = toB64u(crypto.getRandomValues(new Uint8Array(32))); this.saved.keys[ref] = s; this.persist(); }
-    return keyPairFromSeed(fromB64u(s));
+    let k = this.dealKeys.get(ref);
+    if (k) return k;
+    const s = this.saved.keys[ref], r = this.saved.rolled?.[ref];
+    if (!s) this.saved.keys[ref] = toB64u(crypto.getRandomValues(new Uint8Array(32)));
+    k = r ? keyPairFromHistory({ seed: fromB64u(r.seed), next: r.next, inception: r.inception, rotations: r.rotations, previous: r.previous.map(fromB64u) })
+      : keyPairFromSeed(fromB64u(this.saved.keys[ref]!), { next: this.nextSecret(ref, 1) });
+    this.dealKeys.set(ref, k);
+    if (this.saved.dids?.[ref] !== k.did) { (this.saved.dids ??= {})[ref] = k.did; this.persist(); }
+    return k;
+  }
+  private dealKeys = new Map<string, KeyPair>();
+  private nextSecret(ref: string, n: number): Uint8Array {
+    this.saved.next_master ??= toB64u(crypto.getRandomValues(new Uint8Array(32)));
+    return hmac(sha256, fromB64u(this.saved.next_master), utf8(`accord/deal-next/v0\n${n}\n${ref}`));
+  }
+  /**
+   * Replace our role key in an open deal: the did stays, whoever was given the former secret (a staff member's device) can sign nothing more as soon
+   * as the network has a block with it. Locally the new key is in use at once. Resolves when the network has confirmed.
+   */
+  async rollKey(escrow: string, o: { leaked?: boolean } = {}): Promise<void> {
+    const ref = this.saved.bind[escrow];
+    if (!ref) throw new Error('we have no key for this deal');
+    const k = this.dealKey(ref);
+    rotateKeys(k, this.nextSecret(ref, k.gen + 1), { after: this.nextSecret(ref, k.gen + 2), leaked: !!o.leaked });
+    // recorded before anything signed by it leaves: a one-time key signs a rotation only once
+    (this.saved.rolled ??= {})[ref] = { seed: toB64u(k.secretKey), next: k.keyset.next, inception: k.inception, rotations: k.rotations.slice(), previous: k.previous.map(toB64u) };
+    (this.saved.announce ??= {})[escrow] = true;
+    this.persist();
+    await this.announceKey(escrow);
+  }
+  /** Tell the network about a replaced key; if the node does not answer — again after a growing pause and after a restart. */
+  private async announceKey(escrow: string): Promise<void> {
+    for (let attempt = 0; !this.closed; attempt++) {
+      const d = this.deals.get(escrow);
+      const r = !d || d.closed ? null : await this.client.sendTx(signTx(this.keyFor(escrow), { chain: this.client.chain, type: 'keys.rotate', body: { escrow } })).catch(e => ({ ok: false, error: (e as Error).message }));
+      if (r === null || r.ok) { delete this.saved.announce?.[escrow]; this.persist(); return; }
+      console.error(`replacing the key of deal ${escrow.slice(7, 15)}: ${r.error}`);
+      await this.pause(reconnectPause(attempt + 1));
+    }
   }
   /** A quote has become a deal: the key for the reference is now this deal's key. */
   bind(ref: string, escrow: string) { this.saved.bind[escrow] = ref; this.persist(); }
   /** Bind to a deal a key we gave out earlier (by the key's did). false — the key is not ours. */
   bindKey(did: Did, escrow: string): boolean {
-    for (const ref of Object.keys(this.saved.keys)) if (this.dealKey(ref).did === did) { this.bind(ref, escrow); return true; }
+    for (const ref of Object.keys(this.saved.keys)) if ((this.saved.dids?.[ref] ?? this.dealKey(ref).did) === did) { this.bind(ref, escrow); return true; }
     return false;
   }
   /** The payment terms from the agreement: a deal opened on the network with a different plan or keys is not recognized by the party (spec 05 §Network). */
@@ -217,13 +265,8 @@ export class Party {
     const want = this.saved.currency?.[escrow];
     return want !== undefined && op.currency !== want ? `the line is in ${op.currency}, and the deal is in ${want}` : undefined;
   }
-  /** The secret of a deal's role key — to give it to a staff member's device (spec 01 §Organization staff). */
-  dealSeed(escrow: string): string {
-    const ref = this.saved.bind[escrow];
-    if (!ref) throw new Error('we have no key for this deal');
-    this.dealKey(ref);
-    return this.saved.keys[ref]!;
-  }
+  /** The role key of a deal for a staff member's device (spec 01 §Organization staff): without the secret that replaces it. */
+  dealSecret(escrow: string): RoleKeySecret { return roleKeySecret(this.keyFor(escrow)); }
   keyFor(escrow: string): KeyPair {
     const ref = this.saved.bind[escrow];
     if (!ref) throw new Error('we have no key for this deal');
