@@ -71,6 +71,8 @@ gateway, even while the gateway is off. The gateway is the owner's side ([src/de
   allowance on the network and the rules — `auto` (with a ceiling per order and per period), `ask`, `refuse`.
 - **Questions** wait on the device and appear as confirmations when the gateway connects. A "yes" opens an allowance for
   exactly that order; what is not needed comes back.
+- **Something is wrong** (`accord_device_problem`, the person confirms): the device stops the payout and disputes; the arbiter's
+  fee is put up from the person's money and comes back if they are right.
 - **News**: events `device.order` and `device.notice`; `accord_devices` lists rules and latest orders.
 - **Taking the permission back** — a button on the person's page or `accord_device_revoke`: a network operation, it works
   even if the device is offline. The person needs a passport to grant a permission.
