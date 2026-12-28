@@ -3,13 +3,13 @@
 // limit, or securities), and the venue gets the opening of the cover only with the reveal. The reveal is a one-shot trigger at the moment
 // of closing. On "filled" the agent itself checks the result, the fills and the settlement deals and moves the cover there (ADR 0094):
 // the buyer — the money to the seller (opens the settlement deal), the seller — the securities as a deposit with a hidden condition.
-import { verifyCredentialBundle, verifyCallResult, orderCommit, commonArbiters, arbiterQuoteFee, openDispute, sendEvidence, HttpChannel, toB64u,
+import { seatParts, withSeat, verifyCredentialBundle, verifyCallResult, orderCommit, sendEvidence, HttpChannel, toB64u,
   type Did, type Json, type Quote, type HashId, type CallOrder, type CallResult, writeJson, atTime } from 'accord-core';
-import { encryptFor, type DealEvent } from '../../../accord-chain/src/index.ts';
+import { gatherLot, type TrustedArbiters, encryptFor, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Agent } from '../../src/agent.ts';
-import { PROFILE, VENUE_CLAIM, SETTLE_PAYOUT, ORDER_PAYOUT, legErrors, orderPlan, coverOf, settleId, settleSalt, settleCommit, settlePlan, settleKeys, movesOf, samePlan,
+import { PROFILE, VENUE_CLAIM, DEFAULT_FEE_CAP, SETTLE_PAYOUT, ORDER_PAYOUT, legErrors, orderPlan, coverOf, settleId, settleSalt, settleCommit, settlePlan, settleKeys, movesOf, samePlan,
   type PeriodTerms, type Leg, type Move } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
@@ -51,26 +51,24 @@ export async function quotePeriod(agent: Agent, o: { venue: Did; url: string; as
  * Submit an order. reveal: false — do not reveal; settle: false — do not move the cover (this is how the penalty is tested). done —
  * the outcome after settlement.
  */
-export async function placeOrder(agent: Agent, c: CheckedPeriod, o: { order: CallOrder; chain: ChainRef; arbiters: { trusted: { did: Did; url: string }[] }; reveal?: boolean; settle?: boolean }):
+export async function placeOrder(agent: Agent, c: CheckedPeriod, o: { order: CallOrder; chain: ChainRef; arbiters: TrustedArbiters; reveal?: boolean; settle?: boolean }):
   Promise<{ id: HashId; cover: { currency: string; cap: number }; done: Promise<OrderOutcome> }> {
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   const t = c.terms, party = agent.party!;
-  const arb = commonArbiters(t.arbiters, o.arbiters.trusted.map(a => a.did))[0];
-  if (!arb) throw new Error('there is no arbiter in common with the venue');
-  const aUrl = o.arbiters.trusted.find(a => a.did === arb)!.url;
   const cover = coverOf(t, o.order);
-  const aq = await agent.deals.requestArbiterQuote(arb, aUrl, PROFILE, { amount: o.order.qty * o.order.limit, currency: t.currency });
-  const at = aq.terms as unknown as { deal_key: Did; pay_to: Json };
+  const { seat, terms: lot } = await gatherLot(agent.deals, PROFILE, { amount: o.order.qty * o.order.limit, currency: t.currency }, o.arbiters, [t], DEFAULT_FEE_CAP);
+  if (!seat) throw new Error('there is no arbiter in common with the venue');
+  const parts = seatParts(seat);
   const salt = toB64u(crypto.getRandomValues(new Uint8Array(32)));
   const commit = orderCommit({ market: t.market, ...o.order, salt });
   const reveal_ms = Date.parse(t.closes_at) - Date.now() + t.reveal_window_ms;
   const ref = `order:${c.quote.id}`, sref = `settle:${c.quote.id}`;
   const settle = { key: agent.dealKey(sref), pay_to: agent.payTo() };
-  const plan = orderPlan({ reveal_ms, settle_ms: t.settle_ms }), keys = { investor: agent.dealKey(ref), venue: t.deal_key, arbiter: at.deal_key };
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { investor: agent.did, venue: c.venue, arbiter: arb },
-    terms: { market: t.market, commit, reveal_ms, settle, arbiter_url: aUrl, payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: t.currency,
-      plan, keys, pay_to: { investor: agent.payTo(), venue: t.pay_to, arbiter: at.pay_to } } } as unknown as Json,
-    quotes: [c.quote, aq], urls: { [c.venue]: c.url, [arb]: aUrl } });
+  const plan = withSeat(orderPlan({ reveal_ms, settle_ms: t.settle_ms }), seat), keys = { investor: agent.dealKey(ref), venue: t.deal_key, ...parts.keys };
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { investor: agent.did, venue: c.venue },
+    terms: { market: t.market, commit, reveal_ms, settle, ...lot, payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: t.currency,
+      plan, keys, pay_to: { investor: agent.payTo(), venue: t.pay_to, ...parts.pay_to } } } as unknown as Json,
+    quotes: [c.quote], urls: { [c.venue]: c.url } });
   if (!res.ok) throw new Error(`the order was not accepted: ${res.refusals.map(x => x.reason).join('; ')}`);
   const id = res.id;
   party.bind(ref, id);
@@ -209,15 +207,14 @@ function follow(agent: Agent, rec: OrderRec): Promise<OrderOutcome> {
  */
 export async function disputeOrder(agent: Agent, id: HashId, reason: string, evidence: Json = null) {
   const a = agent.deals.agreement(id);
-  const arb = a?.offer.roles.arbiter;
-  if (!a || a.offer.profile !== PROFILE || !arb) throw new Error('no such order');
-  const t = a.offer.terms as unknown as { arbiter_url: string; payment: { pay_to: Record<string, Json> } };
-  const fee = arbiterQuoteFee(a.offer.quotes.find(q => q.issuer === arb)!);
+  const seat = a?.offer.profile === PROFILE ? agent.arbiterSeat(id) : null;
+  if (!seat) throw new Error('no such order');
   const f = await agent.deals.fact(id, 'disputed', { reason }, 'investor') as { ok: boolean; error?: string | null };
   if (!f.ok) throw new Error(f.error ?? 'the network did not accept the dispute');
-  const d = await agent.deals.deposit(id, [{ payout: ORDER_PAYOUT.arbiter, cap: fee, to: t.payment.pay_to.arbiter as never }], 'investor') as { ok: boolean; error?: string | null };
+  const d = await agent.deals.deposit(id, [{ payout: ORDER_PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }], 'investor') as { ok: boolean; error?: string | null };
   if (!d.ok) throw new Error(`the arbiter fee was not put up: ${d.error}`);
-  const ch = new HttpChannel(t.arbiter_url);
-  const c = await openDispute(ch, agent.keys, arb, id, reason);
-  return evidence === null ? c : sendEvidence(ch, agent.keys, arb, id, 'evidence', evidence);
+  const c = await agent.openDispute(id, reason);
+  if (evidence === null) return c;
+  const arb = await agent.drawnArbiter(id);
+  return sendEvidence(new HttpChannel(arb.url!), agent.keys, arb.did, id, 'evidence', evidence);
 }

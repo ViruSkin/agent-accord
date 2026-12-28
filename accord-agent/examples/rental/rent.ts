@@ -1,20 +1,20 @@
 // Renting a motorbike or a car at the renter's agent (profile rental/v0, ADR 0013): search, a quote with a check of the vehicle's
-// passport, an arbiter drawn by lot, a booking with a deposit, signing the handover and return acts by a meeting over the near channel (ADR 0026), a dispute.
-import { arbiterQuoteFee, unseal, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, type Did, type Json, type Quote, type HashId } from 'accord-core';
+// passport, an arbiters' lot, a booking with a deposit, signing the handover and return acts by a meeting over the near channel (ADR 0026), a dispute.
+import { unseal, seal, HttpChannel, selectDisclosures, type Did, type Json, type Quote, type HashId, seatParts, withSeat } from 'accord-core';
 import type { Agent, Hit } from '../../src/agent.ts';
-import { PROFILE, PAYOUT, DEFAULT_FEE_CAP, rentalPlan, checkUnit, drawArbiter, arbiterSeed, actHash, returnAmounts,
+import { PROFILE, PAYOUT, DEFAULT_FEE_CAP, rentalPlan, checkUnit, actHash, returnAmounts,
   type Act, type OwnerQuoteTerms, type PricePart, type Money } from './profile.ts';
-import type { ArbiterFeeCap, MeetingToken, ProximityLink } from 'accord-core';
-import { sumOpens } from '../../../accord-chain/src/index.ts';
+import type { MeetingToken, ProximityLink } from 'accord-core';
+import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters, sumOpens } from '../../../accord-chain/src/index.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
-export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap }
+export type ArbiterChoice = TrustedArbiters;
 export interface CheckedRental {
   owner: Did; url: string; quote: Quote; terms: OwnerQuoteTerms; price: PricePart; unit: Record<string, Json>; unit_anchor: string;
-  arbiter: { did: Did; url: string; quote: Quote; fee: number }; arbiter_pool: Did[]; arbiter_quotes: Quote[]; arbiter_fee_cap: ArbiterFeeCap;
+  arbiter: ArbiterSeat; lot: LotTerms;
 }
 
-/** A quote for a hit (rental.vehicle): dates, price, deposit, the vehicle's passport; the arbiter is drawn by lot from the common ones. */
+/** A quote for a hit (rental.vehicle): dates, price, deposit, the vehicle's passport; the network draws the arbiter from the common ones if there is a dispute. */
 export async function quoteRental(agent: Agent, hit: Hit, o: { from: Date; days: number; arbiters: ArbiterChoice }): Promise<CheckedRental> {
   if (!hit.url) throw new Error("the owner's address is unknown");
   const plate = (hit.record.body as { plate: string }).plate;
@@ -26,18 +26,10 @@ export async function quoteRental(agent: Agent, hit: Hit, o: { from: Date; days:
   if (u.claims.plate !== plate) throw new Error('the passport is for another vehicle');
   const price = await unseal(t.price as never, agent.keys) as unknown as PricePart;
   if (price.total.amount !== price.per_day.amount * t.days) throw new Error('the total does not equal the price of the days');
-  const mine = o.arbiters.trusted.map(a => a.did), myCap = o.arbiters.fee_cap ?? DEFAULT_FEE_CAP;
-  const arbiter_quotes: Quote[] = [];
-  for (const d of commonArbiters(t.arbiters, mine)) {
-    const a = o.arbiters.trusted.find(x => x.did === d)!;
-    try { arbiter_quotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, price.total)); } catch { /* */ }
-  }
-  const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const));
-  const { pick } = drawArbiter({ lists: [t.arbiters, mine], caps: [t.arbiter_fee_cap, myCap], fees, seed: arbiterSeed(t.plate, quote.id) });
-  if (!pick) throw new Error('no common arbiter has a suitable fee: a rental is impossible without an arbiter');
+  const { seat: arbiter, terms: lot } = await gatherLot(agent.deals, PROFILE, price.total, o.arbiters, [t], DEFAULT_FEE_CAP);
+  if (!arbiter) throw new Error('no common arbiter has a suitable fee: a rental is impossible without an arbiter');
   return { owner: hit.author, url: hit.url, quote, terms: t, price, unit: u.claims, unit_anchor: u.anchor,
-    arbiter: { did: pick, url: o.arbiters.trusted.find(x => x.did === pick)!.url, quote: arbiter_quotes.find(q => q.issuer === pick)!, fee: fees.get(pick)! },
-    arbiter_pool: mine, arbiter_quotes, arbiter_fee_cap: myCap };
+    arbiter, lot };
 }
 
 /** Booking: the renter's passport (license, anchor) only for the owner; the payment for the days and the deposit in network escrow. */
@@ -47,17 +39,17 @@ export async function bookRental(agent: Agent, r: CheckedRental, o: { chain: Cha
   if (!c?.credential || !c.disclosures) throw new Error('the renter has no passport');
   const ref = `rental:${r.quote.id}`;
   const me = agent.dealKey(ref);
-  const at = r.arbiter.quote.terms as unknown as { deal_key: Did; pay_to: OwnerQuoteTerms['pay_to'] };
+  const seat = seatParts(r.arbiter);
   const terms = {
     plate: r.terms.plate, from: r.terms.from, days: r.terms.days, owner_url: r.url,
     renter_credential: await seal({ credential: c.credential, disclosures: selectDisclosures(c.disclosures, ['human', 'anchor', 'license_a', 'license_b']) } as unknown as Json, [r.owner]),
     price: await seal(r.price as unknown as Json, [agent.did, r.owner]),
-    arbiter_pool: r.arbiter_pool, arbiter_quotes: r.arbiter_quotes as unknown as Json, arbiter_fee_cap: r.arbiter_fee_cap as unknown as Json, arbiter_url: r.arbiter.url,
-    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: r.price.total.currency, plan: rentalPlan(r.terms.plan),
-      keys: { renter: me, owner: r.terms.deal_key, arbiter: at.deal_key }, pay_to: { renter: agent.payTo(), owner: r.terms.pay_to, arbiter: at.pay_to } },
+    ...r.lot,
+    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: r.price.total.currency, plan: withSeat(rentalPlan(r.terms.plan), r.arbiter),
+      keys: { renter: me, owner: r.terms.deal_key, ...seat.keys }, pay_to: { renter: agent.payTo(), owner: r.terms.pay_to, ...seat.pay_to } },
   } as unknown as Json;
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { renter: agent.did, owner: r.owner, arbiter: r.arbiter.did }, terms,
-    quotes: [r.quote, r.arbiter.quote], urls: { [r.owner]: r.url, [r.arbiter.did]: r.arbiter.url } });
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { renter: agent.did, owner: r.owner }, terms,
+    quotes: [r.quote], urls: { [r.owner]: r.url } });
   if (!res.ok) throw new Error(`the owner did not accept: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   const f = await agent.deals.fund(res.id, [{ cap: r.price.total.amount, to: r.terms.pay_to }]);
@@ -100,15 +92,12 @@ export async function signReturn(agent: Agent, id: HashId, act: Act, handover: A
 export async function disputeRental(agent: Agent, id: HashId, reason: string) {
   const a = agent.deals.agreement(id);
   if (!a) throw new Error('no such rental');
-  const t = a.offer.terms as Record<string, Json>, arb = a.offer.roles.arbiter!;
-  const q = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === arb)!;
-  const fee = ((q.terms as Record<string, Json>).fee as unknown as Money).amount;
-  const pay = (t.payment as unknown as { pay_to: Record<string, OwnerQuoteTerms['pay_to']> }).pay_to;
+  const seat = agent.arbiterSeat(id)!;
   const f = await agent.deals.fact(id, 'disputed', { reason });
   if (!f.ok) throw new Error(f.error ?? 'the network did not accept the dispute');
-  const d = await agent.deals.deposit(id, [{ payout: PAYOUT.arbiter, cap: fee, to: pay.arbiter! }], 'renter');
+  const d = await agent.deals.deposit(id, [{ payout: PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }], 'renter');
   if (!d.ok) throw new Error(`the deposit was not put up: ${d.error}`);
-  return openDispute(new HttpChannel(String(t.arbiter_url)), agent.keys, arb, id, reason);
+  return agent.openDispute(id, reason);
 }
 
 // ---------- rental extension and post-return fines (ADR 0043) ----------

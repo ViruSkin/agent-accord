@@ -6,27 +6,27 @@
 // the fee, the overage and the compensation for hours without guarantee. The agent also checks the closing act itself.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { arbiterQuoteFee, unseal, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, verifyCredentialBundle, subscribeStream, request, createEnvelope,
-  documentDigest, hashId, verifyEnvelope, type KeyPair, type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type StreamSubscription,
-  type MeetingToken, type ProximityLink, writeJson } from 'accord-core';
-import { factBy, type DealEvent } from '../../../accord-chain/src/index.ts';
+import { unseal, seal, HttpChannel, selectDisclosures, verifyCredentialBundle, subscribeStream, request, createEnvelope,
+  documentDigest, hashId, verifyEnvelope, type KeyPair, type Did, type Json, type Quote, type HashId, type StreamSubscription,
+  type MeetingToken, type ProximityLink, writeJson, seatParts, withSeat } from 'accord-core';
+import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters, factBy, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Agent, Hit } from '../../src/agent.ts';
-import { PROFILE, PAYOUT, MT, SIM_TYPE, EMERGENCY_CALL, DEFAULT_FEE_CAP, telecomPlan, periodPlan, drawArbiter, hasAllowances, periodStart, periodOf, billOf, hoursWithout,
+import { PROFILE, PAYOUT, MT, SIM_TYPE, EMERGENCY_CALL, DEFAULT_FEE_CAP, telecomPlan, periodPlan, hasAllowances, periodStart, periodOf, billOf, hoursWithout,
   compensationOf, overageOf, usageChainErrors, usageHash, signAck, signDevice, measurementErrors, within, signDown, actHash, type ConnectAct,
   type TelecomPlan, type OperatorQuoteTerms, type PeriodQuoteTerms, type Money, type UsageRecord, type UsageAck, type Measurement, type Outage,
   type ProbeResult, type Bill, type Down } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
-export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap }
+export type ArbiterChoice = TrustedArbiters;
 type Signed<T> = T & { sig: string };
 export interface CheckedPlan {
   operator: Did; url: string; quote: Quote; terms: OperatorQuoteTerms; fee: Money;
-  arbiter: { did: Did; url: string; quote: Quote; fee: number }; arbiter_pool: Did[]; arbiter_quotes: Quote[]; arbiter_fee_cap: ArbiterFeeCap;
+  arbiter: ArbiterSeat; lot: LotTerms;
 }
 
 /**
  * A quote for a hit (telecom.plan): the operator's license from the registry, a fee not above and a speed and guarantee not below those in the
- * catalog; the arbiter is drawn by lot. periods — how many periods (none — until cancelled), area — the subscriber's area.
+ * catalog; the network draws the arbiter if there is a dispute. periods — how many periods (none — until cancelled), area — the subscriber's area.
  */
 export async function quotePlan(agent: Agent, hit: Hit, o: { area: string; periods?: number; arbiters: ArbiterChoice }): Promise<CheckedPlan> {
   if (!hit.url) throw new Error("the operator's address is unknown");
@@ -42,18 +42,10 @@ export async function quotePlan(agent: Agent, hit: Hit, o: { area: string; perio
   if (t.plan.speed.down_mbps < listed.down_mbps || t.plan.speed.up_mbps < listed.up_mbps || t.plan.guarantee.min_down_mbps < listed.min_down_mbps) throw new Error('the speed or the guarantee is lower than in the catalog');
   if (t.operator_deposit.amount < t.plan.fee.amount) throw new Error("the operator's deposit is less than the maximum compensation per period");
   if (t.probe.key !== hit.author) throw new Error("the probe is not the operator's");
-  const mine = o.arbiters.trusted.map(a => a.did), myCap = o.arbiters.fee_cap ?? DEFAULT_FEE_CAP;
-  const arbiter_quotes: Quote[] = [];
-  for (const d of commonArbiters(t.arbiters, mine)) {
-    const a = o.arbiters.trusted.find(x => x.did === d)!;
-    try { arbiter_quotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, { amount: t.plan.fee.amount * (t.periods ?? 12) + t.operator_deposit.amount, currency: t.plan.fee.currency })); } catch { /* */ }
-  }
-  const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const));
-  const { pick } = drawArbiter({ lists: [t.arbiters, mine], caps: [t.arbiter_fee_cap, myCap], fees, seed: quote.id });
-  if (!pick) throw new Error('no common arbiter has a suitable fee: a contract is impossible without an arbiter');
+  const { seat: arbiter, terms: lot } = await gatherLot(agent.deals, PROFILE, { amount: t.plan.fee.amount * (t.periods ?? 12) + t.operator_deposit.amount, currency: t.plan.fee.currency }, o.arbiters, [t], DEFAULT_FEE_CAP);
+  if (!arbiter) throw new Error('no common arbiter has a suitable fee: a contract is impossible without an arbiter');
   return { operator: hit.author, url: hit.url, quote, terms: t, fee: price.fee,
-    arbiter: { did: pick, url: o.arbiters.trusted.find(x => x.did === pick)!.url, quote: arbiter_quotes.find(q => q.issuer === pick)!, fee: fees.get(pick)! },
-    arbiter_pool: mine, arbiter_quotes, arbiter_fee_cap: myCap };
+    arbiter, lot };
 }
 
 // ---------- contracts kept by the agent ----------
@@ -90,19 +82,19 @@ export async function signPlan(agent: Agent, c: CheckedPlan, o: { chain: ChainRe
   if (!cred?.credential || !cred.disclosures) throw new Error('the subscriber has no passport');
   const ref = `telecom:${c.quote.id}`;
   const me = agent.dealKey(ref);
-  const at = c.arbiter.quote.terms as unknown as { deal_key: Did; pay_to: OperatorQuoteTerms['pay_to'] };
+  const seat = seatParts(c.arbiter);
   const cap = o.cap ?? 0;
   if (cap > (hasAllowances(c.terms.plan) ? c.terms.plan.max_cap ?? 0 : 0)) throw new Error('the overage cap is higher than the plan allows');
   const terms = {
     plan: c.terms.plan.code, area: c.terms.area, from: c.terms.from, ...(c.terms.periods ? { periods: c.terms.periods } : {}), operator_url: c.url,
     device: agent.did, cap,
     subscriber_credential: await seal({ credential: cred.credential, disclosures: selectDisclosures(cred.disclosures, c.terms.requires.fields) } as unknown as Json, [c.operator]),
-    arbiter_pool: c.arbiter_pool, arbiter_quotes: c.arbiter_quotes as unknown as Json, arbiter_fee_cap: c.arbiter_fee_cap as unknown as Json, arbiter_url: c.arbiter.url,
-    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: c.fee.currency, plan: telecomPlan(c.terms.timing, { overage: hasAllowances(c.terms.plan), home: c.terms.plan.kind === 'home' }),
-      keys: { subscriber: me, operator: c.terms.deal_key, arbiter: at.deal_key }, pay_to: { subscriber: agent.payTo(), operator: c.terms.pay_to, arbiter: at.pay_to } },
+    ...c.lot,
+    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: c.fee.currency, plan: withSeat(telecomPlan(c.terms.timing, { overage: hasAllowances(c.terms.plan), home: c.terms.plan.kind === 'home' }), c.arbiter),
+      keys: { subscriber: me, operator: c.terms.deal_key, ...seat.keys }, pay_to: { subscriber: agent.payTo(), operator: c.terms.pay_to, ...seat.pay_to } },
   } as unknown as Json;
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { subscriber: agent.did, operator: c.operator, arbiter: c.arbiter.did }, terms,
-    quotes: [c.quote, c.arbiter.quote], urls: { [c.operator]: c.url, [c.arbiter.did]: c.arbiter.url } });
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { subscriber: agent.did, operator: c.operator }, terms,
+    quotes: [c.quote], urls: { [c.operator]: c.url } });
   if (!res.ok) throw new Error(`the operator did not accept: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   const x = all(agent);
@@ -332,16 +324,13 @@ export async function setCap(agent: Agent, id: HashId, cap: number) {
 export async function disputeTelecom(agent: Agent, id: HashId, reason: string) {
   const a = agent.deals.agreement(id);
   if (!a) throw new Error('no such contract');
-  const t = a.offer.terms as Record<string, Json>, arb = a.offer.roles.arbiter!;
-  const q = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === arb)!;
-  const fee = ((q.terms as Record<string, Json>).fee as unknown as Money).amount;
-  const pay = (t.payment as unknown as { pay_to: Record<string, OperatorQuoteTerms['pay_to']> }).pay_to;
+  const seat = agent.arbiterSeat(id)!;
   const f = await agent.deals.fact(id, 'disputed', { reason });
   if (!f.ok) throw new Error(f.error ?? 'the network did not accept the dispute');
-  const d = await agent.deals.deposit(id, [{ payout: PAYOUT.arbiter, cap: fee, to: pay.arbiter! }], 'subscriber');
+  const d = await agent.deals.deposit(id, [{ payout: PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }], 'subscriber');
   if (!d.ok) throw new Error(`the deposit was not put up: ${d.error}`);
   update(agent, id, x => ({ ...x, autopay: false })); arm(agent, id);
-  return openDispute(new HttpChannel(String(t.arbiter_url)), agent.keys, arb, id, reason);
+  return agent.openDispute(id, reason);
 }
 /** After the agent starts: streams and triggers for all contracts. */
 export function resumeTelecom(agent: Agent) { watchFacts(agent); for (const id of Object.keys(all(agent))) { void watch(agent, id as HashId); arm(agent, id as HashId); } }

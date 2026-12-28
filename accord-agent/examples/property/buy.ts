@@ -1,15 +1,16 @@
 // Transfer of title at the buyer's agent (profile property/v0, ADR 0078): the seller's quote with a title document,
 // a fresh registry statement (in the registry's quote): the owner is the same, the document is in force, there are no encumbrances; the full price is
-// the price, the duty and the fee; the arbiter is drawn by lot. In a purchase everything is in escrow, and the money leaves on the registry's fact. The handover is
+// the price, the duty and the fee; the network draws the arbiter if there is a dispute. In a purchase everything is in escrow, and the money leaves on the registry's fact. The handover is
 // a meeting only for an act for this property (ADR 0076). The agent collects the new title document itself.
-import { arbiterQuoteFee, seal, verifyWarrant, commonArbiters, openDispute, HttpChannel, selectDisclosures, verifyCredentialBundle, documentDigest,
-  type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type MeetingToken, type ProximityLink, type HeldDocument } from 'accord-core';
+import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters } from '../../../accord-chain/src/index.ts';
+import { seal, verifyWarrant, selectDisclosures, verifyCredentialBundle, documentDigest,
+  type Did, type Json, type Quote, type HashId, type MeetingToken, type ProximityLink, type HeldDocument, seatParts, withSeat } from 'accord-core';
 import type { Agent, Hit } from '../../src/agent.ts';
-import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, DEFAULT_FEE_CAP, salePlan, sellerPart, extraLines, scheduleOk, foreclosureSalePlan, debtDue, FLINE, FORECLOSE, type ForeclosureQuoteTerms, timingOf, timingOk, earnestOk, checkTitle, drawArbiter, actHash,
+import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, DEFAULT_FEE_CAP, salePlan, sellerPart, extraLines, scheduleOk, foreclosureSalePlan, debtDue, FLINE, FORECLOSE, type ForeclosureQuoteTerms, timingOf, timingOk, earnestOk, checkTitle, actHash,
   type Act, type Money, type SellerQuoteTerms, type RegistryQuoteTerms, type LenderQuoteTerms, type CreditQuoteTerms } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
-export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap }
+export type ArbiterChoice = TrustedArbiters;
 export interface CheckedSale {
   seller: Did; url: string; quote: Quote; terms: SellerQuoteTerms;
   registry: { did: Did; url: string; quote: Quote; terms: RegistryQuoteTerms };
@@ -19,7 +20,7 @@ export interface CheckedSale {
   credit?: { did: Did; url: string; quote: Quote; terms: CreditQuoteTerms };
   /** Full price: the price to the seller, the duty, the registry fee (of which the bank pays the credit part for the buyer). */
   total: Money;
-  arbiter: { did: Did; url: string; quote: Quote; fee: number }; arbiter_pool: Did[]; arbiter_quotes: Quote[]; arbiter_fee_cap: ArbiterFeeCap;
+  arbiter: ArbiterSeat; lot: LotTerms;
 }
 
 /**
@@ -82,19 +83,11 @@ export async function quoteProperty(agent: Agent, hit: Hit, o: { arbiters: Arbit
   if (rt.price.amount !== t.price.amount || rt.fee.currency !== t.price.currency || rt.duty.currency !== t.price.currency) throw new Error('the duty was calculated from a different price');
   const timing = timingOf(t, rt);
   if (!timingOk(timing)) throw new Error('the handover deadline must be after the registration deadline');
-  const mine = o.arbiters.trusted.map(a => a.did), myCap = o.arbiters.fee_cap ?? DEFAULT_FEE_CAP;
-  const arbiter_quotes: Quote[] = [], refused: string[] = [];
-  for (const d of commonArbiters(t.arbiters, mine)) {
-    const a = o.arbiters.trusted.find(x => x.did === d)!;
-    try { arbiter_quotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, t.price)); } catch (e) { refused.push((e as Error).message); }   // unavailable or refused
-  }
-  const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const));
-  const { pick } = drawArbiter({ lists: [t.arbiters, mine], caps: [t.arbiter_fee_cap, myCap], fees, seed: quote.id });
-  if (!pick) throw new Error(`no common arbiter has a suitable fee: there is no deal without an arbiter${refused.length ? ` (arbiter refusal: ${refused.join('; ')})` : ''}`);
+  const { seat: arbiter, terms: lot } = await gatherLot(agent.deals, PROFILE, t.price, o.arbiters, [t], DEFAULT_FEE_CAP);
+  if (!arbiter) throw new Error(`no common arbiter has a suitable fee: there is no deal without an arbiter`);
   return { seller: hit.author, url: hit.url, quote, terms: t, registry: { did: t.registry.did, url: t.registry.url, quote: rq, terms: rt }, ...(lender ? { lender } : {}), ...(credit ? { credit } : {}),
     total: { amount: t.price.amount + rt.duty.amount + rt.fee.amount, currency: t.price.currency },
-    arbiter: { did: pick, url: o.arbiters.trusted.find(x => x.did === pick)!.url, quote: arbiter_quotes.find(q => q.issuer === pick)!, fee: fees.get(pick)! },
-    arbiter_pool: mine, arbiter_quotes, arbiter_fee_cap: myCap };
+    arbiter, lot };
 }
 
 /** Buy: the passport fields for the record are sealed to the registry; the price, the duty and the fee are in escrow until registration. */
@@ -103,19 +96,19 @@ export async function buyProperty(agent: Agent, c: CheckedSale, o: { chain: Chai
   const cred = agent.credentialState();
   if (!cred?.credential || !cred.disclosures) throw new Error('the buyer has no passport');
   const ref = `property:${c.quote.id}`;
-  const at = c.arbiter.quote.terms as unknown as { deal_key: Did; pay_to: SellerQuoteTerms['pay_to'] };
+  const seat = seatParts(c.arbiter);
   const rt = c.registry.terms;
   const terms = {
     property: c.terms.property, seller_url: c.url, registry_url: c.registry.url, ...(c.credit ? { creditor_url: c.credit.url } : {}),
     buyer_credential: await seal({ credential: cred.credential, disclosures: selectDisclosures(cred.disclosures, rt.requires.fields) } as unknown as Json, [c.registry.did]),
-    arbiter_pool: c.arbiter_pool, arbiter_quotes: c.arbiter_quotes as unknown as Json, arbiter_fee_cap: c.arbiter_fee_cap as unknown as Json, arbiter_url: c.arbiter.url,
-    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: c.total.currency, plan: salePlan(c.terms, rt, !!c.credit),
-      keys: { buyer: agent.dealKey(ref), seller: c.terms.deal_key, registry: rt.deal_key, arbiter: at.deal_key, ...(c.lender ? { lender: c.lender.terms.deal_key } : {}), ...(c.credit ? { creditor: c.credit.terms.deal_key } : {}) },
-      pay_to: { buyer: agent.payTo(), seller: c.terms.pay_to, registry: rt.pay_to, arbiter: at.pay_to, ...(c.lender ? { lender: c.lender.terms.pay_to } : {}), ...(c.credit ? { creditor: c.credit.terms.pay_to } : {}) } },
+    ...c.lot,
+    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: c.total.currency, plan: withSeat(salePlan(c.terms, rt, !!c.credit), c.arbiter),
+      keys: { buyer: agent.dealKey(ref), seller: c.terms.deal_key, registry: rt.deal_key, ...seat.keys, ...(c.lender ? { lender: c.lender.terms.deal_key } : {}), ...(c.credit ? { creditor: c.credit.terms.deal_key } : {}) },
+      pay_to: { buyer: agent.payTo(), seller: c.terms.pay_to, registry: rt.pay_to, ...seat.pay_to, ...(c.lender ? { lender: c.lender.terms.pay_to } : {}), ...(c.credit ? { creditor: c.credit.terms.pay_to } : {}) } },
   } as unknown as Json;
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { buyer: agent.did, seller: c.seller, registry: c.registry.did, arbiter: c.arbiter.did, ...(c.lender ? { lender: c.lender.did } : {}), ...(c.credit ? { creditor: c.credit.did } : {}) }, terms,
-    quotes: [c.quote, c.registry.quote, ...(c.lender ? [c.lender.quote] : []), ...(c.credit ? [c.credit.quote] : []), c.arbiter.quote],
-    urls: { [c.seller]: c.url, [c.registry.did]: c.registry.url, [c.arbiter.did]: c.arbiter.url, ...(c.lender ? { [c.lender.did]: c.lender.url } : {}), ...(c.credit ? { [c.credit.did]: c.credit.url } : {}) } });
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { buyer: agent.did, seller: c.seller, registry: c.registry.did, ...(c.lender ? { lender: c.lender.did } : {}), ...(c.credit ? { creditor: c.credit.did } : {}) }, terms,
+    quotes: [c.quote, c.registry.quote, ...(c.lender ? [c.lender.quote] : []), ...(c.credit ? [c.credit.quote] : [])],
+    urls: { [c.seller]: c.url, [c.registry.did]: c.registry.url, ...(c.lender ? { [c.lender.did]: c.lender.url } : {}), ...(c.credit ? { [c.credit.did]: c.credit.url } : {}) } });
   if (!res.ok) throw new Error(`the deal did not come together: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   // preliminary agreement — only the earnest money now; otherwise the price, the fee and the duty
@@ -175,15 +168,13 @@ export async function collectTitle(agent: Agent, id: HashId): Promise<HeldDocume
 
 /** A dispute goes to the arbiter: the arbiter fee as a deposit, a statement. */
 export async function disputeSale(agent: Agent, id: HashId, reason: string) {
-  const { offer } = sale(agent, id);
-  const t = offer.terms as Record<string, Json>, arb = offer.roles.arbiter!;
-  const q = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === arb)!;
-  const pay = t.payment as unknown as { pay_to: Record<string, SellerQuoteTerms['pay_to']> };
+  sale(agent, id);
+  const seat = agent.arbiterSeat(id)!;
   const f = await agent.deals.fact(id, 'disputed', { reason });
   if (!f.ok) throw new Error(f.error ?? 'the network did not accept the dispute');
-  const d = await agent.deals.deposit(id, [{ payout: LINE.arbiter, cap: arbiterQuoteFee(q), to: pay.pay_to.arbiter! }], 'buyer');
+  const d = await agent.deals.deposit(id, [{ payout: LINE.arbiter, cap: seat.fee.amount, to: seat.pay_to }], 'buyer');
   if (!d.ok) throw new Error(`the deposit was not put up: ${d.error}`);
-  return openDispute(new HttpChannel(String(t.arbiter_url)), agent.keys, arb, id, reason);
+  return agent.openDispute(id, reason);
 }
 
 // ---------- purchase at a foreclosure sale (ADR 0083) ----------

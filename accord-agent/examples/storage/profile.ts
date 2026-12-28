@@ -3,7 +3,7 @@
 // proves possession by the deadline (spec 13 §Proof of storage) and reports it with the held_k fact carrying the proof hash;
 // the payout comes when the owner has accepted (accepted_k) or the review period has passed without a dispute. Not proven by the deadline plus the window —
 // the payout is cancelled and the money goes to the owner. The storage's deposit goes to the owner by an arbiter's ruling.
-import { hashId, toB64u, canonicalBytes, type Did, type Json, type PossessionProof } from 'accord-core';
+import { type ArbiterFeeCap, hashId, toB64u, canonicalBytes, type Did, type Json, type PossessionProof } from 'accord-core';
 import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
 export const STORAGE_PROFILE = 'storage/v0';
@@ -12,7 +12,7 @@ export const MAX_CHECKS = 4;
 export interface Money { amount: number; currency: string }
 /** Deadlines are counted from locking the payment, ms; window — how long after a deadline to wait for the proof; review — the owner's silence. */
 export interface StorageTimes { checks_ms: number[]; window_ms: number; review_ms: number }
-export interface StorageQuoteTerms extends StorageTimes { blob: string; size: number; price_per_check: Money; stake: Money; arbiters: Did[]; arbiter_fee_max: number; deal_key: Did; pay_to: ShieldedAddress }
+export interface StorageQuoteTerms extends StorageTimes { blob: string; size: number; price_per_check: Money; stake: Money; arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; deal_key: Did; pay_to: ShieldedAddress }
 export const ev = (e: 'held' | 'accepted' | 'stage', k: number) => `${e}_${k + 1}`;
 export const proofHash = (p: PossessionProof) => hashId(p as unknown as Json);
 /** Payout numbers: deadlines 0..n-1 — to the storage; n — the storage's deposit to the owner; n+1 — to the arbiter. */

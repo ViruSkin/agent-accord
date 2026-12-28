@@ -1,15 +1,15 @@
 // Parcels at a person's agent (profile parcel/v0, ADR 0113). The sender's agent puts together a way of one to three legs, checks that everybody has put up the
 // declared value and only then hands the parcel over. The recipient's agent accepts the deal for a parcel it expects and signs the last act.
-import { arbiterQuoteFee, commonArbiters, createEnvelope, HttpChannel, openDispute, replyTo, request, seal, AccordError, type ArbiterFeeCap, type DealBehavior, type Did, type Fact, type HashId, type Json, type MessageHandler, type Offer, type ProximityLink, type Quote } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
+import { withoutSeat, createEnvelope, HttpChannel, replyTo, request, seal, AccordError, type DealBehavior, type Did, type Fact, type HashId, type Json, type MessageHandler, type Offer, type ProximityLink, type Quote, seatParts, withSeat } from 'accord-core';
+import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
-import { PROFILE, MT, DEFAULT_FEE_CAP, MAX_LEGS, parcelPlan, payoutsOf, handsOf, legRole, drawArbiter, samePlan, actHash, takeErrors, type Act, type LegQuoteTerms, type ParcelTerms, type RecipientQuoteTerms } from './profile.ts';
+import { PROFILE, MT, DEFAULT_FEE_CAP, MAX_LEGS, parcelPlan, payoutsOf, handsOf, legRole, samePlan, actHash, takeErrors, type Act, type LegQuoteTerms, type ParcelTerms, type RecipientQuoteTerms } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
-export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap }
+export type ArbiterChoice = TrustedArbiters;
 export interface Peer { did: Did; url: string }
 export interface Way { legs: (Peer & { from: string; to: string })[]; recipient: Peer; weight_g: number; value: number; max: number; pickup_ms: number; door?: string }
-export interface CheckedWay { way: Way; legs: { quote: Quote; terms: LegQuoteTerms }[]; recipient: { quote: Quote; terms: RecipientQuoteTerms }; total: number; currency: string; arbiter: { did: Did; url: string; quote: Quote }; arbiter_pool: Did[]; arbiter_quotes: Quote[]; arbiter_fee_cap: ArbiterFeeCap }
+export interface CheckedWay { way: Way; legs: { quote: Quote; terms: LegQuoteTerms }[]; recipient: { quote: Quote; terms: RecipientQuoteTerms }; total: number; currency: string; arbiter: ArbiterSeat; lot: LotTerms }
 
 const offerOf = (agent: Agent, id: string): Offer => {
   const o = agent.deals.agreement(id as HashId)?.offer ?? agent.provided().deal(id as HashId)?.agreement.offer;
@@ -34,30 +34,26 @@ export async function quoteWay(agent: Agent, way: Way, o: { arbiters: ArbiterCho
   if (total > way.max) throw new Error(`the way costs ${total}, more than the person is ready to pay`);
   if (legs.some(l => l.terms.currency !== first.currency || l.terms.claim_ms !== first.claim_ms)) throw new Error('the legs differ in currency or objection period');
   const rq = await agent.deals.requestQuote(way.recipient.did, way.recipient.url, { weight_g: way.weight_g });
-  const mine = o.arbiters.trusted.map(a => a.did), myCap = o.arbiters.fee_cap ?? DEFAULT_FEE_CAP, arbiter_quotes: Quote[] = [], lists = [...legs.map(l => l.terms.arbiters), mine];
-  for (const d of commonArbiters(...lists)) {
-    try { arbiter_quotes.push(await agent.deals.requestArbiterQuote(d, o.arbiters.trusted.find(x => x.did === d)!.url, PROFILE, { amount: total + way.value, currency: first.currency })); } catch { /* did not answer — go on without it */ }
-  }
-  const { pick } = drawArbiter({ lists, caps: [...legs.map(l => l.terms.arbiter_fee_cap), myCap], fees: new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const)), seed: legs[0]!.quote.id });
-  if (!pick) throw new Error('no common arbiter has a suitable fee');
+  const { seat: arbiter, terms: lot } = await gatherLot(agent.deals, PROFILE, { amount: total + way.value, currency: first.currency }, o.arbiters, legs.map(l => l.terms), DEFAULT_FEE_CAP);
+  if (!arbiter) throw new Error('no common arbiter has a suitable fee');
   return { way, legs, recipient: { quote: rq, terms: rq.terms as unknown as RecipientQuoteTerms }, total, currency: first.currency,
-    arbiter: { did: pick, url: o.arbiters.trusted.find(x => x.did === pick)!.url, quote: arbiter_quotes.find(q => q.issuer === pick)! }, arbiter_pool: mine, arbiter_quotes, arbiter_fee_cap: myCap };
+    arbiter, lot };
 }
 
 export async function sendParcel(agent: Agent, c: CheckedWay, chain: ChainRef): Promise<HashId> {
   await agent.connectChain({ url: chain.url, chain: chain.chain });
-  const payer = agent.payer(), ref = `parcel:${c.legs[0]!.quote.id}`, at = c.arbiter.quote.terms as unknown as { deal_key: Did; pay_to: LegQuoteTerms['pay_to'] };
+  const payer = agent.payer(), ref = `parcel:${c.legs[0]!.quote.id}`, seat = seatParts(c.arbiter);
   const byLeg = <T>(f: (i: number) => T) => Object.fromEntries(c.legs.map((_, i) => [legRole(i), f(i)])) as Record<string, T>;
   const plan = { pickup_ms: c.way.pickup_ms, legs: c.legs.map(l => l.terms.hold_ms), storage_ms: c.legs.at(-1)!.terms.storage_ms, claim_ms: c.legs[0]!.terms.claim_ms };
   const urls = { ...byLeg(i => c.way.legs[i]!.url), recipient: c.way.recipient.url };
   const terms: ParcelTerms = { parcel: { weight_g: c.way.weight_g, value: c.way.value }, plan, urls,
     // the address at the door is for the last leg only
     ...(c.way.door ? { door: await seal({ address: c.way.door }, [c.way.legs.at(-1)!.did]) as unknown as Json } : {}),
-    payment: { mode: 'chain-escrow', chain: chain.did, chain_url: chain.url, currency: c.currency, plan: parcelPlan(plan),
-      keys: { sender: agent.dealKey(ref), ...byLeg(i => c.legs[i]!.terms.deal_key), recipient: c.recipient.terms.deal_key, arbiter: at.deal_key }, pay_to: { sender: payer.pay_to, ...byLeg(i => c.legs[i]!.terms.pay_to), arbiter: at.pay_to } } };
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { sender: agent.did, ...byLeg(i => c.way.legs[i]!.did), recipient: c.way.recipient.did, arbiter: c.arbiter.did },
-    terms: { ...terms, arbiter_url: c.arbiter.url, arbiter_pool: c.arbiter_pool, arbiter_quotes: c.arbiter_quotes, arbiter_fee_cap: c.arbiter_fee_cap } as unknown as Json,
-    quotes: [...c.legs.map(l => l.quote), c.recipient.quote, c.arbiter.quote], urls: { ...Object.fromEntries(c.way.legs.map(l => [l.did, l.url])), [c.way.recipient.did]: c.way.recipient.url, [c.arbiter.did]: c.arbiter.url } });
+    payment: { mode: 'chain-escrow', chain: chain.did, chain_url: chain.url, currency: c.currency, plan: withSeat(parcelPlan(plan), c.arbiter),
+      keys: { sender: agent.dealKey(ref), ...byLeg(i => c.legs[i]!.terms.deal_key), recipient: c.recipient.terms.deal_key, ...seat.keys }, pay_to: { sender: payer.pay_to, ...byLeg(i => c.legs[i]!.terms.pay_to), ...seat.pay_to } } };
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { sender: agent.did, ...byLeg(i => c.way.legs[i]!.did), recipient: c.way.recipient.did },
+    terms: { ...terms, ...c.lot } as unknown as Json,
+    quotes: [...c.legs.map(l => l.quote), c.recipient.quote], urls: { ...Object.fromEntries(c.way.legs.map(l => [l.did, l.url])), [c.way.recipient.did]: c.way.recipient.url } });
   if (!res.ok) throw new Error(`not everybody accepted: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   const f = await payer.fund(res.id, c.legs.map(l => ({ cap: l.terms.fare, to: l.terms.pay_to })));
@@ -114,7 +110,7 @@ export function recipientBehavior(agent: Agent, o: { chains: Did[]; expects: (se
     accept: async (offer, ctx) => {
       const t = termsOf(offer), q = ctx.myQuotes[0]?.terms as unknown as RecipientQuoteTerms | undefined, p = t.payment;
       if (ctx.roles.join() !== 'recipient' || !q || q.expects.weight_g !== t.parcel?.weight_g || p?.keys?.recipient !== q.deal_key) throw new AccordError('forbidden', 'we are only the recipient here, by our quote');
-      if (!o.chains.includes(p.chain) || !samePlan(p.plan, parcelPlan(t.plan))) throw new AccordError('forbidden', `the plan does not follow profile ${PROFILE}`);
+      if (!o.chains.includes(p.chain) || !samePlan(withoutSeat(p.plan), parcelPlan(t.plan))) throw new AccordError('forbidden', `the plan does not follow profile ${PROFILE}`);
     },
   };
 }
@@ -134,11 +130,11 @@ export const acceptParcel = (agent: Agent, id: HashId) => agent.party!.fact(id, 
 
 /** The sender's dispute: the acts show in whose hands the seal broke; the payouts stop, the arbiter decides. */
 export async function disputeParcel(agent: Agent, id: HashId, reason: string) {
-  const o = offerOf(agent, id), t = o.terms as Record<string, Json>, arb = o.roles.arbiter!, f = await agent.deals.fact(id, 'disputed', { reason });
+  const o = offerOf(agent, id), seat = agent.arbiterSeat(id)!, f = await agent.deals.fact(id, 'disputed', { reason });
   if (!f.ok) throw new Error(f.error ?? 'the network did not accept the dispute');
-  const d = await agent.deals.deposit(id, [{ payout: payoutsOf(termsOf(o).plan.legs.length).arbiter, cap: arbiterQuoteFee(o.quotes.find(q => q.issuer === arb)!), to: termsOf(o).payment.pay_to.arbiter! }], 'sender');
+  const d = await agent.deals.deposit(id, [{ payout: payoutsOf(termsOf(o).plan.legs.length).arbiter, cap: seat.fee.amount, to: seat.pay_to }], 'sender');
   if (!d.ok) throw new Error(`the deposit was not put up: ${d.error}`);
-  return openDispute(new HttpChannel(String(t.arbiter_url)), agent.keys, arb, id, reason);
+  return agent.openDispute(id, reason);
 }
 
 export type ParcelNotice = { id: HashId; kind: 'moved' | 'damaged' | 'ready' | 'delivered' | 'returned' | 'lost'; text: string };

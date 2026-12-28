@@ -2,13 +2,13 @@
 // tokens, shows one per ride, returns the rest at the end of the day and accepts only a bill it has worked out itself.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { arbiterQuoteFee, commonArbiters, createEnvelope, HttpChannel, openDispute, openTokens, rememberKeySet, request, requestTokens, verifyEnvelope, type ArbiterFeeCap, type Did, type Fact, type HashId, type Json, type Quote, type Token, type TokenAnswer, type TokenRequest, writeJson } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
+import { seatParts, withSeat, createEnvelope, HttpChannel, openTokens, rememberKeySet, request, requestTokens, verifyEnvelope, type Did, type Fact, type HashId, type Json, type Token, type TokenAnswer, type TokenRequest, writeJson } from 'accord-core';
+import { gatherLot, type TrustedArbiters, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
-import { PROFILE, PAYOUT, MT, RT, DEFAULT_FEE_CAP, billOf, dayOk, drawArbiter, transitPlan, type Closing, type Day, type TransitQuoteTerms } from './profile.ts';
+import { PROFILE, PAYOUT, MT, RT, DEFAULT_FEE_CAP, billOf, dayOk, transitPlan, type Closing, type Day, type TransitQuoteTerms } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
-export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap }
+export type ArbiterChoice = TrustedArbiters;
 /** state: free — not shown; shown — shown, but the gate did not open; rode — the gate opened. */
 interface Kept { token: Token; state: 'free' | 'shown' | 'rode' }
 interface MyDay { day: Day; url: string; network: Did; req?: TokenRequest; tokens?: Kept[]; expect?: number }
@@ -26,17 +26,13 @@ export async function buyDay(agent: Agent, net: { did: Did; url: string }, o: { 
   // the same key for everybody: the only record of this day in the city network's own journal
   const same = (await agent.readLog(net.did, { url: net.url })).records.filter(r => r.type === RT.day && r.visibility === 'public' && (r.body as { day?: unknown } | null)?.day === o.day);
   if (same.length !== 1 || JSON.stringify(sorted(same[0]!.body)) !== JSON.stringify(sorted(d))) throw new Error('the day in the quote is not the one published for everybody');
-  const mine = o.arbiters.trusted.map(a => a.did), myCap = o.arbiters.fee_cap ?? DEFAULT_FEE_CAP, arbiter_quotes: Quote[] = [];
-  for (const a of commonArbiters(t.arbiters, mine)) {
-    try { arbiter_quotes.push(await agent.deals.requestArbiterQuote(a, o.arbiters.trusted.find(x => x.did === a)!.url, PROFILE, { amount: d.day_max, currency: d.currency })); } catch { /* did not answer — go on without it */ }
-  }
-  const { pick } = drawArbiter({ lists: [t.arbiters, mine], caps: [t.arbiter_fee_cap, myCap], fees: new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const)), seed: quote.id });
-  if (!pick) throw new Error('no common arbiter has a suitable fee');
+  const { seat: arbiter, terms: lot } = await gatherLot(agent.deals, PROFILE, { amount: d.day_max, currency: d.currency }, o.arbiters, [t], DEFAULT_FEE_CAP);
+  if (!arbiter) throw new Error('no common arbiter has a suitable fee');
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
-  const payer = agent.payer(), ref = `transit:${quote.id}`, aq = arbiter_quotes.find(q => q.issuer === pick)!, at = aq.terms as unknown as { deal_key: Did; pay_to: TransitQuoteTerms['pay_to'] }, arbUrl = o.arbiters.trusted.find(x => x.did === pick)!.url;
-  const terms = { arbiter_url: arbUrl, arbiter_pool: mine, arbiter_quotes: arbiter_quotes as unknown as Json, arbiter_fee_cap: myCap as unknown as Json,
-    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: d.currency, plan: transitPlan(t.plan), keys: { passenger: agent.dealKey(ref), network: t.deal_key, arbiter: at.deal_key }, pay_to: { passenger: payer.pay_to, network: t.pay_to, arbiter: at.pay_to } } } as unknown as Json;
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { passenger: agent.did, network: net.did, arbiter: pick }, terms, quotes: [quote, aq], urls: { [net.did]: net.url, [pick]: arbUrl } });
+  const payer = agent.payer(), ref = `transit:${quote.id}`, seat = seatParts(arbiter);
+  const terms = { ...lot,
+    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: d.currency, plan: withSeat(transitPlan(t.plan), arbiter), keys: { passenger: agent.dealKey(ref), network: t.deal_key, ...seat.keys }, pay_to: { passenger: payer.pay_to, network: t.pay_to, ...seat.pay_to } } } as unknown as Json;
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { passenger: agent.did, network: net.did }, terms, quotes: [quote], urls: { [net.did]: net.url } });
   if (!res.ok) throw new Error(`the network of the city did not accept: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   save(agent, res.id, { day: d, url: net.url, network: net.did });
@@ -96,11 +92,11 @@ function riddenAt(s: Closing['spent'][number], d: MyDay, t: string): boolean {
   return v.ok && !!e?.from && d.day.operators.includes(e.from) && e.type === MT.ride && e.body?.day === d.day.day && e.body.token?.t === t;
 }
 export async function disputeDay(agent: Agent, id: HashId, reason: string) {
-  const o = agent.deals.agreement(id)!.offer, t = o.terms as Record<string, Json>, arb = o.roles.arbiter!, f = await agent.deals.fact(id, 'disputed', { reason });
+  const seat = agent.arbiterSeat(id)!, f = await agent.deals.fact(id, 'disputed', { reason });
   if (!f.ok) throw new Error(f.error ?? 'the network did not accept the dispute');
-  const d = await agent.deals.deposit(id, [{ payout: PAYOUT.arbiter, cap: arbiterQuoteFee(o.quotes.find(q => q.issuer === arb)!), to: (t.payment as unknown as { pay_to: Record<string, TransitQuoteTerms['pay_to']> }).pay_to.arbiter! }], 'passenger');
+  const d = await agent.deals.deposit(id, [{ payout: PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }], 'passenger');
   if (!d.ok) throw new Error(`the deposit was not put up: ${d.error}`);
-  return openDispute(new HttpChannel(String(t.arbiter_url)), agent.keys, arb, id, reason);
+  return agent.openDispute(id, reason);
 }
 
 export type DayNotice = { id: HashId; kind: 'paid' | 'overcharge' | 'not_closed'; text: string };

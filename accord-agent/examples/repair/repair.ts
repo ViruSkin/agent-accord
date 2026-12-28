@@ -1,43 +1,37 @@
 // Repair of belongings and dry cleaning at the client's agent (profile repair/v0, ADR 0108): a quote with a price limit, the item is handed over
 // only once the workshop has locked its value, the person decides on the price after inspection, and on "ready" the agent checks the sum
 // at once on the event and disputes it if it is wrong. Collected and satisfied — the workshop is paid at once; silent — after the deadline.
-import { arbiterQuoteFee, commonArbiters, request, createEnvelope, HttpChannel, openDispute, type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type Fact, type MeetingToken, type ProximityLink } from 'accord-core';
-import type { DealEvent, LineOpening } from '../../../accord-chain/src/index.ts';
+import { request, createEnvelope, HttpChannel, type Did, type Json, type Quote, type HashId, type Fact, type MeetingToken, type ProximityLink, seatParts, withSeat } from 'accord-core';
+import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters, type DealEvent, type LineOpening } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
-import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, repairPlan, drawArbiter, actHash, estimateHash, type Act, type Estimate, type QuoteTerms } from './profile.ts';
+import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, repairPlan, actHash, estimateHash, type Act, type Estimate, type QuoteTerms } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
 /** Order for a principal under their power of attorney and from their allowance (ADR 0096, 0097). */
 export interface OnBehalf { principal: Did; allowance: string }
-export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap }
+export type ArbiterChoice = TrustedArbiters;
 export interface Checked {
   workshop: Did; url: string; quote: Quote; terms: QuoteTerms;
-  arbiter: { did: Did; url: string; quote: Quote; fee: number }; arbiter_pool: Did[]; arbiter_quotes: Quote[]; arbiter_fee_cap: ArbiterFeeCap;
+  arbiter: ArbiterSeat; lot: LotTerms;
 }
-/** The arbiter is drawn by lot from the common ones, by everyone's quotes. */
+/** The lot among the arbiters common to both sides. */
 async function withArbiter(agent: Agent, workshop: { did: Did; url: string }, quote: Quote, choice: ArbiterChoice): Promise<Checked> {
-  const t = quote.terms as unknown as QuoteTerms, mine = choice.trusted.map(a => a.did), myCap = choice.fee_cap ?? DEFAULT_FEE_CAP;
-  const arbiter_quotes: Quote[] = [];
-  for (const d of commonArbiters(t.arbiters, mine)) {
-    const a = choice.trusted.find(x => x.did === d)!;
-    try { arbiter_quotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, t.limit)); } catch { /* the arbiter did not answer — go on without it */ }
-  }
-  const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const));
-  const { pick } = drawArbiter({ lists: [t.arbiters, mine], caps: [t.arbiter_fee_cap, myCap], fees, seed: quote.id });
-  if (!pick) throw new Error('no common arbiter has a suitable fee');
+  const t = quote.terms as unknown as QuoteTerms;
+  const { seat: arbiter, terms: lot } = await gatherLot(agent.deals, PROFILE, t.limit, choice, [t], DEFAULT_FEE_CAP);
+  if (!arbiter) throw new Error('no common arbiter has a suitable fee');
   return { workshop: workshop.did, url: workshop.url, quote, terms: t,
-    arbiter: { did: pick, url: choice.trusted.find(x => x.did === pick)!.url, quote: arbiter_quotes.find(q => q.issuer === pick)!, fee: fees.get(pick)! }, arbiter_pool: mine, arbiter_quotes, arbiter_fee_cap: myCap };
+    arbiter, lot };
 }
 async function conclude(agent: Agent, c: Checked, chain: ChainRef, cap: number, currency: string, extra: Record<string, Json>, onBehalf?: OnBehalf): Promise<HashId> {
   // the value of a lost item goes to whoever owns it
   const mine = onBehalf ? agent.principalPayTo(onBehalf.principal) : agent.payTo();
   if (!mine) throw new Error('the principal\'s address is not known: a power of attorney kit is needed');
   await agent.connectChain({ url: chain.url, chain: chain.chain });
-  const ref = `repair:${c.quote.id}`, at = c.arbiter.quote.terms as unknown as { deal_key: Did; pay_to: QuoteTerms['pay_to'] };
-  const terms = { ...extra, workshop_url: c.url, arbiter_pool: c.arbiter_pool, arbiter_quotes: c.arbiter_quotes as unknown as Json, arbiter_fee_cap: c.arbiter_fee_cap as unknown as Json, arbiter_url: c.arbiter.url,
-    payment: { mode: 'chain-escrow', chain: chain.did, chain_url: chain.url, currency, plan: repairPlan(c.terms.plan),
-      keys: { customer: agent.dealKey(ref), workshop: c.terms.deal_key, arbiter: at.deal_key }, pay_to: { customer: mine, workshop: c.terms.pay_to, arbiter: at.pay_to } } } as unknown as Json;
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { customer: agent.did, workshop: c.workshop, arbiter: c.arbiter.did }, terms, quotes: [c.quote, c.arbiter.quote], urls: { [c.workshop]: c.url, [c.arbiter.did]: c.arbiter.url }, ...(onBehalf ? { principals: agent.actingFor(onBehalf.principal, PROFILE, 'customer') } : {}) });
+  const ref = `repair:${c.quote.id}`, seat = seatParts(c.arbiter);
+  const terms = { ...extra, workshop_url: c.url, ...c.lot,
+    payment: { mode: 'chain-escrow', chain: chain.did, chain_url: chain.url, currency, plan: withSeat(repairPlan(c.terms.plan), c.arbiter),
+      keys: { customer: agent.dealKey(ref), workshop: c.terms.deal_key, ...seat.keys }, pay_to: { customer: mine, workshop: c.terms.pay_to, ...seat.pay_to } } } as unknown as Json;
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { customer: agent.did, workshop: c.workshop }, terms, quotes: [c.quote], urls: { [c.workshop]: c.url }, ...(onBehalf ? { principals: agent.actingFor(onBehalf.principal, PROFILE, 'customer') } : {}) });
   if (!res.ok) throw new Error(`the workshop did not accept: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   const f = onBehalf ? await agent.payFromAllowance(onBehalf.allowance, res.id, [{ payout: 0, cap, to: c.terms.pay_to }]) : await agent.deals.fund(res.id, [{ cap, to: c.terms.pay_to }]);
@@ -116,13 +110,12 @@ export async function acceptRepair(agent: Agent, id: HashId) {
 
 /** A dispute goes to the arbiter: the disputed fact stops the payouts, the deposit is the arbiter fee (the loser pays), and a statement. */
 export async function disputeRepair(agent: Agent, id: HashId, reason: string) {
-  const { offer } = termsOf(agent, id), t = offer.terms as Record<string, Json>, arb = offer.roles.arbiter!;
-  const q = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === arb)!;
+  const seat = agent.arbiterSeat(id)!;
   const f = await agent.deals.fact(id, 'disputed', { reason });
   if (!f.ok) throw new Error(f.error ?? 'the network did not accept the dispute');
-  const d = await agent.deals.deposit(id, [{ payout: PAYOUT.arbiter, cap: arbiterQuoteFee(q), to: (t.payment as unknown as { pay_to: Record<string, QuoteTerms['pay_to']> }).pay_to.arbiter! }], 'customer');
+  const d = await agent.deals.deposit(id, [{ payout: PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }], 'customer');
   if (!d.ok) throw new Error(`the deposit was not put up: ${d.error}`);
-  return openDispute(new HttpChannel(String(t.arbiter_url)), agent.keys, arb, id, reason);
+  return agent.openDispute(id, reason);
 }
 
 export type RepairNotice = { id: HashId; kind: 'estimate' | 'ready' | 'overcharge' | 'lost'; reason: string };

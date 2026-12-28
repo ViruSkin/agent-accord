@@ -4,8 +4,8 @@
 //   quotePurchase  — the shop's quote and the best delivery to the buyer's zone;
 //   executePurchase — the agreement and locking the payment in the network (lines to the shop and the carrier);
 //   buy            — all at once: search, choosing the cheapest variant with delivery, purchase.
-import { seal, unseal, isSealed, distanceM, arbiterQuoteFee, pickArbiter, commonArbiters, withinCap, type Did, type Json, type Quote, type ArbiterFeeCap, type HashId, type KeyPair, type DocumentPresentation } from 'accord-core';
-import type { ShieldedAddress } from '../../../accord-chain/src/index.ts';
+import { seal, unseal, isSealed, distanceM, seatParts, withSeat, withinCap, type Did, type Json, type Quote, type ArbiterFeeCap, type HashId, type KeyPair, type DocumentPresentation } from 'accord-core';
+import { gatherLot, seatOf, type ArbiterRules, type ArbiterSeat, type LotTerms, type PlanPublic, type ShieldedAddress } from '../../../accord-chain/src/index.ts';
 import { Agent, type QueryTemplate, type Hit } from '../../src/index.ts';
 import { commercePlan, arbiterPayout, type PlanPolicy, type Fulfillment } from './plan.ts';
 
@@ -24,14 +24,12 @@ export interface PurchaseQuote {
   /** Delivery; null — pickup. */
   carrier: { did: Did; url: string; quote: Quote; price: Money } | null;
   fulfillment: Fulfillment;
-  /** The arbiter drawn by lot from those common to all parties, and its quote (fee). null — a deal without an arbiter. */
-  arbiter: { did: Did; url: string; quote: Quote } | null;
-  arbiterPool: Did[];
-  arbiterQuotes: Quote[];
-  arbiterFeeCap: ArbiterFeeCap;
+  /** The arbiter's seat: the network draws one of the arbiters common to all parties if there is a dispute. null — a deal without an arbiter. */
+  arbiter: ArbiterSeat | null;
+  lot: LotTerms;
   /** The cargo insurer named by the shop, its quote and terms. The buyer does not pay for the insurance. */
   insurance: { did: Did; url: string; quote: Quote; premium: Money; coverage: Money } | null;
-  summary: { title: string; sku: string; quantity: number; fulfillment: Fulfillment; ship_from: string; goods_max: Money; delivery: Money; total_max: Money; eta_hours: number; reserved_until: string; arbiter: Did | null; arbiter_fee: Money | null; insured: { insurer: Did; coverage: Money } | null;
+  summary: { title: string; sku: string; quantity: number; fulfillment: Fulfillment; ship_from: string; goods_max: Money; delivery: Money; total_max: Money; eta_hours: number; reserved_until: string; /** Who may be drawn to judge a dispute. */ arbiters: Did[]; arbiter_fee: Money | null; insured: { insurer: Did; coverage: Money } | null;
     /** Pickup: the location (name, address, hours, coordinates) and the distance from the buyer's zone. */
     pickup_at?: Body; pickup_distance_m?: number };
 }
@@ -103,31 +101,14 @@ export async function quotePurchase(agent: Agent, input: { hit: Hit; variant: nu
   const ct = cq.terms as Body;
   const goodsMax = goods.goods_max_total;
   if (goodsMax.currency !== delivery.currency) throw new Error('the shop and the delivery use different currencies');
-  // arbiter: those common to all parties → whose fee is within everyone's absolute cap → drawn by lot.
-  // We tell the arbiter the deal amount (it is sealed in the arbiter's quote to us and to the arbiter).
-  const mine = input.arbiters.trusted.map(a => a.did);
-  const myCap = input.arbiters.fee_cap ?? DEFAULT_FEE_CAP;
+  // arbiter: those common to all parties → whose fee is within everyone's absolute cap; which of them judges, the network decides after a dispute.
+  // We tell the arbiters the deal amount (it is sealed in the arbiter's quote to us and to the arbiter).
   const total = goodsMax.amount + delivery.amount;
-  const pool = commonArbiters((st.arbiters ?? []) as Did[], (ct.arbiters ?? []) as Did[], mine);
-  const arbiterQuotes: Quote[] = [];
-  for (const d of pool) {
-    const a = input.arbiters.trusted.find(x => x.did === d)!;
-    arbiterQuotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, { amount: total, currency: goodsMax.currency }));
-  }
-  const fee = (q: Quote) => arbiterQuoteFee(q, total);   // we know the amount, so we check the fee against the bracket
-  const caps = [st.arbiter_fee_cap ?? DEFAULT_FEE_CAP, ct.arbiter_fee_cap ?? DEFAULT_FEE_CAP, myCap] as unknown as ArbiterFeeCap[];
-  const eligible = arbiterQuotes.filter(q => caps.every(cp => fee(q) <= cp.max)).map(q => q.issuer);
-  const pick = pickArbiter(eligible, `${sq.id}|${cq.id}`);
-  let arbiter: PurchaseQuote['arbiter'] = null;
-  if (pick) {
-    const a = input.arbiters.trusted.find(x => x.did === pick)!;
-    arbiter = { did: a.did, url: a.url, quote: arbiterQuotes.find(q => q.issuer === pick)! };
-    log(`arbiter by lot: ${pool.length} in common, ${eligible.length} with a suitable fee; fee ${fee(arbiter.quote) / 100} ${goodsMax.currency}`);
-  } else if (input.arbiters.require || st.require_arbiter || ct.require_arbiter) {
-    throw new Error(pool.length ? 'the common arbiters charge above the cap, and the deal is impossible without an arbiter' : 'there is no common arbiter, and the deal is impossible without an arbiter');
-  }
-  const arbiterFee = arbiter ? (arbiter.quote.terms as Body).fee as unknown as Money : null;
-  if (arbiterFee && arbiterFee.currency !== goodsMax.currency) throw new Error('the arbiter uses a different currency');
+  const { seat: arbiter, common, terms: lot } = await gatherLot(agent.deals, PROFILE, { amount: total, currency: goodsMax.currency }, input.arbiters, [st, ct] as ArbiterRules[], DEFAULT_FEE_CAP);
+  if (arbiter) log(`arbiters: ${common} in common, ${arbiter.candidates.length} with a suitable fee; fee up to ${arbiter.fee.amount / 100} ${goodsMax.currency}`);
+  else if (input.arbiters.require || st.require_arbiter || ct.require_arbiter)
+    throw new Error(common ? 'the common arbiters charge above the cap, and the deal is impossible without an arbiter' : 'there is no common arbiter, and the deal is impossible without an arbiter');
+  if (arbiter && arbiter.fee.currency !== goodsMax.currency) throw new Error('the arbiters use a different currency');
   // cargo insurance: the insurer is named by the shop; possible only with an arbiter, since the indemnity is paid by its ruling
   const choice = st.insurance as unknown as { insurer: Did; url: string; premium_cap: ArbiterFeeCap } | undefined;
   let insurance: PurchaseQuote['insurance'] = null;
@@ -141,16 +122,16 @@ export async function quotePurchase(agent: Agent, input: { hit: Hit; variant: nu
   return {
     seller: { did: hit.author, url: hit.url, quote: sq, goods },
     carrier: { did: c.author, url: c.url!, quote: cq, price: delivery }, fulfillment: 'delivery',
-    arbiter, arbiterPool: mine, arbiterQuotes, arbiterFeeCap: myCap, insurance,
+    arbiter, lot, insurance,
     summary: { title: String(lb.title), sku: variant.sku, quantity: input.quantity, fulfillment: 'delivery', ship_from: String(from.name), goods_max: goodsMax, delivery,
       total_max: { amount: total, currency: goodsMax.currency }, eta_hours: ct.eta_hours as number, reserved_until: String(st.reserved_until),
-      arbiter: arbiter?.did ?? null, arbiter_fee: arbiterFee, insured: insurance ? { insurer: insurance.did, coverage: goodsMax } : null },
+      arbiters: arbiter?.candidates.map(a => a.did) ?? [], arbiter_fee: arbiter?.fee ?? null, insured: insurance ? { insurer: insurance.did, coverage: goodsMax } : null },
   };
 }
 
 /**
  * Pickup: the shop's quote for collection at the location nearest to the buyer (a shop or a pickup point), without delivery.
- * The arbiter is common to the shop and the buyer, drawn by lot from the shop's quote id; there is no cargo insurance because nothing is carried.
+ * The arbiter is common to the shop and the buyer, drawn by the network if there is a dispute; there is no cargo insurance because nothing is carried.
  */
 async function quotePickup(agent: Agent, input: Parameters<typeof quotePurchase>[1]): Promise<PurchaseQuote> {
   const log = input.log ?? (() => {});
@@ -168,32 +149,16 @@ async function quotePickup(agent: Agent, input: Parameters<typeof quotePurchase>
   const dist = Math.round(distanceM(at.geo as unknown as Geo, input.zone));
   if (dist > (input.pickupRadiusM ?? 15_000)) throw new Error(`pickup location "${at.name}" is too far: ${(dist / 1000).toFixed(1)} km`);
   const goodsMax = goods.goods_max_total;
-  const mine = input.arbiters.trusted.map(a => a.did);
-  const myCap = input.arbiters.fee_cap ?? DEFAULT_FEE_CAP;
-  const pool = commonArbiters((st.arbiters ?? []) as Did[], mine);
-  const arbiterQuotes: Quote[] = [];
-  for (const d of pool) {
-    const a = input.arbiters.trusted.find(x => x.did === d)!;
-    arbiterQuotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, goodsMax));
-  }
-  const fee = (q: Quote) => arbiterQuoteFee(q, goodsMax.amount);   // we know the amount, so we check the fee against the bracket
-  const caps = [st.arbiter_fee_cap ?? DEFAULT_FEE_CAP, myCap] as unknown as ArbiterFeeCap[];
-  const eligible = arbiterQuotes.filter(q => caps.every(cp => fee(q) <= cp.max)).map(q => q.issuer);
-  const pick = pickArbiter(eligible, `${sq.id}|pickup`);
-  let arbiter: PurchaseQuote['arbiter'] = null;
-  if (pick) {
-    const a = input.arbiters.trusted.find(x => x.did === pick)!;
-    arbiter = { did: a.did, url: a.url, quote: arbiterQuotes.find(q => q.issuer === pick)! };
-    log(`arbiter by lot: in common ${pool.length}, with a suitable fee ${eligible.length}`);
-  } else if (input.arbiters.require || st.require_arbiter) throw new Error('there is no suitable common arbiter, and the deal is impossible without an arbiter');
-  const arbiterFee = arbiter ? (arbiter.quote.terms as Body).fee as unknown as Money : null;
-  if (arbiterFee && arbiterFee.currency !== goodsMax.currency) throw new Error('the arbiter uses a different currency');
+  const { seat: arbiter, common, terms: lot } = await gatherLot(agent.deals, PROFILE, goodsMax, input.arbiters, [st] as ArbiterRules[], DEFAULT_FEE_CAP);
+  if (arbiter) log(`arbiters: in common ${common}, with a suitable fee ${arbiter.candidates.length}`);
+  else if (input.arbiters.require || st.require_arbiter) throw new Error('there is no suitable common arbiter, and the deal is impossible without an arbiter');
+  if (arbiter && arbiter.fee.currency !== goodsMax.currency) throw new Error('the arbiters use a different currency');
   log(`pickup: "${at.name}"${at.address ? `, ${at.address}` : ''}, ${(dist / 1000).toFixed(1)} km`);
   return {
     seller: { did: hit.author, url: hit.url, quote: sq, goods }, carrier: null, fulfillment: 'pickup',
-    arbiter, arbiterPool: mine, arbiterQuotes, arbiterFeeCap: myCap, insurance: null,
+    arbiter, lot, insurance: null,
     summary: { title: String(lb.title), sku: variant.sku, quantity: input.quantity, fulfillment: 'pickup', ship_from: String(at.name), goods_max: goodsMax, delivery: { amount: 0, currency: goodsMax.currency },
-      total_max: goodsMax, eta_hours: 0, reserved_until: String(st.reserved_until), arbiter: arbiter?.did ?? null, arbiter_fee: arbiterFee, insured: null, pickup_at: at, pickup_distance_m: dist },
+      total_max: goodsMax, eta_hours: 0, reserved_until: String(st.reserved_until), arbiters: arbiter?.candidates.map(a => a.did) ?? [], arbiter_fee: arbiter?.fee ?? null, insured: null, pickup_at: at, pickup_distance_m: dist },
   };
 }
 
@@ -214,7 +179,7 @@ export async function executePurchase(agent: Agent, pq: PurchaseQuote, input: { 
   if (!pq.carrier) return executePickup(agent, pq, input);
   const st = pq.seller.quote.terms as Body, ct = pq.carrier.quote.terms as Body;
   const sc = st as unknown as ChainQuote, cc = ct as unknown as ChainQuote;
-  const ac = pq.arbiter ? pq.arbiter.quote.terms as unknown as ChainQuote : null, ic = pq.insurance ? pq.insurance.quote.terms as unknown as ChainQuote : null;
+  const seat = seatParts(pq.arbiter), ic = pq.insurance ? pq.insurance.quote.terms as unknown as ChainQuote : null;
   const ref = `offer:${pq.seller.quote.id}`;
   const me = agent.dealKey(ref);
   const currency = pq.summary.goods_max.currency;
@@ -226,20 +191,17 @@ export async function executePurchase(agent: Agent, pq: PurchaseQuote, input: { 
       price: await seal({ price: pq.carrier.price } as unknown as Json, parties(agent.did, pq.carrier.did)) as unknown as Json },
     total_max: await seal(pq.summary.total_max as unknown as Json, [agent.did]) as unknown as Json,
     address: (await seal(input.address, [pq.carrier.did])) as unknown as Json,
-    arbiter_pool: pq.arbiterPool as unknown as Json,
-    arbiter_quotes: pq.arbiterQuotes as unknown as Json,
-    arbiter_fee_cap: pq.arbiterFeeCap as unknown as Json,
-    ...(pq.arbiter ? { arbiter_url: pq.arbiter.url } : {}),
+    ...(pq.lot as unknown as Body),
     payment: {
       mode: 'chain-escrow', chain: input.chain.did, chain_url: input.chain.url, currency,
-      plan: commercePlan({ arbiter: !!pq.arbiter, insurance: !!pq.insurance, ...(input.policy ? { policy: input.policy } : {}) }) as unknown as Json,
-      keys: { buyer: me, seller: sc.deal_key, carrier: cc.deal_key, ...(ac ? { arbiter: ac.deal_key } : {}), ...(ic ? { insurer: ic.deal_key } : {}) },
-      pay_to: { buyer: backTo(agent, input.onBehalf), seller: sc.pay_to, carrier: cc.pay_to, ...(ac ? { arbiter: ac.pay_to } : {}), ...(ic ? { insurer: ic.pay_to } : {}) } as unknown as Json,
+      plan: withSeat<PlanPublic>(commercePlan({ arbiter: !!pq.arbiter, insurance: !!pq.insurance, ...(input.policy ? { policy: input.policy } : {}) }), pq.arbiter) as unknown as Json,
+      keys: { buyer: me, seller: sc.deal_key, carrier: cc.deal_key, ...seat.keys, ...(ic ? { insurer: ic.deal_key } : {}) },
+      pay_to: { buyer: backTo(agent, input.onBehalf), seller: sc.pay_to, carrier: cc.pay_to, ...seat.pay_to, ...(ic ? { insurer: ic.pay_to } : {}) } as unknown as Json,
     },
   };
-  const roles: Record<string, Did> = { buyer: agent.did, seller: pq.seller.did, carrier: pq.carrier.did, ...(pq.arbiter ? { arbiter: pq.arbiter.did } : {}), ...(pq.insurance ? { insurer: pq.insurance.did } : {}) };
-  const r = await agent.deals.propose({ profile: PROFILE, roles, terms, ...(input.onBehalf ? { principals: agent.actingFor(input.onBehalf.principal, PROFILE, 'buyer') } : {}), quotes: [pq.seller.quote, pq.carrier.quote, ...(pq.arbiter ? [pq.arbiter.quote] : []), ...(pq.insurance ? [pq.insurance.quote] : [])],
-    urls: { [pq.seller.did]: pq.seller.url, [pq.carrier.did]: pq.carrier.url, ...(pq.arbiter ? { [pq.arbiter.did]: pq.arbiter.url } : {}), ...(pq.insurance ? { [pq.insurance.did]: pq.insurance.url } : {}) } });
+  const roles: Record<string, Did> = { buyer: agent.did, seller: pq.seller.did, carrier: pq.carrier.did, ...(pq.insurance ? { insurer: pq.insurance.did } : {}) };
+  const r = await agent.deals.propose({ profile: PROFILE, roles, terms, ...(input.onBehalf ? { principals: agent.actingFor(input.onBehalf.principal, PROFILE, 'buyer') } : {}), quotes: [pq.seller.quote, pq.carrier.quote, ...(pq.insurance ? [pq.insurance.quote] : [])],
+    urls: { [pq.seller.did]: pq.seller.url, [pq.carrier.did]: pq.carrier.url, ...(pq.insurance ? { [pq.insurance.did]: pq.insurance.url } : {}) } });
   if (!r.ok) return { ok: false as const, refusals: r.refusals };
   agent.party!.bind(ref, r.id);
   log(`agreement concluded: ${r.id}`);
@@ -250,11 +212,11 @@ export async function executePurchase(agent: Agent, pq: PurchaseQuote, input: { 
   return { ok: true as const, agreementId: r.id, escrow: { height: f.height } };
 }
 
-/** Pickup: an agreement between the buyer and the shop (and the arbiter) without an address or delivery; the payment is a single line to the shop. */
+/** Pickup: an agreement between the buyer and the shop without an address or delivery; the payment is a single line to the shop. */
 async function executePickup(agent: Agent, pq: PurchaseQuote, input: { chain: ChainRef; policy?: PlanPolicy; fund?: boolean; onBehalf?: OnBehalf; log?: (s: string) => void }) {
   const log = input.log ?? (() => {});
   const st = pq.seller.quote.terms as Body, sc = st as unknown as ChainQuote;
-  const ac = pq.arbiter ? pq.arbiter.quote.terms as unknown as ChainQuote : null;
+  const seat = seatParts(pq.arbiter);
   const ref = `offer:${pq.seller.quote.id}`;
   const me = agent.dealKey(ref);
   const terms: Body = {
@@ -262,18 +224,17 @@ async function executePickup(agent: Agent, pq: PurchaseQuote, input: { chain: Ch
     goods: await seal(pq.seller.goods as unknown as Json, [agent.did, pq.seller.did]) as unknown as Json,
     pickup: { at: st.pickup_at! },
     total_max: await seal(pq.summary.total_max as unknown as Json, [agent.did]) as unknown as Json,
-    arbiter_pool: pq.arbiterPool as unknown as Json, arbiter_quotes: pq.arbiterQuotes as unknown as Json, arbiter_fee_cap: pq.arbiterFeeCap as unknown as Json,
-    ...(pq.arbiter ? { arbiter_url: pq.arbiter.url } : {}),
+    ...(pq.lot as unknown as Body),
     payment: {
       mode: 'chain-escrow', chain: input.chain.did, chain_url: input.chain.url, currency: pq.summary.goods_max.currency,
-      plan: commercePlan({ arbiter: !!pq.arbiter, insurance: false, pickup: true, ...(input.policy ? { policy: input.policy } : {}) }) as unknown as Json,
-      keys: { buyer: me, seller: sc.deal_key, ...(ac ? { arbiter: ac.deal_key } : {}) },
-      pay_to: { buyer: backTo(agent, input.onBehalf), seller: sc.pay_to, ...(ac ? { arbiter: ac.pay_to } : {}) } as unknown as Json,
+      plan: withSeat<PlanPublic>(commercePlan({ arbiter: !!pq.arbiter, insurance: false, pickup: true, ...(input.policy ? { policy: input.policy } : {}) }), pq.arbiter) as unknown as Json,
+      keys: { buyer: me, seller: sc.deal_key, ...seat.keys },
+      pay_to: { buyer: backTo(agent, input.onBehalf), seller: sc.pay_to, ...seat.pay_to } as unknown as Json,
     },
   };
-  const roles: Record<string, Did> = { buyer: agent.did, seller: pq.seller.did, ...(pq.arbiter ? { arbiter: pq.arbiter.did } : {}) };
-  const r = await agent.deals.propose({ profile: PROFILE, roles, terms, ...(input.onBehalf ? { principals: agent.actingFor(input.onBehalf.principal, PROFILE, 'buyer') } : {}), quotes: [pq.seller.quote, ...(pq.arbiter ? [pq.arbiter.quote] : [])],
-    urls: { [pq.seller.did]: pq.seller.url, ...(pq.arbiter ? { [pq.arbiter.did]: pq.arbiter.url } : {}) } });
+  const roles: Record<string, Did> = { buyer: agent.did, seller: pq.seller.did };
+  const r = await agent.deals.propose({ profile: PROFILE, roles, terms, ...(input.onBehalf ? { principals: agent.actingFor(input.onBehalf.principal, PROFILE, 'buyer') } : {}), quotes: [pq.seller.quote],
+    urls: { [pq.seller.did]: pq.seller.url } });
   if (!r.ok) return { ok: false as const, refusals: r.refusals };
   agent.party!.bind(ref, r.id);
   log(`pickup agreement concluded: ${r.id}`);
@@ -301,12 +262,9 @@ export async function fundPurchase(agent: Agent, id: HashId, onBehalf?: OnBehalf
 export async function disputeDeposit(agent: Agent, id: HashId) {
   const a = agent.deals.agreement(id);
   if (!a) throw new Error('no such agreement');
-  const arb = a.offer.roles.arbiter;
-  const q = arb ? a.offer.quotes.find(x => x.issuer === arb) : undefined;
-  if (!q) throw new Error('the deal has no arbiter');
-  const fee = ((q.terms as Body).fee as unknown as Money).amount;
-  const pay = ((a.offer.terms as Body).payment as Body).pay_to as unknown as Record<string, ShieldedAddress>;
-  return agent.deals.deposit(id, [{ payout: arbiterPayout((a.offer.terms as Body).fulfillment === 'pickup' ? 'pickup' : 'delivery'), cap: fee, to: pay.arbiter! }]);
+  const seat = seatOf(a.offer);
+  if (!seat) throw new Error('the deal has no arbiter');
+  return agent.deals.deposit(id, [{ payout: arbiterPayout((a.offer.terms as Body).fulfillment === 'pickup' ? 'pickup' : 'delivery'), cap: seat.fee.amount, to: seat.pay_to }]);
 }
 
 export interface BuyInput {
@@ -356,7 +314,7 @@ export async function buy(agent: Agent, input: BuyInput): Promise<BuyResult> {
   const s = pq.summary;
   log(s.fulfillment === 'pickup' ? `selected: ${s.title} (${s.sku}); goods up to ${s.goods_max.amount / 100}, pickup at "${s.ship_from}", reserved until ${s.reserved_until}`
     : `selected: ${s.title} (${s.sku}); goods up to ${s.goods_max.amount / 100} from "${s.ship_from}", reserved until ${s.reserved_until}; delivery ${s.delivery.amount / 100}, about ${s.eta_hours} h`);
-  const summary: Body = { item: s.title, sku: s.sku, quantity: s.quantity, fulfillment: s.fulfillment, goods_max_total: s.goods_max as unknown as Json, delivery: s.delivery as unknown as Json, total_max: s.total_max as unknown as Json, eta_hours: s.eta_hours, arbiter: s.arbiter, arbiter_fee: s.arbiter_fee as unknown as Json, insured: s.insured as unknown as Json,
+  const summary: Body = { item: s.title, sku: s.sku, quantity: s.quantity, fulfillment: s.fulfillment, goods_max_total: s.goods_max as unknown as Json, delivery: s.delivery as unknown as Json, total_max: s.total_max as unknown as Json, eta_hours: s.eta_hours, arbiters: s.arbiters, arbiter_fee: s.arbiter_fee as unknown as Json, insured: s.insured as unknown as Json,
     ...(s.pickup_at ? { pickup_at: s.pickup_at as unknown as Json, pickup_distance_m: s.pickup_distance_m! } : {}) };
   const r = await executePurchase(agent, pq, { address: input.address, zone: input.zone, chain: input.chain, ...(input.policy ? { policy: input.policy } : {}), ...(input.fund === false ? { fund: false } : {}), log });
   if (!r.ok) return { ok: false, summary, refusals: r.refusals };

@@ -12,10 +12,11 @@ import {
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument, verifyDocument, holdingTag, documentDigest, signHolderProof, holderProofToQr,
   ProviderDeals, handleLogGet, verifyReceipt, subscribeStream, recordId, MT_INDEXER_WATCH, validateBySchema, selectDisclosures, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
   type DealBehavior, type MessageHandler, type Receipt, type Visibility, writeJson, canonicalString, verifyPower,
+  drawnQuote, type ArbiterCandidate, type ArbiterCase, type Agreement,
 } from 'accord-core';
 
 import { payFromAccount, cashOut, fundFromAccount, type IssuerRef } from '../../accord-issuer/src/index.ts';
-import { Party, searchHour, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
 import { DocumentWallet } from './documents.ts';
@@ -517,6 +518,22 @@ export class Agent {
   /** Deals: quotes, agreements, payment through the network. */
   get deals(): AgentDeals { return new AgentDeals(this.dir, this.keys, this.channel, this.party); }
 
+  // ---------- dispute (spec 06 §Dispute, ADR 0122) ----------
+  private agreementOf(id: string): Agreement {
+    const a = this.deals.agreement(id as HashId) ?? this.provided().deal(id as HashId)?.agreement;
+    if (!a) throw new Error('no such deal');
+    return a;
+  }
+  /** The arbiter's seat in our deal: the fee for a deposit and where to; null — the deal has no arbiter. */
+  arbiterSeat(id: string): ArbiterSeat | null { return seatOf(this.agreementOf(id).offer); }
+  /** The arbiter the network has drawn (waits for the lot after the dispute). */
+  drawnArbiter(id: string): Promise<ArbiterCandidate> { if (!this.party) throw new Error('the agent is not connected to the Accord Network'); return drawnArbiter(this.party, this.agreementOf(id).offer); }
+  /** Hand our dispute to the drawn arbiter; the fact of the dispute is already on the network. */
+  openDispute(id: string, reason: string, data: Json = null): Promise<ArbiterCase> {
+    if (!this.party) throw new Error('the agent is not connected to the Accord Network');
+    return disputeWithDrawn(this.party, this.keys, this.agreementOf(id), reason, data, this.channel);
+  }
+
   // ---------- the person as provider (sells, rents out, provides a service) ----------
   // The same quotes and agreements as an organization's node has (spec 04), but from the person's gateway: they need no node of their own.
 
@@ -755,9 +772,11 @@ export class Agent {
     const a = this.deals.agreement(input.agreement as HashId);
     if (!a) throw new Error('no such deal');
     const cert = await this.party.closureCert(input.agreement);
-    const subject = a.offer.roles[input.role];
+    // the arbiter is known from the lot: the closure names its key
+    const lot = a.offer.roles[input.role] ? null : drawnQuote(a.offer, cert.closure.keys[input.role]);
+    const subject = a.offer.roles[input.role] ?? lot?.issuer;
     if (!subject) throw new Error(`the deal has no role ${input.role}`);
-    const link = a.offer.quotes.find(q => q.issuer === subject && (q.terms as { deal_key?: unknown } | null)?.deal_key) ?? (a.offer.author === subject ? a.offer : null);
+    const link = lot ?? a.offer.quotes.find(q => q.issuer === subject && (q.terms as { deal_key?: unknown } | null)?.deal_key) ?? (a.offer.author === subject ? a.offer : null);
     if (!link) throw new Error('nothing links the party to its role key');
     const mine = rolesOf(a.offer, this.did).filter(r => r !== input.role);
     if (!mine.length) throw new Error('we are not a party to this deal');
@@ -788,9 +807,10 @@ export class Agent {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
     const a = this.deals.agreement(agreement as HashId);
     if (!a) throw new Error('no such deal');
-    const subject = a.offer.roles[role];
+    const lot = a.offer.roles[role] ? null : drawnQuote(a.offer, (await this.party.closureCert(agreement)).closure.keys[role]);
+    const subject = a.offer.roles[role] ?? lot?.issuer;
     if (!subject) throw new Error(`the deal has no role ${role}`);
-    const q = a.offer.quotes.find(x => x.issuer === subject && (x.terms as { deal_key?: unknown } | null)?.deal_key);
+    const q = lot ?? a.offer.quotes.find(x => x.issuer === subject && (x.terms as { deal_key?: unknown } | null)?.deal_key);
     // only the deal key binding goes to the network: the quote names us
     const link = q ? dealKeyBinding(q) : null;
     if (!link) throw new Error('no deal key binding for that party (a quote with deal_key_proof)');

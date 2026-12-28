@@ -1,24 +1,24 @@
 // Renting a home at the tenant's agent (profile lease/v0, ADR 0037): a quote with a check of the right to let (a title
-// document from the registry), an arbiter drawn by lot, a contract with the first month and a deposit, signing the check-in and move-out acts
+// document from the registry), an arbiters' lot, a contract with the first month and a deposit, signing the check-in and move-out acts
 // by a meeting over the near channel (ADR 0026), a dispute. The agent pays each following month itself, by a one-shot trigger exactly on
 // the payment day from the contract (spec 05 §Recurring payments), not by polling; the price is from the contract, the agent will not pay any other.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { arbiterQuoteFee, unseal, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, type Did, type Json, type Quote, type HashId, writeJson } from 'accord-core';
-import type { ArbiterFeeCap, MeetingToken, ProximityLink } from 'accord-core';
+import { unseal, seal, HttpChannel, selectDisclosures, type Did, type Json, type Quote, type HashId, writeJson, seatParts, withSeat } from 'accord-core';
+import type { MeetingToken, ProximityLink } from 'accord-core';
 import type { Agent, Hit } from '../../src/agent.ts';
-import { sumOpens } from '../../../accord-chain/src/index.ts';
-import { noticeAt, firstRent, PROFILE, PAYOUT, DEFAULT_FEE_CAP, leasePlan, monthPlan, drawArbiter, checkTitle, actHash, moveoutDebt, dueAt,
+import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters, sumOpens } from '../../../accord-chain/src/index.ts';
+import { noticeAt, firstRent, PROFILE, PAYOUT, DEFAULT_FEE_CAP, leasePlan, monthPlan, checkTitle, actHash, moveoutDebt, dueAt,
   type Act, type LandlordQuoteTerms, type MonthQuoteTerms, type PricePart, type Money } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
-export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap }
+export type ArbiterChoice = TrustedArbiters;
 export interface CheckedLease {
   landlord: Did; url: string; quote: Quote; terms: LandlordQuoteTerms; price: PricePart; address: string;
-  arbiter: { did: Did; url: string; quote: Quote; fee: number }; arbiter_pool: Did[]; arbiter_quotes: Quote[]; arbiter_fee_cap: ArbiterFeeCap;
+  arbiter: ArbiterSeat; lot: LotTerms;
 }
 
-/** A quote for a hit (lease.unit): term, price, deposit; the right to let is a title document; the arbiter is drawn by lot. */
+/** A quote for a hit (lease.unit): term, price, deposit; the right to let is a title document; the network draws the arbiter if there is a dispute. */
 export async function quoteLease(agent: Agent, hit: Hit, o: { months: number; arbiters: ArbiterChoice; auction?: { lot: string; price: number; credit: number } }): Promise<CheckedLease> {
   if (!hit.url) throw new Error("the landlord's address is unknown");
   const unit = (hit.record.body as { unit: string }).unit;
@@ -31,7 +31,7 @@ export async function quoteLease(agent: Agent, hit: Hit, o: { months: number; ar
   return checkQuote(agent, hit.author, hit.url, quote, unit, o, o.auction ? null : (hit.record.body as unknown as { rent: Money }).rent);
 }
 
-/** Check the contract quote (a new lease or a renewal): the right to let, the price, the arbiter by lot. */
+/** Check the contract quote (a new lease or a renewal): the right to let, the price, the arbiters' lot. */
 async function checkQuote(agent: Agent, landlord: Did, url: string, quote: Quote, unit: string, o: { months: number; arbiters: ArbiterChoice }, listed: Money | null): Promise<CheckedLease> {
   const hit = { author: landlord, url };
   const t = quote.terms as unknown as LandlordQuoteTerms;
@@ -40,18 +40,10 @@ async function checkQuote(agent: Agent, landlord: Did, url: string, quote: Quote
   if (!title.ok) throw new Error(`the right to let is not confirmed: ${title.errors.join('; ')}`);
   const price = await unseal(t.price as never, agent.keys) as unknown as PricePart;
   if (listed && (price.rent.amount > listed.amount || price.rent.currency !== listed.currency)) throw new Error('the monthly price is higher than in the listing');
-  const mine = o.arbiters.trusted.map(a => a.did), myCap = o.arbiters.fee_cap ?? DEFAULT_FEE_CAP;
-  const arbiter_quotes: Quote[] = [];
-  for (const d of commonArbiters(t.arbiters, mine)) {
-    const a = o.arbiters.trusted.find(x => x.did === d)!;
-    try { arbiter_quotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, { amount: price.rent.amount * t.months + price.deposit.amount, currency: price.rent.currency })); } catch { /* */ }
-  }
-  const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const));
-  const { pick } = drawArbiter({ lists: [t.arbiters, mine], caps: [t.arbiter_fee_cap, myCap], fees, seed: quote.id });
-  if (!pick) throw new Error('no common arbiter has a suitable fee: a contract is impossible without an arbiter');
+  const { seat: arbiter, terms: lot } = await gatherLot(agent.deals, PROFILE, { amount: price.rent.amount * t.months + price.deposit.amount, currency: price.rent.currency }, o.arbiters, [t], DEFAULT_FEE_CAP);
+  if (!arbiter) throw new Error('no common arbiter has a suitable fee: a contract is impossible without an arbiter');
   return { landlord: hit.author, url: hit.url, quote, terms: t, price, address: title.address,
-    arbiter: { did: pick, url: o.arbiters.trusted.find(x => x.did === pick)!.url, quote: arbiter_quotes.find(q => q.issuer === pick)!, fee: fees.get(pick)! },
-    arbiter_pool: mine, arbiter_quotes, arbiter_fee_cap: myCap };
+    arbiter, lot };
 }
 
 // ---------- contracts kept by the agent ----------
@@ -82,17 +74,17 @@ export async function signLease(agent: Agent, l: CheckedLease, o: { chain: Chain
   if (!c?.credential || !c.disclosures) throw new Error('the tenant has no passport');
   const ref = `lease:${l.quote.id}`;
   const me = agent.dealKey(ref);
-  const at = l.arbiter.quote.terms as unknown as { deal_key: Did; pay_to: LandlordQuoteTerms['pay_to'] };
+  const seat = seatParts(l.arbiter);
   const terms = {
     unit: l.terms.unit, from: l.terms.from, months: l.terms.months, landlord_url: l.url,
     tenant_credential: await seal({ credential: c.credential, disclosures: selectDisclosures(c.disclosures, ['human', 'anchor']) } as unknown as Json, [l.landlord]),
     price: await seal(l.price as unknown as Json, [agent.did, l.landlord]),
-    arbiter_pool: l.arbiter_pool, arbiter_quotes: l.arbiter_quotes as unknown as Json, arbiter_fee_cap: l.arbiter_fee_cap as unknown as Json, arbiter_url: l.arbiter.url,
-    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: l.price.rent.currency, plan: leasePlan(l.terms.months, l.terms.timing),
-      keys: { tenant: me, landlord: l.terms.deal_key, arbiter: at.deal_key }, pay_to: { tenant: agent.payTo(), landlord: l.terms.pay_to, arbiter: at.pay_to } },
+    ...l.lot,
+    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: l.price.rent.currency, plan: withSeat(leasePlan(l.terms.months, l.terms.timing), l.arbiter),
+      keys: { tenant: me, landlord: l.terms.deal_key, ...seat.keys }, pay_to: { tenant: agent.payTo(), landlord: l.terms.pay_to, ...seat.pay_to } },
   } as unknown as Json;
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { tenant: agent.did, landlord: l.landlord, arbiter: l.arbiter.did }, terms,
-    quotes: [l.quote, l.arbiter.quote], urls: { [l.landlord]: l.url, [l.arbiter.did]: l.arbiter.url } });
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { tenant: agent.did, landlord: l.landlord }, terms,
+    quotes: [l.quote], urls: { [l.landlord]: l.url } });
   if (!res.ok) throw new Error(`the landlord did not accept: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   const f = await agent.deals.fund(res.id, [{ cap: firstRent(l.price), to: l.terms.pay_to }]);
@@ -206,16 +198,13 @@ export async function signMoveout(agent: Agent, id: HashId, act: Act, unit: stri
 export async function disputeLease(agent: Agent, id: HashId, reason: string) {
   const a = agent.deals.agreement(id);
   if (!a) throw new Error('no such contract');
-  const t = a.offer.terms as Record<string, Json>, arb = a.offer.roles.arbiter!;
-  const q = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === arb)!;
-  const fee = ((q.terms as Record<string, Json>).fee as unknown as Money).amount;
-  const pay = (t.payment as unknown as { pay_to: Record<string, LandlordQuoteTerms['pay_to']> }).pay_to;
+  const seat = agent.arbiterSeat(id)!;
   const f = await agent.deals.fact(id, 'disputed', { reason });
   if (!f.ok) throw new Error(f.error ?? 'the network did not accept the dispute');
-  const d = await agent.deals.deposit(id, [{ payout: PAYOUT.arbiter, cap: fee, to: pay.arbiter! }], 'tenant');
+  const d = await agent.deals.deposit(id, [{ payout: PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }], 'tenant');
   if (!d.ok) throw new Error(`the deposit was not put up: ${d.error}`);
   update(agent, id, l => ({ ...l, autopay: false })); arm(agent, id);
-  return openDispute(new HttpChannel(String(t.arbiter_url)), agent.keys, arb, id, reason);
+  return agent.openDispute(id, reason);
 }
 
 // ---------- early move-out and renewal (ADR 0042) ----------
