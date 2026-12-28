@@ -131,8 +131,8 @@ The rule from section 04: each party gets its own part. Status: implemented in t
 ## Payment in commerce/v1 — shielded escrow of the Accord Network
 - **In the quote** each party (shop, carrier, arbiter, insurer) gives a one-time deal key
   `deal_key` and a shielded payout address `pay_to`.
-- **Kinds of tax** (ADR 0135): a shop MAY put the terms of tax into the sealed goods of its quote (`tax: { parts, salt }`, the shares are the prices by kinds and add up to `goods_max_total`) and their hash into the open part (`tax`). Then the seller's payout
-  has this hash in the plan; the buyer MUST check that the terms fit it and MUST put them into the opening of the shop's line.
+- **Kinds of tax** (ADR 0135): a shop MAY put the terms of tax into the sealed goods of its quote (`tax: { parts, salt }` and the kind of each item, `items[].tax`; the shares are the prices by kinds and add up to `goods_max_total`) and their hash into the open part (`tax`). Then the seller's payout
+  has this hash in the plan; the buyer MUST check that the terms fit it and the kinds of the items, and MUST put them into the opening of the shop's line.
 - **In the agreement** `terms.payment = { mode: "chain-escrow", chain, chain_url, currency, plan, keys, pay_to }`.
   The plan has no amounts, the payout numbers are the same for everyone:
 
@@ -261,9 +261,12 @@ is cancelled or not paid by the quote's `pay_by` (section 04), they are in stock
 ## Purchase return (`commerce/return/v1`, ADR 0041)
 - **Rules** — in the shop's quote, openly: `returns: { days, bring_ms }`; without the field there are no returns. Since
   the quote is in the agreement, the rules are signed.
-- **Return quote** `{ return_of }`: only to the buyer of this purchase, after the deal is closed, no later than `days`.
-  The amount is what the shop received (sealed for the two of them), the location to bring the goods to (not a
-  warehouse), the period `bring_ms`. Goods sold by weight are NOT returnable. One return per purchase.
+- **Return quote** `{ return_of, items? }`: only to the buyer of this purchase, after the deal is closed, no later than `days`.
+  `items` — `[{ sku, quantity }]`, a part of the purchase (ADR 0137); without it — everything that is left. In the reply: `refund` `{ amount, currency, items, tax? }`, sealed for the two of them, the location to bring the goods to
+  (not a warehouse), the period `bring_ms`. The buyer MUST check that `items` are the ones asked for. Goods sold by weight are NOT returnable; the other goods of the same order are.
+- **Several returns.** The shop MUST count the returns of a purchase that are done or under way: no more goods than were bought, no more money than was received. A return whose goods were not brought in time does not count.
+  The shop MUST check this again when it accepts the agreement and before it locks the money; a quote from before another return is refused.
+- **The amount** is the price of the goods in the purchase agreement. If the shop received less for the goods than their price, the shortage is divided among them in proportion to the price (in an order with goods by weight it is first taken to be theirs); all returns together give exactly what was received.
 - **Agreement** `buyer`/`seller`, the plan — **the shop pays**:
 
   | No. | To | From | When |
@@ -274,7 +277,7 @@ is cancelled or not paid by the quote's `pay_by` (section 04), they are in stock
 - **At the counter** the buyer's phone issues the meeting challenge, the shop's terminal inspects the goods and confirms
   acceptance. The buyer MUST NOT hand the goods over until the shop's line for the full amount is locked. The shop's signature stays with the buyer, who submits it to the network. The shop cannot take the goods
   and withhold the money, and the buyer does not get the money without giving the goods back.
-- **The tax** (section 12 §Tax back, ADR 0136): if the purchase was taxed, the sealed `refund` has `tax: { payout, parts }`. The buyer MUST check that the parts add up to the refund and puts the signature of the return into the agreement (`tax_sig`); the shop MUST NOT accept
+- **The tax** (section 12 §Tax back, ADR 0136): if the purchase was taxed, the sealed `refund` has `tax: { payout, parts }`: the returned sum by the kinds of the goods (`tax` of an item in the sealed goods of the quote), but no more of a kind than was taxed as this kind. The buyer MUST check that the parts add up to the refund and puts the signature of the return into the agreement (`tax_sig`); the shop MUST NOT accept
   the agreement without it. When the return is over, the shop asks the treasury for the tax.
 
 ## Customs (profile `customs/v0`)
@@ -297,5 +300,5 @@ is cancelled or not paid by the quote's `pay_by` (section 04), they are in stock
   `handover_ms` must include customs clearance.
 
 ## Deferred
-- Partial return (some of the items), return by courier, exchange, defects after the return period (warranty).
+- Return by courier, exchange, defects after the return period (warranty).
 - Refusal to accept a return contrary to one's own rules — a dispute before the arbiter.
