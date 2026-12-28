@@ -62,6 +62,8 @@ export async function quoteRepair(agent: Agent, workshop: { did: Did; url: strin
 /** Contract: the price limit goes into network escrow. It is too early to hand the item over: first the workshop puts up its deposit. */
 export const orderRepair = (agent: Agent, c: Checked, o: { chain: ChainRef }) => conclude(agent, c, o.chain, c.terms.limit.amount, c.terms.limit.currency, { item: c.terms.item, work: c.terms.work });
 
+/** The act the workshop proposes to sign now, and the act of the handover, if it has taken place. */
+export const fetchActs = (agent: Agent, id: HashId) => ask<{ pending: Act | null; handover: Act | null }>(agent, id, MT.act);
 /** The workshop has locked the value of the item, to us, in full. */
 export const isCovered = (agent: Agent, id: HashId) => {
   const { terms } = termsOf(agent, id);
@@ -73,7 +75,7 @@ export const isCovered = (agent: Agent, id: HashId) => {
  */
 export async function meetWorkshop(agent: Agent, id: HashId, kind: Act['kind'], look: (act: Act, handover: Act | null) => boolean | Promise<boolean>, link: ProximityLink): Promise<MeetingToken | null> {
   if (kind === 'handover' && !isCovered(agent, id)) throw new Error('the workshop has not put up a deposit for the item yet: we do not hand it over');
-  const { pending: act, handover } = await ask<{ pending: Act | null; handover: Act | null }>(agent, id, MT.act);
+  const { pending: act, handover } = await fetchActs(agent, id);
   if (!act || act.kind !== kind || act.item !== termsOf(agent, id).terms.item) throw new Error('wrong act');
   if (!await look(act, handover)) throw new Error('the person does not agree with the act');
   const h = actHash(act);
