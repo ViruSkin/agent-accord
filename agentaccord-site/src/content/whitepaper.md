@@ -235,6 +235,7 @@ A plan can use this through the `cosigned` condition: for example, money is rele
 
   The ruling names the forfeiting side; the other deposits are returned. Without a dispute the fee is cancelled.
 - **Hidden rulings.** A ruling releases payouts with hidden amounts.
+- **Claims after closing.** Some promises outlive a deal. A side of a closed deal can make a claim before the arbiters both had accepted in it; the other side does not have to agree again. If it secures the claimed sum with a deposit, the ruling is paid at once; if not, the unpaid ruling is on the network and in its reputation.
 - **Accreditation by stake.** Arbiters are accredited against a stake locked on the network in favour of the accreditor. A biased arbiter loses accreditation — every party sees this at once — and its stake is slashed.
 
 ### Collateralised insurance
