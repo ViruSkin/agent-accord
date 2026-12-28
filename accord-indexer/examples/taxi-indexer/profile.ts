@@ -1,6 +1,6 @@
 // Profile taxi/v0 (accord-protocol/spec/domains/taxi): payment plan, driver shift, car passport, cells, fees.
 // The same for all sides of the sphere: copies in accord-node/examples/taxi, accord-agent/examples/taxi, accord-indexer/examples/taxi-indexer. ADR 0012
-import { canonicalBytes, signBytes, verifyBytes, fromB64u, toB64u, utf8, concat, verifyCredentialBundle, isDid, commonArbiters, pickArbiter, verifyQuote,
+import { canonicalBytes, signBytes, verifyBytes, fromB64u, toB64u, utf8, concat, verifyCredentialBundle, isDid, commonArbiters, pickArbiter, verifyQuote, parseTime,
   type Did, type KeyPair, type TrustView, type Credential, type Disclosure, type Json, type Offer, type Quote, type ArbiterFeeCap } from 'accord-core';
 import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
@@ -73,9 +73,11 @@ export function checkShift(raw: unknown, o: { car: Did; view: TrustView; now?: D
   if (!s || typeof s !== 'object' || !isDid(s.driver) || typeof s.sig !== 'string' || !Array.isArray(s.credentials)) return { ok: false, errors: ['shift: { car, driver, from, until, credentials, sig }'] };
   let sig: Uint8Array;
   try { sig = fromB64u(s.sig); } catch { return { ok: false, errors: ['shift: sig'] }; }
-  if (!verifyBytes(s.driver, sig, shiftBytes(s))) return { ok: false, errors: ['the driver\'s signature on the shift does not verify'] };
+  const from = parseTime(s.from), until = parseTime(s.until);
+  if (from === null || until === null) return { ok: false, errors: ['shift: from, until'] };
+  if (!verifyBytes(s.driver, sig, shiftBytes(s), { at: s.from })) return { ok: false, errors: ['the driver\'s signature on the shift does not verify'] };
   if (s.car !== o.car) return { ok: false, errors: ['the shift is for another car'] };
-  if (Date.parse(s.from) > now.getTime() || Date.parse(s.until) <= now.getTime()) return { ok: false, errors: ['the shift is not in effect now'] };
+  if (from > now.getTime() || until <= now.getTime()) return { ok: false, errors: ['the shift is not in effect now'] };
   const claims: Record<string, Json> = {};
   let medicalUntil = 0;
   for (const b of s.credentials) {
@@ -86,7 +88,7 @@ export function checkShift(raw: unknown, o: { car: Did; view: TrustView; now?: D
   }
   if (claims.taxi_driver !== true) return { ok: false, errors: ['the driver has no taxi permit'] };
   if (!medicalUntil) return { ok: false, errors: ['no medical check for the shift'] };
-  if (Date.parse(s.until) > medicalUntil) return { ok: false, errors: ['the shift is longer than the medical check is valid'] };
+  if (until > medicalUntil) return { ok: false, errors: ['the shift is longer than the medical check is valid'] };
   if (typeof claims.anchor !== 'string') return { ok: false, errors: ['the driver has no anchor'] };
   return { ok: true, anchor: claims.anchor, until: s.until };
 }
@@ -100,7 +102,7 @@ export function checkVehicle(bundle: unknown, o: { car: Did; view: TrustView; no
   const c = v.claims;
   if (c.taxi_permit !== true) return { ok: false, errors: ['no taxi permit'] };
   if (typeof c.plate !== 'string' || typeof c.anchor !== 'string') return { ok: false, errors: ['a plate number and an anchor are required'] };
-  if (typeof c.inspection_until !== 'string' || Date.parse(c.inspection_until) <= now.getTime()) return { ok: false, errors: ['the vehicle inspection has expired'] };
+  if (typeof c.inspection_until !== 'string' || !(Date.parse(c.inspection_until) > now.getTime())) return { ok: false, errors: ['the vehicle inspection has expired'] };
   return { ok: true, claims: c, anchor: c.anchor };
 }
 

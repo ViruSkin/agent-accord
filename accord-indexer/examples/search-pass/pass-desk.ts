@@ -2,7 +2,7 @@
 // a plan for the holder's key and agrees only to its own payment plan; as soon as the network shows the payment, it issues the pass and
 // reports 'issued' (its payout). All driven by network events, without polling.
 import { join } from 'node:path';
-import { AccordError, ProviderDeals, type Did, type Json, type HashId, type MessageHandler, type DealBehavior } from 'accord-core';
+import { AccordError, ProviderDeals, isDid, isTime, type Did, type Json, type HashId, type MessageHandler, type DealBehavior } from 'accord-core';
 import type { Indexer, SearchAccess } from '../../src/index.ts';
 import type { Party, DealEvent } from '../../../accord-chain/src/index.ts';
 import { PASS_PROFILE, passPlan, same, type PassQuoteTerms, type PassPayment } from '../../../accord-agent/examples/search-pass/profile.ts';
@@ -22,9 +22,10 @@ export class PassDesk {
   private async onEscrow(e: DealEvent) {
     if (e.kind !== 'line' || e.line?.payout !== 0 || !e.line.opening) return;
     const t = this.terms(e.escrow as HashId);
-    if (!t || this.access.pass(t.holder)) return;
+    if (!t) return;
     if (e.line.opening.cap !== t.plan.price.amount || e.line.opening.currency !== t.plan.price.currency) { this.o.log?.(`payment for ${e.escrow} does not match`); return; }
-    this.access.issue(t.holder, t.plan.id, t.after ?? undefined);
+    // one deal — one pass: a repeated event (after a restart) gives the same one, and 'issued' is reported again if it was not accepted then
+    this.access.issue(t.holder, t.plan.id, t.after ?? undefined, e.escrow);
     const r = await this.party.fact(e.escrow as HashId, 'indexer', 'issued', {});
     this.o.log?.(r.ok ? `pass ${t.plan.id} issued` : `'issued' was not accepted: ${r.error}`);
   }
@@ -34,8 +35,8 @@ export class PassDesk {
       quote: async env => {
         const b = (env.body ?? {}) as { plan?: unknown; holder?: unknown; after?: unknown };
         const plan = typeof b.plan === 'string' ? this.access.plan(b.plan) : null;
-        if (!plan || typeof b.holder !== 'string') throw new AccordError('bad_request', '{ plan: id of the plan, holder: key of the pass holder, after?: extend from this time }');
-        const terms: PassQuoteTerms = { plan, holder: b.holder as Did, after: typeof b.after === 'string' ? b.after : null, deal_key: this.party.dealKey(`pass:${env.id}`).did, pay_to: this.party.address };
+        if (!plan || !isDid(b.holder) || (b.after !== undefined && b.after !== null && !isTime(b.after))) throw new AccordError('bad_request', '{ plan: id of the plan, holder: key of the pass holder, after?: extend from this time }');
+        const terms: PassQuoteTerms = { plan, holder: b.holder, after: isTime(b.after) ? b.after : null, deal_key: this.party.dealKey(`pass:${env.id}`).did, pay_to: this.party.address };
         return { profile: PASS_PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, { roles, myQuotes }) => {
