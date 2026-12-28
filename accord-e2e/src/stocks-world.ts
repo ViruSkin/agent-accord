@@ -46,6 +46,8 @@ export interface StocksWorld {
   addSalon(name: string, o: Omit<SalonOptions, 'chains' | 'arbiters' | 'currency'>): Promise<{ salon: Salon; url: string }>;
   /** The treasury of the tax authority (with tax_bp): the withheld tax comes here. */
   treasury: Party | null;
+  /** The network trusts passports of this world's registry: a participant adds theirs to the anonymous list and has the limit of a passport. */
+  acceptPassports(): Promise<void>;
   stop(): void;
 }
 
@@ -122,6 +124,10 @@ export async function startStocksWorld(o: { dir: string; assets: string[]; tax_b
 
   return {
     dir: o.dir, chain, arbiter: { a: arbiter, url: url(ars) }, arbiters, indexer: { ix, url: url(is) }, trusted: trustedChains, treasury,
+    async acceptPassports() {
+      const c = await ChainClient.connect(chain.url, chainAccreditor, chain.chain);
+      try { await c.must('accredit', { subject: registry.did, roles: ['verifier'], until: Date.now() + YEAR }); } finally { c.close(); }
+    },
     async addVenue(name, c) {
       const node = await Node.init(d(name));
       await node.applyCredential(registry.did, url(rs), { legal_name: name, ...(c.licensed === false ? {} : { venue_license: true }) }, 'organization');
