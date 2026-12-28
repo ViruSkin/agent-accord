@@ -1,6 +1,7 @@
 # Specification changes
 
 ## [Unreleased]
+- Subscriptions recover (spec 10 §WebSocket, ADR 0111): reconnection with a growing pause, a ping on idle connections, a refusal is final.
 - Device agents (spec 01, ADR 0110): messages `device.pair`, `device.grant`, `device.watch`, `device.status`, `device.answer`, `device.hello` — an appliance, vehicle or bot orders for its owner by itself.
 - Profile `repair/v0` (spec/domains/repair, ADR 0108): repair of belongings and dry cleaning — the workshop's deposit for the declared value of the item, an estimate within the price limit, facts `estimate`, `decided`, `ready`.
 - Profile `parking/v0` (spec/domains/parking, ADR 0109): parking — entry and exit marks backed by a meeting, the bill at the tariff from the quote.
