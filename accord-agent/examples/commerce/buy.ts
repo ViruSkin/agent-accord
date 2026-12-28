@@ -165,7 +165,7 @@ async function quotePickup(agent: Agent, input: Parameters<typeof quotePurchase>
 /** The Accord Network for payment: network did (genesis.ledger), node and network name. */
 export interface ChainRef { did: Did; url: string; chain: string }
 /** Buy for a principal under their power of attorney and from their allowance (ADR 0096, 0097), or from a joint purse (ADR 0127). */
-export type OnBehalf = { principal: Did; allowance: string } | { purse: string; title: string };
+export type OnBehalf = { principal: Did; allowance: string } | { purse: string; title: string; principal?: Did };
 /** Whose address the money comes back to. */
 const backTo = (agent: Agent, b?: OnBehalf) => agent.payer(b).pay_to;
 

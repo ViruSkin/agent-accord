@@ -114,7 +114,9 @@ export class Purses {
         if (!url) return;
         const sealed = await seal(o.msg as unknown as Json, [d]);
         try { await request(this.channel(url), this.agent.keys, createEnvelope(this.agent.keys, { to: d, type: MT_PURSE, body: { sealed } as unknown as Json }), MT_PURSE); }
-        catch (e) { if (!(e instanceof AccordError) || !['bad_request', 'forbidden'].includes(e.code)) return; }      // refused for good: do not hold up the rest
+        catch (e) { if (!(e instanceof AccordError) || !['bad_request', 'forbidden'].includes(e.code)) return;
+          // refused for good: do not hold up the rest; whoever refuses to put a question to their person does not vote
+          if (o.msg.t === 'ask') this.voted(d, { t: 'vote', ask: o.msg.ask.id, votes: null, reason: e.message }); }
         this.s.outbox = this.s.outbox.filter(x => x !== o); this.save();
       }
     } finally { this.flushing.delete(d); }
@@ -164,7 +166,8 @@ export class Purses {
       case 'entry': {
         const p = this.s.purses[m.purse], e = m.entry;
         if (!p || e?.by !== from || !p.charter.members.some(x => x.did === from) || p.entries.some(x => x.id === e.id)) return;
-        p.entries.push(e);
+        const { deal: _claimed, ...said } = e;
+        p.entries.push(e.escrow ? { ...said, deal: this.shown(m.agreement, e.escrow) } : said);
         if (e.escrow && Array.isArray(m.openings)) this.net().knowOpenings(e.escrow, m.openings as unknown as LineOpening[]);
         return this.changed();
       }
@@ -277,7 +280,7 @@ export class Purses {
   ids(): string[] { return Object.entries(this.s.purses).filter(([, p]) => !p.left && !p.successor).map(([id]) => id); }
   charter(id: string): PurseCharter { return structuredClone(this.get(id).charter); }
   balance(id: string, currency: string): number { return this.net().purseWallet(id).balances()[currency] ?? 0; }
-  address(id: string): ShieldedAddress { return this.net().purseWallet(id).address; }
+  address(id: string): ShieldedAddress { this.get(id); return this.net().purseWallet(id).address; }
   /** Contributions that have really come to the purse (or to the one it replaces), each note once. */
   private verified(id: string): PurseEntry[] {
     const p = this.s.purses[id]!, w = this.net().purseWallet(id), used = new Set<string>();
@@ -322,8 +325,9 @@ export class Purses {
   // ---------- money ----------
   private record(id: string, entry: PurseEntry, openings?: LineOpening[]) {
     const p = this.s.purses[id]!;
-    p.entries.push(entry); this.changed();
-    this.tell(p.charter.members.map(m => m.did), { t: 'entry', purse: id, entry, ...(openings ? { openings: openings as unknown as Json } : {}) });
+    const agreement = entry.escrow ? this.agent.deals.agreement(entry.escrow as never) : null;
+    p.entries.push(agreement ? { ...entry, deal: this.dealOf(agreement as unknown as Json, { escrow: entry.escrow! }, []) } : entry); this.changed();
+    this.tell(p.charter.members.map(m => m.did), { t: 'entry', purse: id, entry, ...(agreement ? { agreement: agreement as unknown as Json } : {}), ...(openings ? { openings: openings as unknown as Json } : {}) });
   }
   private entry(kind: PurseEntry['kind'], title: string, m: PurseMoney, cms: string[], escrow?: string): PurseEntry { return { id: rid(), at: new Date().toISOString(), by: this.agent.did, kind, title, amount: m.amount, currency: m.currency, cms, ...(escrow ? { escrow } : {}) }; }
   private tellSpent(key: string) { const x = this.s.prepared[key]; if (!x) return; delete this.s.prepared[key]; this.record(x.purse, x.entry, x.openings); }
@@ -427,8 +431,11 @@ export class Purses {
     const pay = (v.offer.terms as { payment?: { plan: PlanPublic; keys: Record<string, Did>; pay_to?: Record<string, ShieldedAddress> } } | null)?.payment;
     if (!pay || (act.terms && hashId({ plan: pay.plan, keys: pay.keys } as unknown as Json) !== act.terms)) throw new Error('the agreement has another payment plan');
     if (act.terms && lines.some(l => { const to = pay.pay_to?.[pay.plan.payouts[l.index]?.to ?? '']; return to && to.owner !== l.recipient.owner; })) throw new Error('the money does not go to the parties of the agreement');
-    return { deal: v.offer.profile, parties: Object.fromEntries(Object.entries(v.offer.roles)) as unknown as Json };
+    return { deal: v.offer.profile, parties: Object.fromEntries(Object.entries(v.offer.roles)) as unknown as Json,
+      ...(v.offer.principals ? { in_the_name_of: Object.fromEntries(Object.entries(v.offer.principals).map(([role, x]) => [role, x.principal])) as unknown as Json } : {}) };
   }
+  /** For the account book: an agreement that does not check is as good as none. */
+  private shown(raw: Json | undefined, escrow: string): Json { try { return this.dealOf(raw, { escrow }, []); } catch (e) { return { deal: (e as Error).message }; } }
   private async asked(from: Did, m: Extract<PurseMessage, { t: 'ask' }>) {
     const a = m.ask, p = this.get(a?.purse);
     if (!p.charter.members.some(x => x.did === from) || !Array.isArray(a.acts) || !a.acts.length) throw new AccordError('forbidden', 'the question is not from a member');

@@ -79,4 +79,18 @@ describe('joint purse', () => {
     await Promise.all([ann, bob].map(a => leftIs(a, 212_000, next)));
     await Promise.all([ann, bob].map(a => leftIs(a, 0)));
   });
+
+  test('the one who leads stops right after the decision: on return the share is paid and the rest moves', async () => {
+    const all = ann.purses.balance(next, CUR), before = own(bob), share = Math.floor(all / 2);
+    const wallet = ann.party!.purseWallet(next);
+    wallet.send = async () => { throw new Error('the power went out'); };
+    const removing = ann.purses.remove(next, bob.did).then(() => 'done', e => (e as Error).message);
+    await yes(bob, 'Bob leaves with');
+    expect(await removing).toBe('the power went out');
+    expect(own(bob)).toBe(before);
+    ann = await again(ann, 'ann');
+    await bob.party!.wallet.waitBalance(CUR, before + share);
+    const last = await ann.purses.until(() => ann.purses.ids()[0]);
+    await leftIs(ann, all - share, last);
+  });
 });

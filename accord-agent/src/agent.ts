@@ -437,8 +437,8 @@ export class Agent {
     return this.party.spend({ escrow, line: idx }, { escrow: deal, ...(role ? { role } : { plan: p.plan, keys: p.keys }) }, lines);
   }
   /** Who pays in a deal we run: we ourselves, a principal from their allowance, or a joint purse (then refunds go to them too). */
-  payer(o?: { principal: Did; allowance: string } | { purse: string; title: string }) {
-    if (o && 'purse' in o) return { pay_to: this.purses.address(o.purse), as: () => ({}), fund: (id: HashId, lines: { cap: number; to: ShieldedAddress }[]) => { this.purses.use(o.purse, id, o.title); return this.deals.fund(id, lines); } };
+  payer(o?: { principal: Did; allowance: string } | { purse: string; title: string; /** in whose name, under their power of attorney (an enterprise) */ principal?: Did }) {
+    if (o && 'purse' in o) return { pay_to: this.purses.address(o.purse), as: (profile: string, role: string) => o.principal ? { principals: this.actingFor(o.principal, profile, role) } : {}, fund: (id: HashId, lines: { cap: number; to: ShieldedAddress }[]) => { this.purses.use(o.purse, id, o.title); return this.deals.fund(id, lines); } };
     const to = o ? this.principalPayTo(o.principal) : this.payTo();
     if (!to) throw new Error('the principal\'s address is not known: a power of attorney kit is needed');
     return {

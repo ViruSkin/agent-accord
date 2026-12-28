@@ -27,11 +27,15 @@ export function commerceTools(o: CommerceOptions) {
       fulfillment: z.enum(['delivery', 'pickup']).optional().describe('delivery (default) or pickup — the person collects it themselves'),
       document: z.string().optional().describe('document number from docs_list (for example, a prescription), if the listing is sold on a document; the gateway shows the seller only the required fields'),
       purse: z.string().optional().describe('pay from this joint purse (accord_purses): by its rules, other members may have to agree'),
+      for_principal: z.string().optional().describe('together with purse: buy in the name of this principal (an enterprise) under the person\'s power of attorney from accord_powers'),
     }),
     async run(x) {
       const owner = gw.owner();
       const pickup = x.fulfillment === 'pickup';
       if (!owner.zone || (!pickup && !owner.address)) throw new Error(pickup ? 'the person\'s area is not set — ask them to set up the gateway' : 'the person\'s area and delivery address are not set — ask them to set up the gateway');
+      if (x.for_principal && !x.purse) throw new Error('for_principal goes together with purse');
+      const principal = x.for_principal ? String(x.for_principal) as Did : null;
+      if (principal && !gw.agent.powerFor(principal, 'commerce', 'buyer')) throw new Error('there is no valid power of attorney from this principal for purchases');
       const hit = book.get(String(x.hit));
       const variant = x.variant !== undefined ? Number(x.variant) : hit.variants[0] ?? 0;
       // a listing sold "on a document": the seller gets only the fields it requires (type, matching fields, quantity), not the diagnosis
@@ -48,9 +52,9 @@ export function commerceTools(o: CommerceOptions) {
       const details = { seller: gw.who(hit.author), item: s.title, sku: s.sku, quantity: s.quantity, fulfillment: s.fulfillment, ship_from: s.ship_from, ...(s.pickup_at ? { pickup_at: s.pickup_at, pickup_distance_m: s.pickup_distance_m } : {}), goods_max: s.goods_max, delivery: s.delivery, total_max: s.total_max, eta_hours: s.eta_hours, reserved_until: s.reserved_until,
         arbiters: s.arbiters, arbiter_fee_if_dispute: s.arbiter_fee,
         // the shop insured the cargo: the buyer does not pay for that; if the cargo is lost, the insurer pays the shop
-        cargo_insured_by_seller: s.insured, ...(x.purse ? { from_purse: String(x.purse) } : {}) } as unknown as Json;
+        cargo_insured_by_seller: s.insured, ...(x.purse ? { from_purse: String(x.purse) } : {}), ...(principal ? { in_the_name_of: gw.who(principal) } : {}) } as unknown as Json;
       const c = gw.requestConfirmation(`Pay: ${s.title} × ${s.quantity}, up to ${s.total_max.amount / 100} ${s.total_max.currency}`, details, async () => {
-        const r = await executePurchase(gw.agent, pq, { address: gw.owner().address ?? {}, zone: owner.zone!, chain: o.chain, ...(o.policy ? { policy: o.policy } : {}), ...(x.purse ? { onBehalf: { purse: String(x.purse), title: s.title } } : {}) });
+        const r = await executePurchase(gw.agent, pq, { address: gw.owner().address ?? {}, zone: owner.zone!, chain: o.chain, ...(o.policy ? { policy: o.policy } : {}), ...(x.purse ? { onBehalf: { purse: String(x.purse), title: s.title, ...(principal ? { principal } : {}) } } : {}) });
         return r as unknown as Json;
       // AP2: the payee is the seller (the escrow itself splits the amount between the shop and the carrier)
       // (mandates are for the person's own money, a joint purse has its own rules)

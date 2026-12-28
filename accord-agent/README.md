@@ -87,7 +87,7 @@ A deal on another person's behalf: a parent for a child, a son for his mother at
 - example: buying a subscription for the principal, including from their allowance (`purchaseFor` in [examples/media](examples/media/media.ts)).
 
 **Joint purse** (ADR 0127, spec 01 §Joint purse) — `agent.purses` ([src/purse.ts](src/purse.ts)): `propose(charter)`, `put`, `pay`, `invite`, `leave`, `remove`, `change`, `view`; questions of the
-other members — `onQuestion` / `answer`. Serve `purses.handlers()` and call `purses.online(url)`. A sphere pays from a purse with `agent.payer({ purse, title })`, a common device
+other members — `onQuestion` / `answer`. Serve `purses.handlers()` and call `purses.online(url)`. A sphere pays from a purse with `agent.payer({ purse, title, principal? })`, a common device
 gets `openAllowance(…, { purse })`.
 
 ## Reviews and reputation
@@ -119,6 +119,7 @@ Each example is a sphere participant on this framework (the second layer); the s
 - [examples/payroll](examples/payroll/wages.ts) — wages at the worker's agent (profile payroll/v0, ADR 0123): comes for the pay of each period, recomputes it, sees it locked; a part in shares.
 - [examples/benefits](examples/benefits/benefits.ts) — state payments at the person's agent (profile benefits/v0, ADR 0124): checks the agency before showing a document.
 - [examples/family](examples/family/family.ts) — a family's charter for a joint purse (ADR 0127): daily spending, larger sums together, children's pocket money.
+- [examples/enterprise](examples/enterprise/enterprise.ts) — an enterprise (ADR 0128): limits of buyers, signatures, hiring, dismissal.
 - [examples/appointment](examples/appointment/booking.ts) — booking a master (profile appointment/v0, ADR 0125): free times, a booking, a move, a dispute.
 - [examples/food](examples/food/order.ts) — a food order at the buyer's agent (profile food/v0, ADR 0038): kitchen quotes (the food license is checked by passport).
 - [examples/fund](examples/fund/pledge.ts) — a pledge to a campaign at the backer's agent (profile fund/v0, ADR 0089): a pledge with a hidden amount, the award is a hidden move into a pooled deal.

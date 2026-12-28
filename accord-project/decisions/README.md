@@ -145,3 +145,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0125. The "booking a master" sphere](0125-domain-appointment.md) — accepted
 - [0126. Job board: anonymous cards and invitations](0126-job-board.md) — accepted
 - [0127. Joint purse: several people act as one party](0127-joint-purse.md) — accepted
+- [0128. An enterprise as one party: its people buy in its name by its rules](0128-enterprise-as-one-party.md) — accepted
