@@ -12,7 +12,7 @@ import { verifyChain, isRedacted, readableBy, type Log, type LogHead } from './l
 import { recordId, verifyRecord } from './record.ts';
 import { seal, unseal, isSealed, type Sealed } from './sealed.ts';
 import { fetchLog } from './logsync.ts';
-import { subscribeStream, type StreamSubscription } from './ws.ts';
+import { subscribeStream, type KeepOptions, type StreamSubscription } from './ws.ts';
 import { chunkRoot, MT_STORAGE_POSSESSION_SUBSCRIBE, MT_STORAGE_POSSESSION_PUSH, type PossessionProof } from './possession.ts';
 import type { SignedRecord } from './record.ts';
 import type { Warrant } from './audit.ts';
@@ -254,6 +254,8 @@ export async function fetchLogAny(keys: KeyPair, author: Did, sources: { author?
   return got.sort((a, b) => (b.head?.seq ?? -1) - (a.head?.seq ?? -1))[0]!;
 }
 
+const keepOf = (o: KeepOptions): KeepOptions => ({ ...(o.keep ? { keep: o.keep } : {}), ...(o.onDown ? { onDown: o.onDown } : {}), ...(o.onUp ? { onUp: o.onUp } : {}) });
+
 /**
  * Subscription to an author's journal through a mirror: each portion is verified as a continuation of a known head (the
  * author's signatures), foreign and substituted records are an error. This way a million readers go to mirrors and not
@@ -261,12 +263,15 @@ export async function fetchLogAny(keys: KeyPair, author: Did, sources: { author?
  */
 export function subscribeMirroredLog(url: string, keys: KeyPair, storage: Did, author: Did, opts: { anchor?: LogHead; onRecords: (r: SignedRecord[]) => void; onError?: (e: Error) => void; onClose?: () => void;
   /** The mirror has ended (the storage term is over): the journal is now to be read from the author or another mirror. */
-  onEnded?: (reason: string) => void }): StreamSubscription & { head(): LogHead | null } {
+  onEnded?: (reason: string) => void } & KeepOptions): StreamSubscription & { head(): LogHead | null } {
   let head: LogHead | null = opts.anchor ?? null;
   // placeholders whose sealed copies have not arrived yet: a copy may arrive later than its placeholder
   const stubs = new Map<number, string>();
   let chain = Promise.resolve();
-  const sub = subscribeStream(url, keys, storage, MT_STORAGE_LOG_SUBSCRIBE, { author, from_seq: head ? head.seq + 1 : 0 }, {
+  const sub = subscribeStream(url, keys, storage, MT_STORAGE_LOG_SUBSCRIBE,
+    // after a break — from the known head, or earlier if a sealed copy has not arrived yet: it could have been missed
+    () => ({ author, from_seq: stubs.keys().next().value ?? (head ? head.seq + 1 : 0) }), {
+    ...keepOf(opts),
     onEvent: env => {
       if (env.type === MT_STORAGE_LOG_CLOSED) {
         const c = env.body as { author?: unknown; reason?: unknown } | null;
@@ -336,8 +341,9 @@ export async function checkStorage(o: { url: string; keys: KeyPair; storage: Did
 }
 
 /** Proofs of storage of a file: past ones at once, new ones at the moment the storage makes them (by event). */
-export function subscribePossession(url: string, keys: KeyPair, storage: Did, blob: HashId, onProofs: (p: PossessionProof[]) => void, o: { onClose?: () => void } = {}): StreamSubscription {
+export function subscribePossession(url: string, keys: KeyPair, storage: Did, blob: HashId, onProofs: (p: PossessionProof[]) => void, o: { onClose?: () => void } & KeepOptions = {}): StreamSubscription {
   return subscribeStream(url, keys, storage, MT_STORAGE_POSSESSION_SUBSCRIBE, { blob }, {
+    ...keepOf(o),
     onEvent: env => { if (env.type === MT_STORAGE_POSSESSION_PUSH) onProofs(((env.body as { proofs?: PossessionProof[] } | null)?.proofs ?? [])); },
     ...(o.onClose ? { onClose: o.onClose } : {}),
   });
