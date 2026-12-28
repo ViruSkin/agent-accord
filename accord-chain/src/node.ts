@@ -10,17 +10,21 @@ import { MAX_BLOCK_BYTES, MAX_BLOCK_TXS, blockId, blockHeader, buildBlock, commi
 import { Consensus, type ConsensusMemory, type ConsensusMsg } from './consensus.ts';
 import { MAX_TX_BYTES, proofBinding, txErrors, txId, signTx, type Tx } from './tx.ts';
 import { accountView } from './views.ts';
-import { proofQueue, verifyWith, transferPublic, lockPublic, claimPublic, ratePublic, groupSumPublic, movePublic, moveOutPublic, type MoveInputs, type MoveOutInputs, type GroupSumInputs, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, claimTaxPublic, type ClaimTaxInputs, personPublic, type PersonInputs } from './zk.ts';
+import { proofQueue, verifyWith, transferPublic, lockPublic, claimPublic, ratePublic, purseLockPublic, pursePayPublic, groupSumPublic, movePublic, moveOutPublic, type MoveInputs, type MoveOutInputs, type GroupSumInputs, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, claimTaxPublic, type ClaimTaxInputs, personPublic, type PersonInputs } from './zk.ts';
 import type { NoteCipher } from './notes.ts';
 
 const SHIELDED = new Set(['shield.mint', 'shield.deposit', 'shield.transfer', 'shield.withdraw', 'shield.redeem', 'shield.escrow.open', 'shield.escrow.deposit', 'shield.escrow.claim', 'shield.escrow.move', 'shield.escrow.spend', 'shield.move.out', 'group.sum']);
 
 /** Which circuit and which public values a shielded operation has. */
-function proofOf(tx: Tx): { circuit: 'transfer' | 'lock' | 'claim' | 'groupsum' | 'move' | 'moveout' | 'spend' | 'claimtax'; list: string[]; proof: string } | null {
+function proofOf(tx: Tx): { circuit: 'purselock' | 'pursepay' | 'transfer' | 'lock' | 'claim' | 'groupsum' | 'move' | 'moveout' | 'spend' | 'claimtax'; list: string[]; proof: string } | null {
   const b = tx.body as { proof?: unknown; inputs?: unknown };
   if (typeof b?.proof !== 'string' || !b.inputs || typeof b.inputs !== 'object') return null;
   try {
     const bind = proofBinding(tx);
+    // money of a joint purse (ADR 0127): that the limit is the one of the rule used is checked at execution
+    const purse = (b as { purse?: { id: string; limit: string } }).purse;
+    if (purse && (tx.type === 'shield.escrow.open' || tx.type === 'shield.escrow.deposit')) return { circuit: 'purselock', list: purseLockPublic(b.inputs as LockInputs, purse.id, purse.limit, bind), proof: b.proof };
+    if (purse && tx.type === 'shield.transfer') return { circuit: 'pursepay', list: pursePayPublic(b.inputs as PublicInputs, purse.id, purse.limit, bind), proof: b.proof };
     if (tx.type === 'shield.move.out') return { circuit: 'moveout', list: moveOutPublic(b.inputs as MoveOutInputs, bind), proof: b.proof };
     if (tx.type === 'shield.escrow.move') return { circuit: 'move', list: movePublic(b.inputs as MoveInputs, bind), proof: b.proof };
     // spending by power of attorney (ADR 0097): the same public inputs as for a move, proven by the line's recipient

@@ -10,8 +10,9 @@ import {
 } from 'accord-core';
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
 import { memberTreeOf, keepMemberTree, savedMembers, MemberTree } from './members.ts';
-import { appendLeaf, merklePath, GROUP_N, assetField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf, taxCommitment, TAX_ROWS, type TaxRow, voteScope, voteMessage, type PersonInputs } from './zk.ts';
+import { appendLeaf, merklePath, GROUP_N, assetField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf, taxCommitment, TAX_ROWS, type TaxRow, voteScope, voteMessage, type PersonInputs, PURSE_MERGE } from './zk.ts';
 import { isNoteCipher, type NoteCipher } from './notes.ts';
+import { purseAct, purseErrors, purseVoteBytes, MAX_PURSE_MEMBERS, type PurseRule, type PurseState } from './purse.ts';
 import { equivocationOf, type Equivocation } from './equivocation.ts';
 import { trackState, checkpoint } from './merkle.ts';
 
@@ -221,6 +222,8 @@ export interface State {
    * at least min — reached, otherwise failed. The field appears with the first group.
    */
   groups?: Record<string, Group>;
+  /** Joint purses (spec 12 §Joint purse, ADR 0127): id → members' keys, spending rules. The money is notes nobody but the purse can spend. */
+  purses?: Record<string, PurseState>;
   /** Common facts (spec 12 §Common facts, ADR 0112): who posted → topic → values. Posted once, never changed. */
   posted?: Record<string, Record<string, PostedFact>>;
   /** The list of participants with a passport for the anonymous limit: a tree of leaves H(H(secret), quota). */
@@ -285,6 +288,8 @@ export type ChainEvent =
   | { kind: 'document'; tag: string; state: 'revoked'; by: Did; to: Did[]; all: true }
   /** The result of a ballot at the deadline — to everyone (ADR 0100). */
   | { kind: 'ballot'; ballot: string; title: string; options: string[]; tally: number[]; to: Did[]; all: true }
+  /** A joint purse was opened, changed or spent from: by whose votes, under which rule, into which deal. The members recognize it. */
+  | { kind: 'purse'; purse: string; change: 'opened' | 'changed' | 'spent'; by: Did[]; rule: number | null; escrow: string | null; cms: string[]; to: Did[]; all: true }
   /** A common fact — to everyone (ADR 0112). */
   | { kind: 'posted'; by: Did; topic: string; values: Record<string, number>; to: Did[]; all: true };
 
@@ -901,6 +906,8 @@ export class Machine {
       }
       case 'shield.escrow.open': return this.audited(tx, id, () => this.openP(tx, id));
       case 'fact.post': return this.postFact(tx);
+      case 'purse.open': return this.openPurse(tx, id);
+      case 'purse.change': return this.changePurse(tx);
       case 'group.open': return this.openGroup(tx);
       case 'group.join': return this.joinGroup(tx);
       case 'group.sum': return this.sumGroup(tx, id);
@@ -963,6 +970,7 @@ export class Machine {
   private shielded(tx: Tx, id: HashId) {
     const b = tx.body as { proof?: unknown; inputs?: PublicInputs; notes?: unknown[]; currency?: unknown; amount?: unknown; to?: unknown; issuer?: unknown; claim?: unknown };
     const p = b.inputs as PublicInputs;
+    if ((b as { purse?: unknown }).purse !== undefined && tx.type !== 'shield.transfer') fail('bad_request', 'purse: a payment or a lock');
     if (typeof b.proof !== 'string' || !p || !isFieldHex(p.root) || !Array.isArray(p.nf) || p.nf.length !== 2 || !p.nf.every(isFieldHex) || !Array.isArray(p.cm) || p.cm.length !== 2 || !p.cm.every(isFieldHex)
       || !Number.isSafeInteger(p.pub_in) || !Number.isSafeInteger(p.pub_out) || p.pub_in < 0 || p.pub_out < 0 || !isFieldHex(p.asset)
       || !Array.isArray(b.notes) || b.notes.length !== 2 || !b.notes.every(isNoteCipher)) fail('bad_request', '{ proof, inputs, notes[2] }');
@@ -975,6 +983,8 @@ export class Machine {
     switch (tx.type) {
       case 'shield.transfer':
         if (p.pub_in !== 0 || p.pub_out !== 0) fail('bad_request', 'a transfer does not bring money in or out');
+        // out of a joint purse: only by the votes of its rule, and one approved note is paid once
+        if ((b as { purse?: unknown }).purse !== undefined) this.votedPurse((b as { purse?: unknown }).purse, merge => purseAct.pay(p.cm[0], merge), null, [p.cm[0]]);
         break;
       case 'shield.mint': {
         // issuance is open (the amount and currency are visible — the reserve is checked against them), the recipient is not
@@ -1092,6 +1102,8 @@ export class Machine {
     }
     // the caller's checks come before spending: a failed operation changes nothing (spec 12 §Operation)
     check?.(used);
+    const pb = b as { purse?: unknown; plan?: unknown; keys?: unknown; role?: unknown };
+    if (pb.purse !== undefined) this.votedPurse(pb.purse, () => purseAct.lock({ escrow: e.id, ...(tx.type === 'shield.escrow.open' ? { plan: pb.plan, keys: pb.keys } : { role: pb.role }), line_cm: p.line_cm, line_index: p.line_index } as never), e.id, p.line_cm.filter((_, k) => p.line_index[k] !== NO_LINE));
     this.poolSpend(p.nf, p.root);
     if (!this.proofOk(id)) fail('bad_proof', 'the proof does not verify');
     this.poolAppend(p.nf, [p.cm_change], b.notes as NoteCipher[]);
@@ -1450,6 +1462,67 @@ export class Machine {
     for (const e of Object.values(this.s.pescrows)) if (e.state === 'locked' && refers(e.plan)) { this.changeP(e, { kind: 'posted', by: tx.from, topic, values }); this.evaluateP(e); }
   }
   private posted = (by: Did, topic: string): PostedFact | null => this.s.posted?.[by]?.[topic] ?? null;
+
+  // ---------- joint purse (spec 12 §Joint purse, ADR 0127) ----------
+  private purseTerms(b: Record<string, unknown>) {
+    const e = purseErrors(b);
+    if (e.length) fail('bad_request', `purse: ${e.join('; ')}`);
+    return { members: b.members as Did[], rules: b.rules as PurseRule[], change: b.change as PurseState['change'] };
+  }
+  private openPurse(tx: Tx, id: HashId) {
+    const terms = this.purseTerms(tx.body as Record<string, unknown>);
+    (this.s.purses ??= {})[id] = { ...terms, n: 0, used: {}, paid: {}, spent: 0 };
+    this.emit({ kind: 'purse', purse: id, change: 'opened', by: [], rule: null, escrow: null, cms: [], to: terms.members, all: true });
+  }
+  /** The votes under this act: different members of the list, at least min, each signature by the member's present key. */
+  private countVotes(id: string, p: PurseState, act: Json, votes: unknown, who: { of: Did[]; min: number }): Did[] {
+    if (!Array.isArray(votes) || votes.length > MAX_PURSE_MEMBERS) fail('bad_request', 'votes: a list');
+    const bytes = purseVoteBytes(this.s.chain, id, p.n, act), by = new Set<Did>();
+    for (const v of votes as { by?: unknown; sig?: unknown }[]) {
+      if (!isDid(v?.by) || typeof v.sig !== 'string' || !who.of.includes(v.by as Did) || by.has(v.by as Did)) fail('forbidden', 'a vote is not from a member this rule names, or is counted twice');
+      let ok = false;
+      try { ok = verifyBytes(v.by as Did, fromB64u(v.sig as string), bytes, { live: true, history: keyHistoryOf(this.s, v.by as Did) }); } catch { ok = false; }
+      if (!ok) fail('forbidden', 'a vote is for something else');
+      by.add(v.by as Did);
+    }
+    if (by.size < who.min) fail('forbidden', `the purse needs ${who.min} votes, there are ${by.size}`);
+    return [...by];
+  }
+  private changePurse(tx: Tx) {
+    const b = tx.body as Record<string, unknown>, id = b.purse as string, p = typeof id === 'string' ? this.s.purses?.[id] : undefined;
+    if (!p) fail('not_found', 'no such purse');
+    const terms = this.purseTerms(b), by = this.countVotes(id, p!, purseAct.change(terms), b.votes, p!.change);
+    const was = p!.members;
+    // votes given before the change are for the former rules: they no longer count
+    this.s.purses![id] = { ...terms, n: p!.n + 1, used: {}, paid: p!.paid, spent: p!.spent };
+    this.emit({ kind: 'purse', purse: id, change: 'changed', by, rule: null, escrow: null, cms: [], to: [...new Set([...was, ...terms.members])], all: true });
+  }
+  /** Money leaves a purse: the rule, its limit and pace, the votes for exactly these outputs. merge — the purse's own notes put together. */
+  private votedPurse(raw: unknown, act: (merge: boolean) => Json, escrow: string | null, cms: string[]) {
+    const b = (raw ?? {}) as { id?: unknown; rule?: unknown; limit?: unknown; votes?: unknown };
+    const id = b.id as string, p = typeof id === 'string' ? this.s.purses?.[id] : undefined;
+    if (!p) fail('not_found', 'no such purse');
+    if (b.rule === 'merge' && escrow === null) {
+      if (b.limit !== hex(PURSE_MERGE)) fail('bad_request', 'limit: a merge');
+      this.countVotes(id, p!, act(true), b.votes, { of: p!.members, min: 1 });
+      return;
+    }
+    const rule = Number.isSafeInteger(b.rule) ? p!.rules[b.rule as number] : undefined;
+    if (!rule) fail('bad_request', 'no such rule of the purse');
+    if (b.limit !== (rule!.limit ?? hex(0n))) fail('bad_request', 'limit: not the one of the rule');
+    const by = this.countVotes(id, p!, act(false), b.votes, rule!);
+    if (escrow === null) {
+      if (p!.paid[cms[0]!]) fail('conflict', 'this payment has already been made');
+      p!.paid[cms[0]!] = true;
+    }
+    p!.spent++;
+    if (rule!.per) {
+      const from = this.time - rule!.per.ms, recent = (p!.used[String(b.rule)] ?? []).filter(t => t > from);
+      if (recent.length >= rule!.per.count) fail('conflict', 'the rule has been used as many times as it allows for now');
+      p!.used[String(b.rule)] = [...recent, this.time];
+    }
+    this.emit({ kind: 'purse', purse: id, change: 'spent', by, rule: b.rule as number, escrow, cms, to: p!.members, all: true });
+  }
 
   // ---------- threshold groups (spec 12 §Groups, ADR 0088) ----------
   private openGroup(tx: Tx) {
