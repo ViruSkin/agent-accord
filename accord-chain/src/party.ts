@@ -292,15 +292,21 @@ export class Party {
    */
   async takeSeat(escrow: string, seat: KeyPair): Promise<void> {
     if (this.seats.has(escrow)) return;
+    await this.join(escrow, async e => {
+      if (!e.drawn || e.drawn !== this.keyFor(escrow).did) throw new Error('the lot has not fallen on us in this deal');
+      await this.sit(escrow, seat.secretKey);
+      (this.saved.seats ??= {})[escrow] = toB64u(seat.secretKey); this.persist();
+    });
+  }
+  /** Take part in a deal that is already on the network: its terms (expectTerms) and our key in it (bindKey) are given before this. The deal is taken anew, as proven. */
+  async join(escrow: string, before?: (e: PEscrow) => Promise<void>): Promise<void> {
     const want = this.saved.expect?.[escrow];
     // in the queue of events: nothing that comes meanwhile is lost
     const run = this.queue.then(async () => {
       const e = await this.client.proven(['pescrow', escrow]) as unknown as PEscrow | null;
       if (!e) throw new Error('there is no such deal on the network');
       if (want === undefined || canonicalString({ plan: e.plan, keys: e.keys } as unknown as Json) !== want) throw new Error('the deal on the network is not under this agreement');
-      if (!e.drawn || e.drawn !== this.keyFor(escrow).did) throw new Error('the lot has not fallen on us in this deal');
-      await this.sit(escrow, seat.secretKey);
-      (this.saved.seats ??= {})[escrow] = toB64u(seat.secretKey); this.persist();
+      await before?.(e);
       this.deals.delete(escrow); this.proofs.set(escrow, e);
       for (const ch of this.eventsOf(e)) await this.apply(escrow, ch);
     });
@@ -361,6 +367,8 @@ export class Party {
   }
   /** The opening of a line we know, also in a deal that is over. */
   openingOf(escrow: string, cm: string): LineOpening | null { return (this.saved.openings[escrow] ?? []).find(o => o.cm === cm) ?? null; }
+  /** The opening of our line for this payout. */
+  openingAt(escrow: string, payout: number): LineOpening | null { return (this.saved.openings[escrow] ?? []).find(o => o.index === payout) ?? null; }
   /** Go over to another address of ours. before — what must be on the network before the first money comes there. */
   private async useWallet(gen: number, will: string | null, before: (next: Wallet) => Promise<void>): Promise<void> {
     const old = this.current, next = new Wallet(this.keys, null, gen, null, null, will);
