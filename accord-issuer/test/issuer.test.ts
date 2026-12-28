@@ -1,6 +1,7 @@
 import { expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import { generateKeyPair, hashId, type KeyPair } from 'accord-core';
+import { join } from 'node:path';
+import { generateKeyPair, hashId, writeJson, type KeyPair } from 'accord-core';
 import { ChainNode, Party, shutdownZk, type PlanPublic, type DealEvent } from '../../accord-chain/src/index.ts';
 import { world } from '../../accord-chain/test/helpers.ts';
 import { Issuer, MemoryAccounts, issuerServe, payFromAccount, cashOut, fundFromAccount } from '../src/index.ts';
@@ -43,8 +44,9 @@ test('payment from the account: the missing amount is minted at the moment of th
   expect(await cashOut(S, bank, 1_200_00, 'THB')).toEqual({ amount: 1_200_00, currency: 'THB' });
   expect(accounts.balance(S.did, 'THB')).toBe(1_200_00);
   expect(S.wallet.balance('THB')).toBe(0);
-  const red = issuer.party.client.account!.redemptions.find(r => r.amount === 1_200_00)!;
-  expect(red.paid_at).not.toBeNull();
+  // the mark on the network follows the answer
+  const paid = () => issuer.party.client.account!.redemptions.find(r => r.amount === 1_200_00)!.paid_at !== null;
+  if (!paid()) await new Promise<void>(r => { const off = issuer.party.client.on(() => { if (paid()) { off(); r(); } }); });
 }, 120_000);
 
 test('refusals: not enough in the account — the lock fails, the account is untouched; someone else\'s redemption secret; a repeated cash-out', async () => {
@@ -61,10 +63,32 @@ test('refusals: not enough in the account — the lock fails, the account is unt
   // cash-out: the redemption exists, but the secret is someone else's — do not credit
   await fundFromAccount(B, bank, 60_00, 'THB');
   await B.wallet.waitBalance('THB', 60_00);
-  const r = await B.wallet.redeem(issuer.did, 60_00, 'THB');
+  const r = await B.wallet.redeem(issuer.did, 60_00, 'THB', B.did);
   expect(r.ok).toBe(true);
   await expect(issuer.cashOut(B.did, { redemption: r.id, secret: '0'.repeat(64) })).rejects.toThrow(/secret/);
+  await expect(issuer.cashOut(generateKeyPair().did, { redemption: r.id, secret: r.secret })).rejects.toThrow(/holder/);
   expect((await issuer.cashOut(B.did, { redemption: r.id, secret: r.secret })).amount).toBe(60_00);
   await expect(issuer.cashOut(B.did, { redemption: r.id, secret: r.secret })).rejects.toThrow(/already paid out/);
   expect(accounts.balance(B.did, 'THB')).toBe(100_00);         // 100 − 60 minted + 60 cashed out
+}, 120_000);
+
+test('the answer of the network is lost: the money is neither lost nor minted twice; the operation is finished by what the network shows', async () => {
+  const B = await open(generateKeyPair(), 'unlucky');
+  accounts.open(B.did, 'THB', 100_00);
+  const client = issuer.party.client, real = client.sendTx;
+  client.sendTx = tx => { void real(tx); return Promise.reject(new Error('the connection was reset')); };
+  const err = await issuer.fund(B.did, { amount: 40_00, currency: 'THB', to: B.wallet.address }, 'envelope').catch(e => e as Error);
+  client.sendTx = real;
+  expect((err as Error).message).toMatch(/not known yet/);
+  await B.wallet.waitBalance('THB', 40_00);
+  expect(accounts.balance(B.did, 'THB')).toBe(60_00);
+  await expect(issuer.fund(B.did, { amount: 40_00, currency: 'THB', to: B.wallet.address }, 'envelope')).rejects.toThrow(/already been accepted/);
+  expect(accounts.balance(B.did, 'THB')).toBe(60_00);
+  // after a crash between the debit and the sending, the money returns to the account at the next start
+  accounts.debit(B.did, 10_00, 'THB', 'fund:crash');
+  writeJson(join(issuer.party.dir, 'operations.json'), { 'fund:crash': { kind: 'fund', holder: B.did, amount: 10_00, currency: 'THB' } });
+  const back = new Promise<void>(r => { const off = accounts.listen(h => { if (h === B.did) { off(); r(); } }); });
+  new Issuer(issuer.party, accounts, issuer.opts);
+  await back;
+  expect(accounts.balance(B.did, 'THB')).toBe(60_00);
 }, 120_000);

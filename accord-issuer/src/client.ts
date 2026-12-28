@@ -1,5 +1,5 @@
 // The client side: payment from an account at the issuing bank at the moment of a deal, and cash-out to the account (spec 12 §Issuer account).
-import { createEnvelope, request, HttpChannel, type Did } from 'accord-core';
+import { createEnvelope, request, seal, HttpChannel, type Did, type Json } from 'accord-core';
 import type { Party } from '../../accord-chain/src/index.ts';
 import { MT_ISSUER_CASHED, MT_ISSUER_CASHOUT, MT_ISSUER_FUND, MT_ISSUER_FUNDED } from './bank.ts';
 
@@ -16,10 +16,10 @@ export function payFromAccount(party: Party, bank: IssuerRef) {
   party.funding = async (need, currency) => { await fundFromAccount(party, bank, need, currency); };
 }
 
-/** Cash out from the wallet to the account: a private redemption at the bank, and the redemption secret goes to the bank. */
+/** Cash out from the wallet to the account: a private redemption at the bank, and the redemption secret goes to the bank, sealed: whoever has it can claim the money. */
 export async function cashOut(party: Party, bank: IssuerRef, amount: number, currency: string): Promise<{ amount: number; currency: string }> {
-  const r = await party.wallet.redeem(bank.did, amount, currency);
+  const r = await party.wallet.redeem(bank.did, amount, currency, party.keys.did);
   if (!r.ok) throw new Error(`the redemption failed: ${r.error}`);
-  const env = createEnvelope(party.keys, { to: bank.did, type: MT_ISSUER_CASHOUT, body: { redemption: r.id, secret: r.secret } });
+  const env = createEnvelope(party.keys, { to: bank.did, type: MT_ISSUER_CASHOUT, body: { sealed: await seal({ redemption: r.id, secret: r.secret }, [bank.did]) as unknown as Json } });
   return (await request(new HttpChannel(bank.url), party.keys, env, MT_ISSUER_CASHED)).body as { amount: number; currency: string };
 }

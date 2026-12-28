@@ -12,7 +12,7 @@ Usage: bun run cli <command> [options]    bank data: --data <directory>
 
   serve --keys <issuer key file> --chain <url> --chain-id <network> --port N [--currency RUB] [--name <name>]
                                      bank service: payment from the account (minting the missing amount) and cash-out to the account (redemption)
-  open <did> [--amount N] [--currency RUB]   open an account for a client or credit it (while the service is stopped)
+  open <did> [--amount N] [--currency RUB]   open an account for a client or credit it
   accounts                           accounts and balances
 `;
 
