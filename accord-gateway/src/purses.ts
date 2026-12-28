@@ -26,14 +26,19 @@ export function purseTools(gw: Gateway): Tool[] {
     name: 'accord_purses', title: 'Joint purses',
     description: 'Money the person shares with others (a family, flatmates, friends on a trip, a workplace): balances, members and what they put in, rules, the account book. unexplained — spendings nobody has told about.',
     input: z.object({}),
-    async run() { return { purses: await Promise.all(P.ids().map(id => P.view(id))) } as unknown as Json; },
+    async run() { return { purses: await Promise.all(P.ids().map(id => P.view(id))), budgets_agreed: P.budgets() } as unknown as Json; },
   }, {
     name: 'accord_purse_propose', title: 'Share a purse',
     description: 'Propose a joint purse. members — everyone with their did, address of the gateway and a name, the person included. rules — who may spend: of (dids), votes (how many of them must agree), max per operation, per (at most count times in ms); a purchase goes by the fitting rule that needs the fewest other people. change — who changes the members and the rules. share — what a member who leaves takes: contributed (in proportion), equal, none. The network enforces the rules. The person confirms it, then every member does.',
     input: z.object({ name: z.string(), members: z.array(z.object({ name: z.string(), did: z.string(), url: z.string() })).min(1), share: z.enum(['contributed', 'equal', 'none']),
-      rules: z.array(rule).min(1), change: who }),
+      rules: z.array(rule).min(1), change: who,
+      budget: z.object({ from_purse: z.string(), amount: money, every: z.union([z.literal('month'), z.number().int().positive().describe('days')]).optional().describe('without it — once, until ends'), starts: z.string().optional().describe('ISO date'), ends: z.string().optional().describe('ISO date'), rule: z.string().describe('name of a rule of this purse without max and per: by its votes the rest goes back') }).optional()
+        .describe('a budget (a department, a trip): a part of another purse the person is a member of, filled up anew every period, the rest goes back. The members of that purse agree once') }),
     async run(x) {
-      const c = x as unknown as PurseCharter;
+      const { budget: b, ...rest } = x as { budget?: { from_purse: string; amount: PurseMoney; every?: 'month' | number; starts?: string; ends?: string; rule: string } };
+      const c = { ...rest, ...(b ? { budget: P.budgetFrom(b.from_purse, b.amount, { rule: b.rule, period: b.every === undefined ? null : b.every === 'month' ? 'month' : b.every * 86_400_000, ...(b.starts ? { from: new Date(b.starts) } : {}), ...(b.ends ? { ends: new Date(b.ends) } : {}) }) } : {}) } as unknown as PurseCharter;
+      const e = charterErrors(c);
+      if (e.length) throw new Error(e.join('; '));
       return askHuman(gw, `Share the purse "${c.name}" with ${c.members.filter(m => m.did !== gw.did).map(m => m.name).join(', ')}`, { members: c.members as unknown as Json, rules: describeCharter(c) }, async () => { P.propose(c); return { proposed: c.name, next: 'It opens when every member has agreed; see accord_purses.' }; });
     },
   }, {
@@ -66,6 +71,17 @@ export function purseTools(gw: Gateway): Tool[] {
         if (m) { P.invite(id, m, set); return { invited: m.name, next: 'After they agree the members vote; see accord_purses.' } as Json; }
         await P.change(id, set(P.charter(id))); return { changed: now.name };
       });
+    },
+  }, {
+    name: 'accord_purse_budget_stop', title: 'End a budget',
+    description: 'purse — a purse with a budget the person manages: it ends now, the rest goes back. Or ref (budgets_agreed in accord_purses) — take back the person\'s consent to a budget out of a purse of theirs: the next part needs a new one. The person confirms it.',
+    input: z.object({ purse: z.string().optional(), ref: z.string().optional() }),
+    async run(x) {
+      if (!x.purse === !x.ref) throw new Error('either purse or ref');
+      if (x.purse) { const id = String(x.purse); return askHuman(gw, `End the budget "${nameOf(id)}"`, { purse: id }, async () => { await P.endBudget(id); return { ended: id }; }); }
+      const b = P.budgets().find(y => y.ref === x.ref);
+      if (!b) throw new Error('there is no such consent');
+      return askHuman(gw, `Take back the consent to the budget "${b.name}"`, b as unknown as Json, async () => { P.withdrawBudget(b.ref); return { withdrawn: b.name }; });
     },
   }, {
     name: 'accord_purse_leave', title: 'Leave a joint purse, or part with a member',
