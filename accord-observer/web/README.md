@@ -26,5 +26,5 @@ recent history: the latest orders and messages.
 The easiest way is `bun run sim` in `accord-sim` (the hub, the world, the bots and the screen at once). Separately:
 ```
 bun install
-bun --bun run dev          # http://localhost:3000, the default hub is ws://127.0.0.1:7950/live (?hub=… for another)
+bun --bun run dev          # http://localhost:3000 — open it by the link the hub prints (…/#hub=<address with a token>)
 ```

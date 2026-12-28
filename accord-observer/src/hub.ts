@@ -1,15 +1,21 @@
 // Observer hub: accepts copies from the tap (WebSocket /tap), stores them and writes them to a file, serves the screens
 // (WebSocket /live) — immediately, over a persistent connection. It can replay what was recorded.
-// This is a demonstration tool, outside the protocol: all messages of all participants end up in it.
+// This is a demonstration tool, outside the protocol: all messages of all participants end up in it, and it opens sealed ones. Therefore
+// it listens on this machine only, and reading it takes a token: any page open in the browser of the same machine can reach the port.
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, openSync, readSync, closeSync, fstatSync, watch, existsSync } from 'node:fs';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { isSealed, unseal, keyPairFromSeed, fromB64u, type Did, type KeyPair, type TapEvent } from 'accord-core';
+import { isSealed, unseal, keyPairFromSeed, fromB64u, type Did, type HashId, type KeyPair, type TapEvent } from 'accord-core';
 import type { ObservedEvent, Registry, SourceMessage, ViewerMessage, ViewerRequest } from './types.ts';
 
 type Sock = { send(s: string): unknown; data: { kind: 'tap' | 'live'; source?: string } };
 
 export interface HubOptions {
-  port: number; hostname?: string;
+  port: number;
+  /** Only an address of this machine (127.0.0.1 by default). */
+  hostname?: string;
+  /** The token for reading (screens, GET /events and /registry). Default: a new random one, it is in liveUrl. */
+  token?: string;
   /** Write the stream to a file (JSONL) so it can be replayed later. */
   record?: string;
   /**
@@ -23,7 +29,16 @@ export interface HubOptions {
   snapshotEvents?: number;
 }
 
+const isLoopback = (host: string) => host === 'localhost' || host === '::1' || host === '[::1]' || /^127(\.\d+){3}$/.test(host);
+const digest = (s: string) => createHash('sha256').update(s).digest();
+
 export function startHub(o: HubOptions) {
+  const hostname = o.hostname ?? '127.0.0.1';
+  if (!isLoopback(hostname)) throw new Error('the hub shows everything of everybody: it listens only on an address of this machine (127.0.0.1)');
+  const token = o.token ?? randomBytes(24).toString('base64url'), secret = digest(token);
+  const may = (req: Request, u: URL) => timingSafeEqual(digest(u.searchParams.get('token') ?? req.headers.get('authorization')?.replace(/^Bearer /, '') ?? ''), secret);
+  /** A page of another site may open a WebSocket here: its Origin gives it away. Programs do not send Origin. */
+  const foreign = (req: Request) => { const h = req.headers.get('origin'); if (h === null) return false; try { return !isLoopback(new URL(h).hostname); } catch { return true; } };
   // memory holds the latest events (a ring); event numbering is continuous: events[i] has seq = base + i + 1
   let events: ObservedEvent[] = [];
   let base = 0;
@@ -64,7 +79,7 @@ export function startHub(o: HubOptions) {
     broadcast({ type: 'registry', registry: publicRegistry() });
   };
   const publicRegistry = (): Registry => ({ ...registry, participants: registry.participants.map(({ secret: _s, ...p }) => p) });
-  const keys = (): KeyPair[] => registry.participants.filter(p => p.secret).map(p => keyPairFromSeed(fromB64u(p.secret!)));
+  const keys = (): KeyPair[] => registry.participants.filter(p => p.secret).map(p => keyPairFromSeed(fromB64u(p.secret!), p.next ? { next: p.next as HashId } : {}));
 
   /** "God mode": open everything sealed in an event's envelope with the keys of the simulation's participants. */
   async function reveal(seq: number) {
@@ -88,15 +103,17 @@ export function startHub(o: HubOptions) {
   }
 
   const server = Bun.serve<Sock['data'], never>({
-    port: o.port, hostname: o.hostname ?? '127.0.0.1',
+    port: o.port, hostname,
     fetch(req, srv) {
       const u = new URL(req.url);
+      // sources are programs of this machine: pages have nothing to send here
+      if (u.pathname === '/tap' && req.headers.has('origin')) return new Response('forbidden', { status: 403 });
       if (u.pathname === '/tap') return srv.upgrade(req, { data: { kind: 'tap' } }) ? undefined : new Response('upgrade failed', { status: 400 });
+      if (u.pathname !== '/' && (foreign(req) || !may(req, u))) return new Response('a token is required: the hub prints the link', { status: 403 });
       if (u.pathname === '/live') return srv.upgrade(req, { data: { kind: 'live' } }) ? undefined : new Response('upgrade failed', { status: 400 });
-      const cors = { 'access-control-allow-origin': '*' };
-      if (u.pathname === '/registry') return Response.json(publicRegistry(), { headers: cors });
-      if (u.pathname === '/events') return Response.json(events.slice(Math.max(0, Number(u.searchParams.get('after') ?? 0) - base)), { headers: cors });
-      return new Response('Accord observer hub: WebSocket /tap (sources), /live (viewers); GET /registry, /events', { headers: cors });
+      if (u.pathname === '/registry') return Response.json(publicRegistry());
+      if (u.pathname === '/events') return Response.json(events.slice(Math.max(0, Number(u.searchParams.get('after') ?? 0) - base)));
+      return new Response('Accord observer hub: WebSocket /tap (sources), /live (viewers); GET /registry, /events (with a token)');
     },
     websocket: {
       open(ws) {
@@ -184,7 +201,7 @@ export function startHub(o: HubOptions) {
 
   return {
     port: server.port, url: `http://${server.hostname}:${server.port}`,
-    tapUrl: `ws://${server.hostname}:${server.port}/tap`, liveUrl: `ws://${server.hostname}:${server.port}/live`,
+    tapUrl: `ws://${server.hostname}:${server.port}/tap`, liveUrl: `ws://${server.hostname}:${server.port}/live?token=${token}`, token,
     events: () => events, registry: () => registry,
     onEvent: (fn: (e: ObservedEvent) => void) => { listeners.add(fn); return () => listeners.delete(fn); },
     reveal, replay,
