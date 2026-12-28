@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { generateKeyPair, keyPairFromSeed, rememberKeySet, knownGen, rotateKeys, forgetKeySet, createOffer, acceptOffer, offerId, signFact, type KeyPair, type Json, type EscrowPlan } from 'accord-core';
-import { buildBlock, verifyBlock, execute, stateHash, genesisState, Machine, nextDeadline, signTx, signVote, validatorsOf, type State, type TxType } from '../src/index.ts';
+import { sealForAudit, makeAuditTag, auditTagKey, generateKeyPair, keyPairFromSeed, rememberKeySet, knownGen, rotateKeys, forgetKeySet, createOffer, acceptOffer, offerId, signFact, type KeyPair, type Json, type EscrowPlan } from 'accord-core';
+import { TAG_GRACE_MS, buildBlock, verifyBlock, execute, stateHash, genesisState, Machine, nextDeadline, signTx, signVote, validatorsOf, type State, type TxType } from '../src/index.ts';
 import { world, passport } from './helpers.ts';
 
 const T0 = Date.parse('2026-11-24T10:00:00Z');
@@ -202,6 +202,24 @@ describe('key rotation in the network state (ADR 0115)', () => {
     expect(s.key_rotations?.[old.did]).toEqual([{ id: expect.any(String), time: now, leaked: false }] as never);
     forgetKeySet(old.did);
     expect(run(old, 'keys.rotate', {}, 60_000)).toMatchObject({ ok: false, code: 'bad_request', refused: true });
+  });
+
+  test('an auditor has changed its keys: tags of its former set pass for a short time only, a set the network does not know never', async () => {
+    const w = world(4, T0), next = secret(), one = keyPairFromSeed(secret(), { next }), two = generateKeyPair(), payer = generateKeyPair();
+    const st = genesisState({ ...w.g, audit: { jurisdictions: [{ code: 'XX', members: [one, two].map(k => ({ did: k.did, name: 'auditor', keyset: k.keyset })), k: 2, currencies: ['THB'] }] } });
+    const go = (k: KeyPair, type: TxType, body: unknown, at: number) => { const m = new Machine(st, at); m.begin(); const r = m.apply(signTx(k, { chain: w.g.chain, type, body: body as Json, at })); st.time = at; return r; };
+    const audit = { XX: await sealForAudit({}, [one.did, two.did], 2, 'x') };
+    const tag = (set: number) => ({ audit, audit_tag: { XX: makeAuditTag([{ key: auditTagKey(one, payer.did, set), set }, { key: auditTagKey(two, payer.did), set: 0 }], 2) } });
+    const was = tag(0);
+    expect(go(payer, 'shield.transfer', was, T0 + 1000).code).not.toBe('stale_tag');        // refused only for lack of a proof
+    rotateKeys(one, next, { now: new Date(T0) });
+    const now_ = tag(1);
+    expect(go(payer, 'shield.transfer', now_, T0 + 60_000).code).toBe('stale_tag');           // the network has not heard of this set
+    const turn = T0 + 120_000;
+    expect(go(one, 'keys.rotate', {}, turn).ok).toBe(true);
+    expect(go(payer, 'shield.transfer', was, turn + TAG_GRACE_MS - 1).code).not.toBe('stale_tag');
+    expect(go(payer, 'shield.transfer', was, turn + TAG_GRACE_MS + 60_000).code).toBe('stale_tag');
+    expect(go(payer, 'shield.transfer', now_, turn + TAG_GRACE_MS + 120_000).code).not.toBe('stale_tag');
   });
 
   test('what a node has heard outside the network does not change the state: the root is the same with a poisoned memory', () => {
