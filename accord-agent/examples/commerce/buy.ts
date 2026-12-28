@@ -48,6 +48,10 @@ async function open<T>(x: unknown, keys: KeyPair): Promise<T> {
 function checkTax(goods: GoodsPart, st: Body): void {
   if (st.tax === undefined && !goods.tax) return;
   if (!taxTermsFit(goods.tax, String(st.tax)) || goods.tax.parts.reduce((s, p) => s + p.share, 0) !== goods.goods_max_total.amount) throw new Error('the terms of tax in the quote do not match the price');
+  // the kind of each item is what its return is counted by
+  const by = new Map<string, number>();
+  for (const i of goods.items as unknown as { tax?: string; max_total: Money }[]) by.set(i.tax ?? '', (by.get(i.tax ?? '') ?? 0) + i.max_total.amount);
+  if (goods.tax.parts.some(p => by.get(p.kind) !== p.share)) throw new Error('the kinds of tax of the goods do not match the terms of tax');
 }
 export function checkGoods(goods: GoodsPart, listing: Body, variant: number, quantity: number): void {
   const l = listing as unknown as { product_code: string; sale_unit: string; measure?: { tolerance_pct?: number }; variants: { sku: string; price: Money }[] }, v = l.variants[variant]!;
