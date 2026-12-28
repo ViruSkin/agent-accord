@@ -139,6 +139,11 @@ export type LineState = 'locked' | 'released' | 'refundable' | 'claimed';
 /** opening — the line's opening encrypted for the recipient (who is not named); it is carried by the lock or deposit operation. */
 /** pay — the recipient's payout note when the line was claimed as a payout (mode 0): with it the recipient proves their turnover (spec 11 §Turnover report). */
 /** payer_opening — the line's opening for the payer when the line was not created by them (spending by power of attorney, ADR 0097). */
+/**
+ * A note of the pool. seen — its amount under a mask, if somebody else has made it for its owner: out of a purse (nf — the notes spent), from
+ * a deal's line (line — its hash, side 1 — the payout, 2 — the rest). With it the owner computes the note without the encrypted part.
+ */
+export interface PoolOutput { index: number; cm: string; note: NoteCipher | null; seen?: { v: string; nf: [string, string] } | { v: string; line: string; side: 1 | 2 } }
 export interface PLine { payout: number; funder: string; cm: string; state: LineState; src_cm: string; at: number | null; mode: 0 | 1 | null; opening: NoteCipher | null; pay: string | null; payer_opening?: NoteCipher | null }
 /** Shielded escrow: the network sees the conditions, the roles' one-time keys, line hashes and facts; it does not see amounts or people. */
 export interface PEscrow {
@@ -283,7 +288,7 @@ export type ChainEvent =
   /** New notes and nullifiers — to all subscribers: a wallet recognizes its own notes. */
   /** Events of shielded deals — to all subscribers: they hold only one-time keys and hashes, no amounts or people. */
   | { kind: 'pescrow'; id: string; change: Record<string, Json>; to: Did[]; all: true }
-  | { kind: 'pool'; outputs: { index: number; cm: string; note: NoteCipher | null }[]; nullifiers: string[]; to: Did[]; all: true }
+  | { kind: 'pool'; outputs: PoolOutput[]; nullifiers: string[]; to: Did[]; all: true }
   /** The participant's key rotations as recorded by the network — to everyone: from now on its previous set is not accepted. */
   | { kind: 'keys'; did: Did; rotations: Anchored[]; to: Did[]; all: true }
   /** A document revocation — to all subscribers: the event holds only the tag (only someone who has the document recognizes it) and who revoked it. */
@@ -1052,11 +1057,12 @@ export class Machine {
     }
     if (pool.size + p.cm.length > POOL_MAX) fail('full', 'the note tree is full');
     for (const nf of p.nf) pool.nullifiers[nf] = true;
+    const pu = (b as { purse?: { rule: unknown; seen: string } }).purse, kept = pu ? { at: pu.rule === 'merge' || pu.rule === 'move' ? 0 : 1, v: pu.seen } : null;
     const frontier = pool.frontier.map(unhex);
-    const outputs: { index: number; cm: string; note: NoteCipher | null }[] = [];
+    const outputs: PoolOutput[] = [];
     p.cm.forEach((cm, i) => {
       const root = appendLeaf(frontier, pool.size, unhex(cm));
-      outputs.push({ index: pool.size, cm, note: b.notes![i] as NoteCipher });
+      outputs.push({ index: pool.size, cm, note: b.notes![i] as NoteCipher, ...(kept?.at === i ? { seen: { v: kept.v, nf: p.nf } } : {}) });
       pool.size++; pool.root = hex(root); pool.roots[pool.root] = true;
     });
     pool.frontier = frontier.map(hex);
@@ -1070,15 +1076,15 @@ export class Machine {
     if (new Set(nfs).size !== nfs.length) fail('double_spend', 'the same note twice');
     for (const nf of nfs) if (pool.nullifiers[nf]) fail('double_spend', 'the note is already spent');
   }
-  private poolAppend(nfs: string[], cms: string[], notes: (NoteCipher | null)[]) {
+  private poolAppend(nfs: string[], cms: string[], notes: (NoteCipher | null)[], seen: PoolOutput['seen'][] = []) {
     const pool = this.s.pool;
     if (pool.size + cms.length > POOL_MAX) fail('full', 'the note tree is full');   // beyond the capacity the root would lose all notes
     for (const nf of nfs) pool.nullifiers[nf] = true;
     const frontier = pool.frontier.map(unhex);
-    const outputs: { index: number; cm: string; note: NoteCipher | null }[] = [];
+    const outputs: PoolOutput[] = [];
     cms.forEach((cm, i) => {
       const root = appendLeaf(frontier, pool.size, unhex(cm));
-      outputs.push({ index: pool.size, cm, note: notes[i]! });
+      outputs.push({ index: pool.size, cm, note: notes[i]!, ...(seen[i] ? { seen: seen[i] } : {}) });
       pool.size++; pool.root = hex(root); pool.roots[pool.root] = true;
     });
     pool.frontier = frontier.map(hex);
@@ -1113,7 +1119,7 @@ export class Machine {
     if (pb.purse !== undefined) this.votedPurse(pb.purse, () => purseAct.lock({ escrow: e.id, ...(tx.type === 'shield.escrow.open' ? { plan: pb.plan, keys: pb.keys } : { role: pb.role }), line_cm: p.line_cm, line_index: p.line_index } as never), e.id, p.line_cm.filter((_, k) => p.line_index[k] !== NO_LINE));
     this.poolSpend(p.nf, p.root);
     if (!this.proofOk(id)) fail('bad_proof', 'the proof does not verify');
-    this.poolAppend(p.nf, [p.cm_change], b.notes as NoteCipher[]);
+    this.poolAppend(p.nf, [p.cm_change], b.notes as NoteCipher[], pb.purse !== undefined ? [{ v: (pb.purse as { seen: string }).seen, nf: p.nf }] : []);
     const zero = hex(0n);
     let n = 0;
     const lines = p.line_index.flatMap((i, k) => i === NO_LINE ? [] : [{ payout: i, funder, cm: p.line_cm[k]!, state: 'locked' as LineState, src_cm: zero, at: null, mode: null, opening: (openings[n++] as NoteCipher | null | undefined) ?? null, pay: null }]);
@@ -1415,9 +1421,11 @@ export class Machine {
     else if (line!.state === 'refundable') { if (p.mode !== 1) fail('bad_request', 'the line is refunded to whoever put it in'); }
     else fail('conflict', line!.state === 'claimed' ? 'the line is already claimed' : 'the line\'s conditions are not met yet');
     // the recipient of a payout to the drawn role is the seat, whose secret all the parties know: only the drawn one may take it
-    if (p.mode === 0 && e!.plan.draw?.role === e!.plan.payouts[line!.payout]!.to && tx.from !== e!.drawn) fail('forbidden', 'the payout of a role filled by lot is claimed with the drawn key');
+    const drawn = p.mode === 0 && e!.plan.draw?.role === e!.plan.payouts[line!.payout]!.to;
+    if (p.drawn !== (drawn ? 1 : 0) || !isFieldHex(p.pay_seen) || !isFieldHex(p.rest_seen)) fail('bad_request', 'drawn, pay_seen, rest_seen');
+    if (drawn && tx.from !== e!.drawn) fail('forbidden', 'the payout of a role filled by lot is claimed with the drawn key');
     if (!this.proofOk(id)) fail('bad_proof', 'the proof does not verify');
-    this.poolAppend([], taxed ? [p.cm_pay, p.cm_rest, t.cm_tax as string] : [p.cm_pay, p.cm_rest], b.notes as NoteCipher[]);
+    this.poolAppend([], taxed ? [p.cm_pay, p.cm_rest, t.cm_tax as string] : [p.cm_pay, p.cm_rest], b.notes as NoteCipher[], [drawn ? undefined : { v: p.pay_seen, line: line!.cm, side: 1 }, { v: p.rest_seen, line: line!.cm, side: 2 }]);
     line!.state = 'claimed'; line!.at = this.time; line!.pay = p.mode === 0 ? p.cm_pay : null;
     this.changeP(e!, { kind: 'claimed', index: b.line as number, cm: line!.cm, pay: line!.pay });
     this.closeIfDone(e!);
@@ -1580,9 +1588,10 @@ export class Machine {
 
   /** Money leaves a purse: the rule, its limit and pace, the votes for exactly these outputs. merge — the purse's own notes put together. */
   private votedPurse(raw: unknown, act: (merge: boolean) => Json, escrow: string | null, cms: string[]) {
-    const b = (raw ?? {}) as { id?: unknown; rule?: unknown; limit?: unknown; votes?: unknown; to?: unknown };
+    const b = (raw ?? {}) as { id?: unknown; rule?: unknown; limit?: unknown; votes?: unknown; to?: unknown; seen?: unknown };
     const id = b.id as string, p = typeof id === 'string' ? this.s.purses?.[id] : undefined;
     if (!p) fail('not_found', 'no such purse');
+    if (!isFieldHex(b.seen)) fail('bad_request', 'seen: the amount that stays with the members, masked');
     if (p!.moved) {
       if (b.rule !== 'move' || escrow !== null || b.limit !== hex(PURSE_MOVE) || b.to !== p!.moved.to) fail('forbidden', 'the purse has been replaced: its money only moves to the new one');
       this.countVotes(id, p!, purseAct.move(cms[0]!), b.votes, { of: p!.members, min: 1 });

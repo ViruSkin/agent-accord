@@ -9,6 +9,8 @@ global TAG_NODE: Field = 3;
 global TAG_OWNER: Field = 4;
 global TAG_LINE: Field = 5;
 global TAG_AMOUNT: Field = 6;
+global TAG_RHO: Field = 18;
+global TAG_SEEN: Field = 19;
 global TAG_TAX: Field = 15;
 /// Rows in the rate table.
 global T: u32 = 8;
@@ -62,6 +64,9 @@ fn main(
     cm_rest: pub Field,
     tax_cm: pub Field,
     cm_tax: pub Field,
+    drawn: pub Field,
+    pay_seen: pub Field,
+    rest_seen: pub Field,
     binding: pub Field,
 ) {
     assert(hash([cap as Field, asset, escrow, index, recipient, payer, blind], TAG_LINE) == line_cm);
@@ -98,6 +103,14 @@ fn main(
     assert(note(pay - tax, asset, recipient, rho_pay) == cm_pay);
     assert(note(tax, asset, treasury, rho_tax) == cm_tax);
     assert(note(rest, asset, payer, rho_rest) == cm_rest);
+    // Whoever knows the line may claim it, so the notes are fixed by the line and not by the claimant: each side computes its own from the opening,
+    // whatever is in the encrypted part. Only the payout of a role filled by lot keeps a rho of its own (drawn): its key is known to the parties.
+    if drawn == 0 {
+        assert(rho_pay == hash([blind, line_cm, 1], TAG_RHO));
+    }
+    assert(rho_rest == hash([blind, line_cm, 2], TAG_RHO));
+    assert(pay_seen == (pay - tax) as Field + hash([blind, line_cm, 1], TAG_SEEN));
+    assert(rest_seen == rest as Field + hash([blind, line_cm, 2], TAG_SEEN));
     // binding — the hash of the whole operation (sender, type, body with the encrypted notes): the proof cannot be moved elsewhere
     assert(binding == binding);
 }

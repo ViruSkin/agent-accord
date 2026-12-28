@@ -4,7 +4,8 @@ import { reviewEpoch, reviewPersonMessage, type ReviewPerson } from './review-pe
 import { searchScope, searchPersonMessage } from './search-person.ts';
 import { makeAuditTag, networkSetOf, type TagKey, MT_AUDIT_TAGKEY, request, createEnvelope, HttpChannel, unseal, isSealed, type AuditTag, concat, utf8, generateKeyPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'accord-core';
 import { MemberTree } from './members.ts';
-import { PURSE_MOVE, purseRho, assetField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs, purseOwner, purseLockPublic, pursePayPublic, limitCommitment, PURSE_MERGE } from './zk.ts';
+import type { PoolOutput } from './state.ts';
+import { PURSE_MOVE, purseRho, purseSeen, purseValue, lineRho, lineSeen, lineValue, assetField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs, purseOwner, purseLockPublic, pursePayPublic, limitCommitment, PURSE_MERGE } from './zk.ts';
 import { purseAct, type PurseVote } from './purse.ts';
 import { proofBinding, signTx, rateMessage, type Tx } from './tx.ts';
 import { DEFAULT_PARAMS, type TaxRate } from './state.ts';
@@ -64,8 +65,8 @@ export class Wallet {
   private client: ChainClient | null = null;
   /** The wallet of the purse that replaces this one (ADR 0131). */
   private heir: Wallet | null = null;
-  /** Every tag of the network in order: which notes one operation spent. Kept for purses only. */
-  private spentLog: string[] = [];
+  /** Notes that stayed with the members of a purse, in order: ours are among them. Kept for purses only. */
+  private keptLog: PoolOutput[] = [];
   /** The hash of the common secret of a purse's members (spec 12 §Assembly). */
   get base(): string { return hex(ownerOf(this.sk)); }
   private queue: Promise<void> = Promise.resolve();
@@ -191,11 +192,11 @@ export class Wallet {
     await this.queue;
   }
 
-  private enqueue(outputs: { index: number; cm: string; note: NoteCipher | null }[], nullifiers: string[]) {
+  private enqueue(outputs: PoolOutput[], nullifiers: string[]) {
     this.queue = this.queue.then(() => this.ingest(outputs, nullifiers)).catch(() => { /* a corrupted note does not break the wallet */ }).then(() => { for (const w of [...this.waiters]) w(); });
   }
 
-  private async ingest(outputs: { index: number; cm: string; note: NoteCipher | null }[], nullifiers: string[]) {
+  private async ingest(outputs: PoolOutput[], nullifiers: string[]) {
     // the tree comes first and whole: whatever is written in the notes, every leaf has its place
     for (const o of outputs) this.leaves[o.index] = unhex(o.cm);
     for (const o of outputs) {
@@ -213,33 +214,42 @@ export class Wallet {
     // nullifiers come last: whoever waits for a spend will also see the new notes of the same block
     for (const nf of nullifiers) this.spent.add(nf);
     for (const n of this.notes.values()) n.spent = this.spent.has(n.nf);
-    if (this.purse) { const from = Math.max(0, this.spentLog.length - 1); this.spentLog.push(...nullifiers); this.recompute(from); }
+    if (this.purse) { const kept = outputs.filter(o => o.seen && 'nf' in o.seen); this.keptLog.push(...kept); this.recompute(kept); }
   }
   /**
-   * Merging and moving take one member, and the encrypted part of the note is that member's word. The note itself is fixed by what was
-   * spent, so we do not depend on it: from the notes spent we compute the new one and look for it in the tree.
+   * What stays in a purse after a spending is made by one member, and the encrypted part of the note is that member's word. The note itself is
+   * fixed by what was spent and its amount is published under the members' mask, so we compute it ourselves.
    */
-  private recompute(from: number) {
+  private recompute(kept: PoolOutput[]) {
     const byNf = new Map([...this.notes.values()].map(n => [n.nf, n]));
-    let where: Map<bigint, number> | null = null;
-    for (let i = from; i + 1 < this.spentLog.length; i++) {
-      const nf: [string, string] = [this.spentLog[i]!, this.spentLog[i + 1]!], ins = nf.map(x => byNf.get(x)).filter(x => x !== undefined);
-      if (!ins.length || ins.some(x => x.currency !== ins[0]!.currency)) continue;
-      const value = ins.reduce((s, x) => s + x.value, 0), currency = ins[0]!.currency, rho = purseRho(this.sk, nf);
-      for (const w of this.heir ? [this, this.heir] : [this as Wallet]) {
-        const cm = noteCommitment(BigInt(value), assetField(currency), w.owner, rho);
-        if (w.notes.has(hex(cm))) continue;
-        where ??= new Map(this.leaves.map((x, k) => [x, k]));
-        const index = where.get(cm);
-        if (index === undefined) continue;
-        const n: OwnNote = { value, currency, rho, cm, index, nf: hex(nullifierOf(w.sk, cm)), spent: false };
-        n.spent = this.spent.has(n.nf); w.notes.set(hex(cm), n);
-        if (w === this) byNf.set(n.nf, n); else w.wake();
-      }
+    for (const o of kept) {
+      const { v, nf } = o.seen as { v: string; nf: [string, string] }, from = byNf.get(nf[0]) ?? byNf.get(nf[1]);
+      if (!from) continue;
+      const value = purseValue(v, this.sk, nf);
+      if (value) for (const w of this.heir ? [this, this.heir] : [this as Wallet]) { const n = w.keep(o, value, from.currency, purseRho(this.sk, nf)); if (n && w === this) byNf.set(n.nf, n); }
     }
   }
+  /** A note we have computed ourselves: ours if it is the one in the tree. */
+  private keep(o: { index: number; cm: string }, value: number, currency: string, rho: bigint): OwnNote | null {
+    const cm = noteCommitment(BigInt(value), assetField(currency), this.owner, rho);
+    if (cm !== unhex(o.cm) || this.leaves[o.index] !== cm) return null;
+    const known = this.notes.get(o.cm);
+    if (known) return known;
+    const n: OwnNote = { value, currency, rho, cm, index: o.index, nf: hex(nullifierOf(this.sk, cm)), spent: false };
+    n.spent = this.spent.has(n.nf); this.notes.set(o.cm, n); this.wake();
+    return n;
+  }
+  /** Our part of a deal's line claimed by whoever it was: computed from the opening of the line. */
+  learn(o: PoolOutput, op: LineOpening): Promise<void> {
+    const run = this.queue.then(() => {
+      if (!o.seen || !('line' in o.seen) || o.seen.line !== op.cm) return;
+      const { v, side } = o.seen, value = lineValue(v, op.blind, op.cm, side);
+      if (value) this.keep(o, value, op.currency, lineRho(op.blind, op.cm, side));
+    });
+    return this.queue = run.catch(() => {});
+  }
   /** Our purse has been replaced by this one: from now on what leaves here is looked for there. */
-  async inherit(to: Wallet): Promise<void> { if (!this.purse || !to.purse || this.heir === to) return; await this.queue; await to.queue; this.heir = to; this.recompute(0); }
+  async inherit(to: Wallet): Promise<void> { if (!this.purse || !to.purse || this.heir === to) return; await this.queue; await to.queue; this.heir = to; this.recompute(this.keptLog); }
   /** Move everything a replaced purse holds to the one that replaces it: up to two notes at a time, whole. The network refuses any other address. */
   async moveAll(): Promise<void> {
     const to = this.heir;
@@ -338,8 +348,9 @@ export class Wallet {
       const path = n.value ? merklePath(this.leaves, n.index).path : ZEROS.slice(0, DEPTH);
       return { cm, nf: nullifierOf(this.sk, cm), path, index: n.value ? n.index : 0 };
     });
+    const nfs: [string, string] = [hex(inData[0]!.nf), hex(inData[1]!.nf)];
     const whole = this.purse && !o.purse;                                    // a merge or a move of a purse's own notes
-    const outData = outs.map((x, i) => { const rho = whole && i === 0 ? purseRho(this.sk, [hex(inData[0]!.nf), hex(inData[1]!.nf)]) : x.rho ? unhex(x.rho) : rand(); return { ...x, rho, cm: noteCommitment(BigInt(x.value), asset, unhex(x.to.owner), rho) }; });
+    const outData = outs.map((x, i) => { const rho = this.purse && i === (whole ? 0 : 1) ? purseRho(this.sk, nfs) : x.rho ? unhex(x.rho) : rand(); return { ...x, rho, cm: noteCommitment(BigInt(x.value), asset, unhex(x.to.owner), rho) }; });
     const pub: PublicInputs = { root: hex(root), nf: [hex(inData[0]!.nf), hex(inData[1]!.nf)], cm: [hex(outData[0]!.cm), hex(outData[1]!.cm)],
       pub_in: o.pubIn, pub_out: o.pubOut, asset: hex(o.pubAsset) };
     const witness = {
@@ -354,10 +365,10 @@ export class Wallet {
     if (this.purse) {
       if (type !== 'shield.transfer' || outs[1]!.to.owner !== hex(this.owner)) throw new Error('a joint purse only pays to an address or into a deal');
       const { in_value, in_rho, in_index, in_path, out_value, out_rho, root: r0, nf, cm, sk, asset: a0 } = witness;
-      const limit = o.purse ? purseLimitCm(o.purse.limit) : hex(o.move ? PURSE_MOVE : PURSE_MERGE), to = o.move ? outs[0]!.to.owner : hex(0n);
+      const limit = o.purse ? purseLimitCm(o.purse.limit) : hex(o.move ? PURSE_MOVE : PURSE_MERGE), to = o.move ? outs[0]!.to.owner : hex(0n), seen = purseSeen(outs[whole ? 0 : 1]!.value, this.sk, nfs);
       const votes = o.purse ? o.purse.votes : [this.purse.merge(o.move ? purseAct.move(pub.cm[0]) : purseAct.pay(pub.cm[0], true))];
-      const w = { sk, asset: a0, in_value, in_rho, in_index, in_path, out_value, out_owner: outs[0]!.to.owner, out_rho, limit_max: String(o.purse?.limit?.max ?? 0), limit_salt: o.purse?.limit?.salt ?? hex(0n), root: r0, nf, cm, purse: hex(escrowField(this.purse.id)), limit, to };
-      return { body: await this.proven('pursepay', type, signer, w, b => pursePayPublic(pub, this.purse!.id, limit, to, b), { ...extra, inputs: pub, notes, ...audit, purse: { id: this.purse.id, rule: o.purse ? o.purse.rule : o.move ? 'move' : 'merge', limit, votes, ...(o.move ? { to } : {}) } }), signer, anon };
+      const w = { sk, asset: a0, in_value, in_rho, in_index, in_path, out_value, out_owner: outs[0]!.to.owner, out_rho, limit_max: String(o.purse?.limit?.max ?? 0), limit_salt: o.purse?.limit?.salt ?? hex(0n), root: r0, nf, cm, purse: hex(escrowField(this.purse.id)), limit, to, seen };
+      return { body: await this.proven('pursepay', type, signer, w, b => pursePayPublic(pub, this.purse!.id, limit, to, seen, b), { ...extra, inputs: pub, notes, ...audit, purse: { id: this.purse.id, rule: o.purse ? o.purse.rule : o.move ? 'move' : 'merge', limit, votes, seen, ...(o.move ? { to } : {}) } }), signer, anon };
     }
     return { body: await this.proven('transfer', type, signer, witness, b => transferPublic(pub, b), { ...extra, inputs: pub, notes, ...audit }), signer, anon };
   }
@@ -498,7 +509,7 @@ export class Wallet {
     while (ins.length < 2) ins.push({ value: 0, currency: o.currency, rho: rand(), cm: 0n, index: 0, nf: '', spent: false });
     const root = this.leaves.length ? merklePath(this.leaves, 0).root : ZEROS[DEPTH]!;
     const inData = ins.map(n => { const cm = noteCommitment(BigInt(n.value), asset, this.owner, n.rho); return { cm, nf: nullifierOf(this.sk, cm), path: n.value ? merklePath(this.leaves, n.index).path : ZEROS.slice(0, DEPTH), index: n.value ? n.index : 0 }; });
-    const change = ins.reduce((s, n) => s + n.value, 0) - total, changeRho = rand();
+    const change = ins.reduce((s, n) => s + n.value, 0) - total, nfs: [string, string] = [hex(inData[0]!.nf), hex(inData[1]!.nf)], changeRho = this.purse ? purseRho(this.sk, nfs) : rand();
     const pub: LockInputs = { root: hex(root), nf: [hex(inData[0]!.nf), hex(inData[1]!.nf)], cm_change: hex(noteCommitment(BigInt(change), asset, this.owner, changeRho)),
       line_cm: lineCm.map(hex) as LockInputs['line_cm'], escrow: hex(esc), line_index: lines.map(l => l.payout) as LockInputs['line_index'], total_min: o.min ?? 0,
       cond: hex(o.cond ? condCommitment(BigInt(o.cond.min), asset, unhex(o.cond.salt)) : 0n) };
@@ -515,9 +526,9 @@ export class Wallet {
     const audit = await this.auditOf({ v: 0, kind: 'lock', by: this.keys.did, owner: hex(this.owner), currency: o.currency, escrow: o.escrow, change: { value: change, rho: hex(changeRho) },
       lines: o.lines.map((l, i) => ({ to: l.to.did, owner: l.to.owner, cap: l.cap, index: l.payout, blind: hex(blinds[i]!) })) });
     const ready = { ...extra, escrow: o.escrow, inputs: pub, notes, openings: sealedOpenings, ...audit };
-    const purse = this.purse && o.purse ? { id: this.purse.id, rule: o.purse.rule, limit: purseLimitCm(o.purse.limit), votes } : null;
+    const purse = this.purse && o.purse ? { id: this.purse.id, rule: o.purse.rule, limit: purseLimitCm(o.purse.limit), votes, seen: purseSeen(change, this.sk, nfs) } : null;
     const txBody = purse
-      ? await this.proven('purselock', type, signer, { ...witness, limit_max: String(o.purse!.limit?.max ?? 0), limit_salt: o.purse!.limit?.salt ?? hex(0n), purse: hex(escrowField(purse.id)), limit: purse.limit }, b => purseLockPublic(pub, purse.id, purse.limit, b), { ...ready, purse })
+      ? await this.proven('purselock', type, signer, { ...witness, limit_max: String(o.purse!.limit?.max ?? 0), limit_salt: o.purse!.limit?.salt ?? hex(0n), purse: hex(escrowField(purse.id)), limit: purse.limit, seen: purse.seen }, b => purseLockPublic(pub, purse.id, purse.limit, purse.seen, b), { ...ready, purse })
       : await this.proven('lock', type, signer, witness, b => lockPublic(pub, b), ready);
     // signed with the deal's one-time key; the payer's lock also carries a limit proof by passport
     if (!this.client) throw new Error('the wallet is not connected');
@@ -673,24 +684,25 @@ export class Wallet {
    * Whoever has the line's opening can claim it; who gets the money is fixed in the line.
    */
   /** tax — the payout is subject to tax in the deal (ADR 0099): the network's current rate table (/tax); the tax goes to the treasury. */
-  async claimLine(signer: KeyPair, o: { opening: LineOpening; line: number; mode: 0 | 1; src?: { value: number; blind: string }; tax?: TaxRate[] }): Promise<TxResult> {
+  async claimLine(signer: KeyPair, o: { opening: LineOpening; line: number; mode: 0 | 1; /** the payout of a role filled by lot */ drawn?: boolean; src?: { value: number; blind: string }; tax?: TaxRate[] }): Promise<TxResult> {
     if (!this.client) throw new Error('the wallet is not connected');
     const client = this.client;
     const op = o.opening, asset = assetField(op.currency);
     let pay = op.cap;
     if (o.mode === 0 && o.src) pay = Math.min(op.cap, o.src.value);
     if (o.mode === 1) pay = 0;
-    const rest = op.cap - pay, rhoPay = rand(), rhoRest = rand(), rhoTax = rand();
+    const rest = op.cap - pay, rhoPay = o.drawn ? rand() : lineRho(op.blind, op.cm, 1), rhoRest = lineRho(op.blind, op.cm, 2), rhoTax = rand();
     const rate = o.tax?.find(r => r.currency === op.currency);
     const tax = o.tax && rate ? taxOf(pay, rate.bp) : 0;
     const net = pay - tax;
     const srcCm = o.mode === 0 && o.src ? hex(amountCommitment(BigInt(o.src.value), unhex(o.src.blind))) : hex(0n);
     const pub: ClaimInputs = { escrow: hex(escrowField(op.escrow)), index: op.index, line_cm: op.cm, mode: o.mode, src_cm: srcCm,
-      cm_pay: hex(noteCommitment(BigInt(net), asset, unhex(op.recipient.owner), rhoPay)), cm_rest: hex(noteCommitment(BigInt(rest), asset, unhex(op.payer.owner), rhoRest)) };
+      cm_pay: hex(noteCommitment(BigInt(net), asset, unhex(op.recipient.owner), rhoPay)), cm_rest: hex(noteCommitment(BigInt(rest), asset, unhex(op.payer.owner), rhoRest)),
+      drawn: o.drawn ? 1 : 0, pay_seen: lineSeen(net, op.blind, op.cm, 1), rest_seen: lineSeen(rest, op.blind, op.cm, 2) };
     const priv = {
       cap: String(op.cap), asset: hex(asset), recipient: op.recipient.owner, payer: op.payer.owner, blind: op.blind,
       src_value: String(o.mode === 0 && o.src ? o.src.value : 0), src_blind: o.mode === 0 && o.src ? o.src.blind : hex(0n), rho_pay: hex(rhoPay), rho_rest: hex(rhoRest),
-      escrow: pub.escrow, index: String(op.index), line_cm: pub.line_cm, mode: String(o.mode), src_cm: pub.src_cm, cm_pay: pub.cm_pay, cm_rest: pub.cm_rest,
+      escrow: pub.escrow, index: String(op.index), line_cm: pub.line_cm, mode: String(o.mode), src_cm: pub.src_cm, cm_pay: pub.cm_pay, cm_rest: pub.cm_rest, drawn: String(pub.drawn), pay_seen: pub.pay_seen, rest_seen: pub.rest_seen,
     };
     const treasury = rate ? { did: rate.treasury, owner: rate.owner } : null;
     let circuit: CircuitName = 'claim', witness: Record<string, unknown> = priv, publicOf = (b: string) => claimPublic(pub, b), inputs: ClaimInputs | ClaimTaxInputs = pub;

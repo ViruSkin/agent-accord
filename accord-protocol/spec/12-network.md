@@ -421,9 +421,13 @@ nor people; it only marks which line can be claimed.
   hash of the amount from the `amount_from` fact, otherwise 0 — the whole line); if there are several lines (deposits of
   several parties), the line of the role from the ruling's `forfeit_from` pays, otherwise the first one, and the others are
   "to be refunded". On cancellation or refund it is "to be refunded".
-- **The claim circuit** (`claim`): the public values are `escrow, index, line_cm, mode, src_cm, cm_pay, cm_rest`.
+- **The claim circuit** (`claim`): the public values are `escrow, index, line_cm, mode, src_cm, cm_pay, cm_rest,
+  drawn, pay_seen, rest_seen` (in `claimtax` the last three come after `tax_cm, cm_tax`).
   `mode = 0` (payout): the recipient gets `min(cap, the amount from src_cm)`, or `cap` if `src_cm = 0`; the remainder goes
   to the paying side. `mode = 1` (refund): everything goes to the paying side. Who gets it is fixed in the line.
+- **Both notes are fixed by the line (ADR 0132),** whoever claims it: `rho = H(blind, line_cm, side; RHO)` (tag 18), side 1 — the payout, 2 — the remainder;
+  `pay_seen`, `rest_seen` = the amount of the note + `H(blind, line_cm, side; SEEN)` (tag 19) modulo the field. Each side of the line MUST compute its note from the opening and not depend on the
+  encrypted part. `drawn` = 1 exactly for a payout to the role under `draw`: the randomness of that note is free. The network MUST check `drawn`.
 - `shield.escrow.claim { escrow, line, proof, inputs, notes[2] }` — the line is in the required state, `mode` and
   `src_cm` are as marked by the network; both notes are appended to the tree; a line is claimed once. With `mode = 0` the
   network remembers `pay = cm_pay` in the line — the recipient's payout note (section 11 §Turnover report).
@@ -527,14 +531,15 @@ Money of several participants that is spent only by votes. The network counts th
   notes; whoever knows `sk` sees the notes but MUST NOT be able to spend them without votes.
 - **The hidden limit** is `H(max, asset, salt; LIMIT)`. It binds the currency too.
 - **Spending.** `shield.escrow.open`, `shield.escrow.deposit` (the circuit `purselock`) and `shield.transfer` (the circuit `pursepay`: up to two
-  notes in, one note out, the change is the purse's again) carry `purse: { id, rule, limit, votes, to? }`. The purse and `limit` are public
+  notes in, one note out, the change is the purse's again) carry `purse: { id, rule, limit, votes, seen, to? }`. The purse and `limit` are public
   inputs: `0` — the rule has no limit; `1` — the purse's own notes are merged and nothing leaves it; `2` — they move to the
   purse that replaces this one (§Assembly); otherwise the proof shows that the
   amount is not above the hidden limit. The network MUST refuse a `limit` other than the one of the rule, an operation above the pace of
   the rule, and an operation without enough votes. A merge (`rule: "merge"`) needs one vote of any member and does not count as spending.
   `pursepay` has one more public input, `to`: the owner for a move, `0` otherwise.
-- **A merge and a move** put the whole of the notes spent into one note with `rho = H(sk, nf[0], nf[1]; RHO)` (tag 18). A member's wallet MUST compute this note
-  from the notes spent and not depend on the encrypted part.
+- **What stays with the members** — the change, and in a merge and a move the whole of the notes spent as one note — has `rho = H(sk, nf[0], nf[1]; RHO)` (tag 18), and the public input `seen` is its
+  amount + `H(sk, nf[0], nf[1]; SEEN)` (tag 19) modulo the field (ADR 0132). A member's wallet MUST compute this note itself and not depend on the encrypted part.
+- In the event `pool` such notes carry `seen`: `{ v, nf }` for a purse, `{ v, line, side }` for a line of a deal.
 - **A vote** is `{ by, sig }` — a signature of a voting key over `"accord/purse-vote/v1\n"` ‖ JCS({ chain, purse, n, act }); `n` is how many
   times the terms have changed, so votes given under former terms do not count. `act` is one of:
   - `{ act: "lock", escrow, terms, line_cm, line_index }` — on opening; `terms` is the hash of `{ plan, keys }`; for a deposit

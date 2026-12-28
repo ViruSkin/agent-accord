@@ -2,6 +2,7 @@
 // a purse: owner = H(H(sk), purse). All the members know sk, so it proves nothing about consent: the purse is a public
 // input, and the network counts the votes its rules ask for. The change and the payer of the lines are the purse again:
 // a refund never lands in a member's own wallet.
+// The change does not depend on the one who spends: rho is fixed by the notes spent, the amount is published masked with the common secret (seen).
 // limit — the hidden limit of the rule used: a hash (the most, currency, salt), or zero — no limit.
 global D: u32 = 20;
 global TAG_NOTE: Field = 1;
@@ -13,6 +14,8 @@ global TAG_AMOUNT: Field = 6;
 global TAG_COND: Field = 11;
 global TAG_PURSE: Field = 16;
 global TAG_LIMIT: Field = 17;
+global TAG_RHO: Field = 18;
+global TAG_SEEN: Field = 19;
 
 /// Hash: a sponge on the Poseidon2 permutation (width 4: 3 data fields + a purpose tag).
 fn hash<let N: u32>(xs: [Field; N], tag: Field) -> Field {
@@ -66,6 +69,7 @@ fn main(
     cond: pub Field,
     purse: pub Field,
     limit: pub Field,
+    seen: pub Field,
     binding: pub Field,
 ) {
     let owner = hash([hash([sk], TAG_OWNER), purse], TAG_PURSE);
@@ -79,6 +83,8 @@ fn main(
         total_in += in_value[i] as Field;
     }
     assert(note(change_value, asset, owner, change_rho) == cm_change);
+    assert(change_rho == hash([sk, nf[0], nf[1]], TAG_RHO));
+    assert(seen == change_value as Field + hash([sk, nf[0], nf[1]], TAG_SEEN));
     let mut total_out: Field = change_value as Field;
     for i in 0..4 {
         assert(hash([line_cap[i] as Field, asset, escrow, line_index[i], line_owner[i], owner, line_blind[i]], TAG_LINE) == line_cm[i]);

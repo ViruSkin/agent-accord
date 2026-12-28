@@ -35,6 +35,8 @@
   `purselock`, `pursepay`, root leaf `["purse", id]`, event `purse` (spec 12); the charter and the message `purse.message` (spec 01). `agreement` in `entry` (ADR 0128). Budgets (ADR 0129): `budget` in the charter and in `ask`, `round` in `entry`.
 - Assembly of a joint purse (ADR 0130): `change { weights, bp }`, up to 256 members, transactions `purse.motion`, `purse.vote`, root leaf `["motion", id]`, event `motion`; a rule left unchanged keeps its
   uses; `only` in a rule of the charter, the message `motion`.
+- Notes made for others are fixed by the proof (ADR 0132). **Breaking:** the circuits `claim`, `claimtax` have the public inputs `drawn`, `pay_seen`, `rest_seen`; `purselock`, `pursepay` — `seen`; `seen` in the event
+  `pool`; the test vectors are generated anew.
 - Replacement of a purse by its assembly (ADR 0131): `move` in `purse.motion`, `moved` in the state of a purse, `rule: "move"`. **Breaking:** the circuit `pursepay` has a public input `to`, and fixes `rho` of merged and
   moved notes; `used` follows the `limit` hash of a rule; `move` in the message `motion`.
 - Profile `appointment/v0` (spec/domains/appointment, ADR 0125): booking a master — message `appointment.slots`.

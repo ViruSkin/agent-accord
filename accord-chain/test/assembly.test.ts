@@ -77,11 +77,11 @@ describe('assembly', () => {
     // C still knows the common secret of the former purse, but has no vote there
     await C.purseState(id); await C.purseWallet(id).inherit(A.purseWallet(heir));
     await expect(C.purseWallet(id).moveAll()).rejects.toThrow('not from a member');
-    // A sends the money right, but writes an address of nobody into the encrypted part: B does not lose it
-    const W1 = A.purseWallet(id) as any, build = W1.build.bind(W1);
+    // B sends the money right, but writes an address of nobody into the encrypted part: A does not lose it
+    const W1 = B.purseWallet(id) as any, build = W1.build.bind(W1);
     W1.build = (type: string, o: { outs: { to: { did: string } }[] }, ...x: unknown[]) => build(type, { ...o, outs: o.outs.map(y => ({ ...y, to: { ...y.to, did: generateKeyPair().did } })) }, ...x);
-    await B.replacePurse(id, heir, false);
-    await A.replacePurse(id, heir, true);
+    await A.replacePurse(id, heir, false);
+    await B.replacePurse(id, heir, true);
     await Promise.all([A, B].map(p => p.purseWallet(heir).waitBalance('THB', 1_600_00)));
     expect(A.purseWallet(id).balance('THB')).toBe(0);
     id = heir;
