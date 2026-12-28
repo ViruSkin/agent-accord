@@ -3,7 +3,7 @@
 // time is only the network clock (block time), no Date.now() and no randomness.
 import { genesisRandom, nextRandom, type Commitment, type Turn, drawKey } from './random.ts';
 import {
-  verifyAgreement, concludedLate, planErrors, isAssetCode, issuerRoleOf, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
+  canonicalString, verifyAgreement, concludedLate, planErrors, isAssetCode, issuerRoleOf, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
    planTotal, verifyFact, evalCond, groupRefs, postedRefs, type PostedFact, type GroupOutcomes, payoutAmount, forfeitedRoles, amountFieldErrors, namesAmount, cosignedSumsErrors, rolesOf, isDid, hashId,
   credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, sigRotations, rotationId, parseTime, type KeyTimeline, type Anchored, meetingErrors, linkedRoleKey, auditSealedErrors, auditTagErrors, type AuditTag, type AuditSealed, type KeySet,
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
@@ -12,7 +12,7 @@ import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
 import { memberTreeOf, keepMemberTree, savedMembers, MemberTree } from './members.ts';
 import { appendLeaf, merklePath, GROUP_N, assetField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf, taxCommitment, TAX_ROWS, type TaxRow, voteScope, voteMessage, type PersonInputs, PURSE_MERGE } from './zk.ts';
 import { isNoteCipher, type NoteCipher } from './notes.ts';
-import { purseAct, purseErrors, purseVoteBytes, MAX_PURSE_MEMBERS, type PurseRule, type PurseState } from './purse.ts';
+import { purseAct, purseErrors, purseVoteBytes, MAX_PURSE_VOTES, MAX_OPEN_MOTIONS, type PurseMotion, type PurseTerms, type PurseRule, type PurseState } from './purse.ts';
 import { equivocationOf, type Equivocation } from './equivocation.ts';
 import { trackState, checkpoint } from './merkle.ts';
 
@@ -224,6 +224,8 @@ export interface State {
   groups?: Record<string, Group>;
   /** Joint purses (spec 12 §Joint purse, ADR 0127): id → members' keys, spending rules. The money is notes nobody but the purse can spend. */
   purses?: Record<string, PurseState>;
+  /** Motions of the members' assemblies (ADR 0130). */
+  motions?: Record<string, PurseMotion>;
   /** Common facts (spec 12 §Common facts, ADR 0112): who posted → topic → values. Posted once, never changed. */
   posted?: Record<string, Record<string, PostedFact>>;
   /** The list of participants with a passport for the anonymous limit: a tree of leaves H(H(secret), quota). */
@@ -289,6 +291,7 @@ export type ChainEvent =
   /** The result of a ballot at the deadline — to everyone (ADR 0100). */
   | { kind: 'ballot'; ballot: string; title: string; options: string[]; tally: number[]; to: Did[]; all: true }
   /** A joint purse was opened, changed or spent from: by whose votes, under which rule, into which deal. The members recognize it. */
+  | { kind: 'motion'; motion: string; purse: string; state: PurseMotion['state']; yes: number; no: number; to: Did[]; all: true }
   | { kind: 'purse'; purse: string; change: 'opened' | 'changed' | 'spent'; by: Did[]; rule: number | null; escrow: string | null; cms: string[]; to: Did[]; all: true }
   /** A common fact — to everyone (ADR 0112). */
   | { kind: 'posted'; by: Did; topic: string; values: Record<string, number>; to: Did[]; all: true };
@@ -528,6 +531,8 @@ export class Machine {
     for (const [key, en] of Object.entries(this.s.enrolled)) if (en.expires <= this.time || !hasRole(this.s, key.slice(0, key.indexOf('#')), 'verifier', this.time)) this.dropMember(key);
     for (const e of Object.values(this.s.escrows)) if (e.state === 'locked') this.evaluate(e);
     this.decideGroups();
+    // a motion that has not gathered enough by its deadline is rejected
+    for (const [id, m] of Object.entries(this.s.motions ?? {})) if (m.state === 'open' && m.close_at <= this.time) { m.state = 'rejected'; this.tellMotion(id, m); }
     // ballots: at the deadline the result is final — to everyone
     for (const [id, bl] of Object.entries(this.s.ballots ?? {})) if (!bl.closed && bl.close_at <= this.time) {
       bl.closed = true;
@@ -908,6 +913,8 @@ export class Machine {
       case 'fact.post': return this.postFact(tx);
       case 'purse.open': return this.openPurse(tx, id);
       case 'purse.change': return this.changePurse(tx);
+      case 'purse.motion': return this.openMotion(tx, id);
+      case 'purse.vote': return this.voteMotion(tx);
       case 'group.open': return this.openGroup(tx);
       case 'group.join': return this.joinGroup(tx);
       case 'group.sum': return this.sumGroup(tx, id);
@@ -1476,7 +1483,7 @@ export class Machine {
   }
   /** The votes under this act: different members of the list, at least min, each signature by the member's present key. */
   private countVotes(id: string, p: PurseState, act: Json, votes: unknown, who: { of: Did[]; min: number }): Did[] {
-    if (!Array.isArray(votes) || votes.length > MAX_PURSE_MEMBERS) fail('bad_request', 'votes: a list');
+    if (!Array.isArray(votes) || votes.length > MAX_PURSE_VOTES) fail('bad_request', 'votes: a list');
     const bytes = purseVoteBytes(this.s.chain, id, p.n, act), by = new Set<Did>();
     for (const v of votes as { by?: unknown; sig?: unknown }[]) {
       if (!isDid(v?.by) || typeof v.sig !== 'string' || !who.of.includes(v.by as Did) || by.has(v.by as Did)) fail('forbidden', 'a vote is not from a member this rule names, or is counted twice');
@@ -1491,12 +1498,55 @@ export class Machine {
   private changePurse(tx: Tx) {
     const b = tx.body as Record<string, unknown>, id = b.purse as string, p = typeof id === 'string' ? this.s.purses?.[id] : undefined;
     if (!p) fail('not_found', 'no such purse');
-    const terms = this.purseTerms(b), by = this.countVotes(id, p!, purseAct.change(terms), b.votes, p!.change);
-    const was = p!.members;
+    if ('weights' in p!.change) fail('forbidden', 'the members of this purse decide by a motion');
+    const terms = this.purseTerms(b), by = this.countVotes(id, p!, purseAct.change(terms), b.votes, p!.change as { of: Did[]; min: number });
+    this.setTerms(id, p!, terms, by);
+  }
+  private setTerms(id: string, p: PurseState, terms: PurseTerms, by: Did[]) {
+    const was = p.members;
+    // a rule that stays as it was remembers its uses: a change elsewhere does not make a right for once usable again
+    const used: Record<string, number[]> = {}, before = new Map(p.rules.map((r, i) => [canonicalString(r as unknown as Json), i]));
+    terms.rules.forEach((r, i) => { const k = before.get(canonicalString(r as unknown as Json)), u = k === undefined ? undefined : p.used[String(k)]; if (u) used[String(i)] = u; });
     // votes given before the change are for the former rules: they no longer count
-    this.s.purses![id] = { ...terms, n: p!.n + 1, used: {}, paid: p!.paid, spent: p!.spent };
+    this.s.purses![id] = { ...terms, n: p.n + 1, used, paid: p.paid, spent: p.spent };
+    for (const [mid, m] of Object.entries(this.s.motions ?? {})) if (m.purse === id && m.state === 'open') { m.state = 'void'; this.tellMotion(mid, m); }
     this.emit({ kind: 'purse', purse: id, change: 'changed', by, rule: null, escrow: null, cms: [], to: [...new Set([...was, ...terms.members])], all: true });
   }
+  // ---------- the members' assembly (spec 12 §Assembly, ADR 0130) ----------
+  private tellMotion(id: string, m: PurseMotion) { this.emit({ kind: 'motion', motion: id, purse: m.purse, state: m.state, yes: m.yes, no: m.no, to: this.s.purses![m.purse]!.members, all: true }); }
+  private openMotion(tx: Tx, id: HashId) {
+    const b = tx.body as Record<string, unknown>, purse = b.purse as string, p = typeof purse === 'string' ? this.s.purses?.[purse] : undefined;
+    if (!p) fail('not_found', 'no such purse');
+    if (!('weights' in p!.change)) fail('bad_request', 'this purse has no assembly');
+    if (typeof b.note !== 'string' || !HASH_ID_RE.test(b.note)) fail('bad_request', 'note: the hash of the text');
+    if (!Number.isSafeInteger(b.close_at) || (b.close_at as number) <= this.time) fail('bad_request', 'close_at: after now');
+    const terms = b.terms === null ? null : this.purseTerms((b.terms ?? {}) as Record<string, unknown>), act = { terms, note: b.note as string, close_at: b.close_at as number };
+    const [by] = this.countVotes(purse, p!, purseAct.motion(act), [b.vote], { of: p!.members, min: 1 });
+    if (Object.values(this.s.motions ?? {}).filter(m => m.purse === purse && m.state === 'open').length >= MAX_OPEN_MOTIONS) fail('conflict', 'too many open motions');
+    const m: PurseMotion = { purse, n: p!.n, ...act, by: by!, opened_at: this.time, voted: {}, yes: 0, no: 0, state: 'open' };
+    (this.s.motions ??= {})[id] = m;
+    this.castMotion(id, m, by!, true);                                       // whoever proposes is for it
+  }
+  private voteMotion(tx: Tx) {
+    const b = tx.body as Record<string, unknown>, id = b.motion as string, m = typeof id === 'string' ? this.s.motions?.[id] : undefined;
+    if (!m) fail('not_found', 'no such motion');
+    if (typeof b.yes !== 'boolean') fail('bad_request', 'yes: true or false');
+    if (m!.state !== 'open') fail('conflict', `the motion is ${m!.state}`);
+    const p = this.s.purses![m!.purse]!, [by] = this.countVotes(m!.purse, p, purseAct.vote(id, b.yes as boolean), [b.vote], { of: p.members, min: 1 });
+    if (m!.voted[by!] !== undefined) fail('conflict', 'this member has already voted');
+    this.castMotion(id, m!, by!, b.yes as boolean);
+  }
+  /** Decided as soon as the rest of the votes cannot change it. */
+  private castMotion(id: string, m: PurseMotion, by: Did, yes: boolean) {
+    const p = this.s.purses![m.purse]!, { weights, bp } = p.change as { weights: number[]; bp: number }, all = weights.reduce((s, x) => s + x, 0), w = weights[p.members.indexOf(by)]!;
+    m.voted[by] = yes;
+    if (yes) m.yes += w; else m.no += w;
+    if (m.yes * 10_000 > all * bp) m.state = 'adopted';
+    else if ((all - m.no) * 10_000 <= all * bp) m.state = 'rejected';
+    this.tellMotion(id, m);
+    if (m.state === 'adopted' && m.terms) this.setTerms(m.purse, p, m.terms, []);
+  }
+
   /** Money leaves a purse: the rule, its limit and pace, the votes for exactly these outputs. merge — the purse's own notes put together. */
   private votedPurse(raw: unknown, act: (merge: boolean) => Json, escrow: string | null, cms: string[]) {
     const b = (raw ?? {}) as { id?: unknown; rule?: unknown; limit?: unknown; votes?: unknown };
@@ -1831,6 +1881,7 @@ export function nextDeadline(s: State): number | null {
   for (const g of Object.values(s.groups ?? {})) if (g.outcome === null) consider(g.decide_at);
   // a ballot is closed by a one-shot trigger at the deadline (ADR 0100)
   for (const b of Object.values(s.ballots ?? {})) if (!b.closed) consider(b.close_at);
+  for (const m of Object.values(s.motions ?? {})) if (m.state === 'open') consider(m.close_at);
   for (const e of Object.values(s.escrows)) {
     if (e.state !== 'locked') continue;
     if (Object.keys(e.paid).length === 0) visit(e.plan.refund_all, e);

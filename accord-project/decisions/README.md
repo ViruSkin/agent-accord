@@ -147,3 +147,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0127. Joint purse: several people act as one party](0127-joint-purse.md) — accepted
 - [0128. An enterprise as one party: its people buy in its name by its rules](0128-enterprise-as-one-party.md) — accepted
 - [0129. Budgets: a part of a joint purse for a department, a trip, a renovation](0129-budgets.md) — accepted
+- [0130. A common house: an assembly that decides by shares, and a right to pay once](0130-common-house.md) — accepted

@@ -205,6 +205,11 @@ them has accepted. Counterparties need nothing new.
   - At the beginning of a round the rest goes back first, then the part comes. Members vote for the return by themselves when the round is over or the budget has ended.
     The entry about the part has `round` and is nobody's contribution.
   - Beginnings and ends are one-shot triggers. A member who may send steps in after a pause if those before them in the rule have not.
+- **An assembly (ADR 0130).** `change` may be `{ weights: { did: share }, bp }`: the members and the rules change only by a motion (section 12 §Assembly).
+  - `motion { motion, purse, about: { title, text? }, charter? }` tells the members what stands behind the hashes. An agent MUST check that the motion on the network has the same purse, proposer,
+    terms and hash of `about`, and MUST show the person which rules and members come and go. No answer is not a vote.
+  - `only` in a rule — the did of the party the money is set aside for. An agent MUST NOT vote for a payment that fits only such rules unless the signed agreement is with that party
+    and every line goes to the address the agreement gives for it. If its person was for the motion that added this rule, it votes by itself; otherwise it asks.
 - **Refusal.** An agent that cannot put a question to its person answers with an error; the one who asks MUST count this as "no".
 - **Leaving.** `leaving` asks the others. One of them leads: a new purse without the member, then one question with all the acts — the
   terms of the former purse for winding it up, the share, the rest to the new purse. `ready { replaces, winding }` gives those who stay the

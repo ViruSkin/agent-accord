@@ -88,6 +88,8 @@ code — is part of executing the block.
 | `fact.post` `{ topic, values }` | anyone | a common fact (§Common facts) |
 | `purse.open` `{ members, rules, change }` | a member's key | open a joint purse (§Joint purse) |
 | `purse.change` `{ purse, members, rules, change, votes }` | a one-time key | new members or rules by the votes of the present ones (§Joint purse) |
+| `purse.motion` `{ purse, terms, note, close_at, vote }` | a one-time key | a proposal to the assembly of a purse (§Assembly, ADR 0130) |
+| `purse.vote` `{ motion, yes, vote }` | a one-time key | a member's vote on it |
 
 An amount is an integer > 0 in minimal units; a currency is an ISO 4217 code (three capital letters).
 
@@ -516,10 +518,10 @@ A representative spends the principal's money (section 04 §Deal by power of att
 
 ## Joint purse (ADR 0127)
 Money of several participants that is spent only by votes. The network counts the votes; members, amounts and limits stay hidden.
-- **Opening.** `purse.open` `{ members, rules, change }`; the id of the purse is the id of the transaction. `members` — 1 to 32 one-time
+- **Opening.** `purse.open` `{ members, rules, change }`; the id of the purse is the id of the transaction. `members` — 1 to 256 one-time
   voting keys. `rules` — 1 to 16 rules `{ of, min, limit, per }`: at least `min` votes out of the keys `of`; `limit` — the hash
   of the most one operation may take, or `null`; `per` — `{ count, ms }`, at most `count` operations (up to 100) in `ms`, or `null`.
-  `change` `{ of, min }` — whose votes change the terms.
+  `change` — whose votes change the terms: `{ of, min }` or an assembly `{ weights, bp }` (§Assembly). `min` is at most 32.
 - **Notes.** The owner of a purse's note is `H(H(sk), purse; PURSE)`, where `sk` is the secret common to the members and `purse` is the id
   as a field element. Anyone can pay to such an address. The ordinary circuits derive the owner as `H(sk)`, so they cannot spend these
   notes; whoever knows `sk` sees the notes but MUST NOT be able to spend them without votes.
@@ -534,14 +536,28 @@ Money of several participants that is spent only by votes. The network counts th
   - `{ act: "lock", escrow, terms, line_cm, line_index }` — on opening; `terms` is the hash of `{ plan, keys }`; for a deposit
     `role` instead of `terms`;
   - `{ act: "pay" | "merge", cm }` — the very note created. A payment by votes is accepted once: a repeated `cm` MUST be refused;
-  - `{ act: "change", members, rules, change }`.
+  - `{ act: "change", members, rules, change }`;
+  - `{ act: "motion", terms, note, close_at }`, `{ act: "vote", motion, yes }` (§Assembly).
   A vote does not name the notes spent: if they were taken by another operation, the payment is proven again with the same votes.
 - **In a deal** the payer of the lines is the purse, so everything that comes back is the purse's; any member claims it.
   A line of a purse is not moved to another deal (§Line move, §Hidden move, §Spending by power of attorney apply to the recipient's side
   only: an allowance paid from a purse works, and its remainder returns to the purse).
-- **Change.** `purse.change` replaces members, rules and `change`, increases `n` and clears `used`; `paid` and `spent` stay. The money stays where it is.
+- **Change.** `purse.change` replaces members, rules and `change`, and increases `n`; `paid` and `spent` stay. `used` stays for the rules that
+  are byte for byte the same (JCS) and is cleared for the others: a right for once does not come back with a change elsewhere. The money stays where it is.
 - **Event** `purse` `{ purse, change: opened | changed | spent, by, rule, escrow, cms }`. `spent` in the state counts operations that took
   money out: a member who knows of fewer sees that something has not been told.
+
+## Assembly (ADR 0130)
+All members of a purse decide by weight. `change: { weights, bp }`: `weights` — a non-negative integer up to 10^9 for every member in the order of
+`members`, at least one above zero; `bp` — 0…9999. Such a purse is changed only by a motion: `purse.change` MUST be refused.
+- **`purse.motion`** `{ purse, terms, note, close_at, vote }`: `terms` — complete new `{ members, rules, change }`, or `null` for a decision in words; `note` — the hash of the text;
+  `close_at` — after the current time; `vote` — of any member, counted as a "yes". The id of the motion is the id of the transaction. At most 32 open motions of one purse.
+- **`purse.vote`** `{ motion, yes, vote }`: once per member; it cannot be taken back.
+- **The outcome** is decided in the block of the vote: adopted — "yes" is more than `bp` / 10000 of all the weight (not of those who voted); rejected — it can no longer be reached.
+  At `close_at` an undecided motion is rejected by a one-shot trigger.
+- **Adopted terms are in force at once**, by the rules of §Joint purse "Change". Every other open motion of the purse becomes `void`: it was proposed and voted for under other terms.
+- State `motions[id]` `{ purse, n, terms, note, by, opened_at, close_at, voted, yes, no, state: open | adopted | rejected | void }`; event `motion` `{ motion, purse, state, yes, no }`
+  on every vote and at the end. Votes and weights are visible as those of one-time keys.
 
 ## Tax in deal (ADR 0099)
 Tax is withheld at the moment of payout, not from a report.
@@ -782,6 +798,7 @@ how an implementation stores data, and it makes it possible to prove a single le
 | `["hidden_line", line]` | a hidden move: the leaf number in the note tree, deadline, destination (`commit`) — for a payer who missed the event (§Hidden move) |
 | `["group", id]` | a threshold group: organizer, `min`, `max`, `decide_at`, admitted deals, outcome (§Groups, ADR 0088) |
 | `["posted", did, topic]` | a common fact: `{ values, at }` (§Common facts, ADR 0112) |
+| `["motion", id]` | a motion of an assembly (§Assembly, ADR 0130) |
 | `["purse", id]` | a joint purse: `{ members, rules, change, n, used, paid, spent }` (§Joint purse, ADR 0127) |
 
 The exact set of fields in each value is as in the descriptions of the transactions above; an implementation that adds something

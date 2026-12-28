@@ -9,7 +9,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { keyPairFromSeed, keyPairFromHistory, rotateKeys, roleKeySecret, utf8, type RoleKeySecret, type KeyRotation, type KeySetHead, type HashId, generateKeyPair, toB64u, fromB64u, signFact, canonicalString, hashId, reconnectPause, atTime, writeJson, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'accord-core';
 import { ChainClient, rememberTrust, type ChainTrust, type TxResult } from './client.ts';
 import { Wallet, commitAmount, type SumOpening, type LineOpening, type ShieldedAddress, type PurseCall } from './wallet.ts';
-import { purseAct, signPurseVote, type PurseState, type PurseTerms, type PurseVote } from './purse.ts';
+import { purseAct, signPurseVote, type PurseState, type PurseTerms, type PurseMotion, type PurseVote } from './purse.ts';
 import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
 import { signTx } from './tx.ts';
 import { newTicketSecret, signHiddenReview } from './review-hidden.ts';
@@ -197,6 +197,23 @@ export class Party {
     if (r.ok) await this.purseState(id);
     return r;
   }
+  /** Whoever sends it is not named if the passport is enrolled. */
+  private async sendAbout(type: 'purse.motion' | 'purse.vote', body: Record<string, unknown>): Promise<TxResult> {
+    return this.client.sendTx(this.wallet.anonymous ? await this.wallet.rateLimited(type, body) : signTx(this.keys, { chain: this.client.chain, type, body: body as Json }));
+  }
+  /** Propose to the members' assembly (ADR 0130): new terms or only a text (note — its hash). Our own vote is for it. */
+  async openMotion(id: string, o: { terms: PurseTerms | null; note: string; close_at: number }): Promise<TxResult & { motion: string }> {
+    const st = await this.purseState(id);
+    if (!st) throw new Error('the network does not know this purse');
+    const r = await this.sendAbout('purse.motion', { purse: id, ...o, vote: this.purseVote(id, st.n, purseAct.motion(o)) });
+    return { ...r, motion: r.id };
+  }
+  async voteMotion(motion: string, yes: boolean): Promise<TxResult> {
+    const m = await this.motion(motion);
+    if (!m) throw new Error('no such motion');
+    return this.sendAbout('purse.vote', { motion, yes, vote: this.purseVote(m.purse, m.n, purseAct.vote(motion, yes)) });
+  }
+  async motion(motion: string): Promise<PurseMotion | null> { return await this.client.proven(['motion', motion]) as unknown as PurseMotion | null; }
   static changeAct(terms: PurseTerms): Json { return purseAct.change(terms); }
   private async payingFrom(escrow: string, lines: { cap: number }[], currency: string) {
     const amount = lines.reduce((s, l) => s + l.cap, 0), from = await this.purseFor?.({ escrow, amount, currency }) ?? null;

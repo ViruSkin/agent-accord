@@ -13,11 +13,15 @@ export interface PurseMember { name: string; did: Did; url: string;
   /** Where the member's share is paid. */ pay_to?: Json }
 /** Who may spend, how much at once and how often. votes — how many of them must agree; the network enforces all of it. */
 export interface PurseSpending { name: string; of: Did[]; votes: number; max?: PurseMoney; per?: { count: number; ms: number };
-  /** Hides max on the network. */ salt?: string }
+  /** Hides max on the network. */ salt?: string;
+  /** The money is set aside for a deal with this party (a contractor the members have chosen): the voters' agents refuse anything else. */ only?: Did }
+/** More than bp / 10 000 of all the weight decides. */
+export interface PurseAssembly { weights: Record<Did, number>; bp: number }
+export const isAssembly = (c: PurseCharter['change']): c is PurseAssembly => !!c && 'weights' in c;
 /** A part of the parent purse's money: every period it is filled up to amount anew, what is left goes back. pay_to — the parent's address. rule — whose votes in this purse send the rest back. */
 export interface PurseBudget { parent: string; pay_to: Json; amount: PurseMoney; from: string; /** null — once, until ends. */ period: 'month' | number | null; ends?: string; rule: string }
 export interface PurseCharter { name: string; members: PurseMember[]; rules: PurseSpending[];
-  /** Who changes the members and the rules. */ change: { of: Did[]; votes: number };
+  /** Who changes the members and the rules: these people, or the assembly of all members by weight (ADR 0130). */ change: { of: Did[]; votes: number } | PurseAssembly;
   /** What the one who leaves takes: in proportion to what they put in, an equal part, nothing. */ share: 'contributed' | 'equal' | 'none';
   /** This purse is a part of another one's money for a period (ADR 0129). */ budget?: PurseBudget }
 
@@ -43,7 +47,12 @@ export function charterErrors(c: PurseCharter): string[] {
     if (r.max !== undefined && !(Number.isSafeInteger(r.max.amount) && r.max.amount > 0 && typeof r.max.currency === 'string' && r.max.currency)) e.push(`rule "${r.name}": max — { amount, currency }`);
     if (r.per !== undefined && !(Number.isSafeInteger(r.per.count) && r.per.count > 0 && Number.isSafeInteger(r.per.ms) && r.per.ms > 0)) e.push(`rule "${r.name}": per — { count, ms }`);
   }
-  who(c.change, 'change');
+  if (isAssembly(c.change)) {
+    const { weights: w, bp } = c.change, ks = Object.keys(w ?? {});
+    if (ks.length !== dids.length || !dids.every(d => Number.isSafeInteger(w[d]) && w[d]! >= 0) || !dids.some(d => w[d]! > 0)) e.push('change.weights: one for every member');
+    if (!Number.isSafeInteger(bp) || bp < 0 || bp > 9999) e.push('change.bp: from 0 to 9999');
+  } else who(c.change, 'change');
+  for (const r of c.rules) if (r.only !== undefined && !isDid(r.only)) e.push(`rule "${r.name}": only — the did of a party`);
   if (!['contributed', 'equal', 'none'].includes(c.share)) e.push('share: contributed | equal | none');
   if (c.budget !== undefined) e.push(...budgetErrors(c.budget, c.rules));
   return e;
@@ -97,7 +106,7 @@ export function leavingShare(c: Pick<PurseCharter, 'share' | 'members'>, who: Di
 /** The charter without a member: rules left with nobody are gone, the votes are at most as many as there are people. */
 export function charterWithout(c: PurseCharter, did: Did): PurseCharter {
   const cut = <T extends { of: Did[]; votes: number }>(x: T): T => { const of = x.of.filter(d => d !== did); return { ...x, of, votes: Math.min(x.votes, of.length) }; };
-  return { ...c, members: c.members.filter(m => m.did !== did), rules: c.rules.map(cut).filter(r => r.of.length), change: cut(c.change) };
+  return { ...c, members: c.members.filter(m => m.did !== did), rules: c.rules.map(cut).filter(r => r.of.length), change: isAssembly(c.change) ? { ...c.change, weights: Object.fromEntries(Object.entries(c.change.weights).filter(([d]) => d !== did)) } : cut(c.change) };
 }
 
 /** What a member is asked to vote for, under which terms of the purse (n); lines, pay — the openings behind the hashes of the act; charter — of a change. */
@@ -105,6 +114,7 @@ export interface PurseAskAct { act: Json; n: number; lines?: Json; pay?: Json; c
 export interface PurseAsk { id: string; purse: string; kind: 'spend' | 'pay' | 'change' | 'leave' | 'forward' | 'budget'; title: string; acts: PurseAskAct[]; until: string;
   /** The agreement behind the deal: the voter's agent checks the plan and the recipients against it. */ agreement?: Json;
   /** The next part of a budget: for which purse (ref — its lasting name), under which plan, for which period. */ budget?: { ref: string; name: string; plan: PurseBudget; round: number } }
+export interface PurseMotionText { title: string; text?: string }
 export interface PurseWinding { pay: Json; votes: Json[] }
 export type PurseMessage =
   | { t: 'invite'; ref: string; charter: PurseCharter }
@@ -118,6 +128,8 @@ export type PurseMessage =
   | { t: 'vote'; ask: string; votes: Json[] | null; reason?: string }
   | { t: 'withdrawn'; ask: string }
   | { t: 'entry'; purse: string; entry: PurseEntry; openings?: Json; agreement?: Json }
+  /** Proposed to the assembly: the text and the new charter behind the hashes on the network. */
+  | { t: 'motion'; motion: string; purse: string; about: PurseMotionText; charter?: PurseCharter }
   | { t: 'leaving'; purse: string }
   | { t: 'removed'; purse: string }
   /** I am online at this address: send what has been waiting for me. */

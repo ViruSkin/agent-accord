@@ -33,6 +33,8 @@
 - Profile `benefits/v0` (spec/domains/benefits, ADR 0124): state payments in a currency or an ISIN — record `benefits.report`.
 - Joint purse (ADR 0127): transactions `purse.open`, `purse.change`, the field `purse` in `shield.transfer`, `shield.escrow.open`, `shield.escrow.deposit`, circuits
   `purselock`, `pursepay`, root leaf `["purse", id]`, event `purse` (spec 12); the charter and the message `purse.message` (spec 01). `agreement` in `entry` (ADR 0128). Budgets (ADR 0129): `budget` in the charter and in `ask`, `round` in `entry`.
+- Assembly of a joint purse (ADR 0130): `change { weights, bp }`, up to 256 members, transactions `purse.motion`, `purse.vote`, root leaf `["motion", id]`, event `motion`; a rule left unchanged keeps its
+  uses; `only` in a rule of the charter, the message `motion`.
 - Profile `appointment/v0` (spec/domains/appointment, ADR 0125): booking a master — message `appointment.slots`.
 - Profile `transit/v0` (spec/domains/transit, ADR 0114): city transport — records `transit.day`, `transit.split`, messages `transit.tokens`, `transit.ride`, `transit.close`.
 - Subscriptions recover (spec 10 §WebSocket, ADR 0111): reconnection with a growing pause, a ping on idle connections, a refusal is final.
