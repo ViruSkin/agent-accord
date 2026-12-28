@@ -137,3 +137,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0117. The network: nothing on one node's word](0117-nothing-on-a-nodes-word.md) — accepted
 - [0118. The free share of search is for a person, not for a key](0118-free-search-per-person.md) — accepted
 - [0119. A role key given to a staff member can be taken back](0119-replacing-a-role-key.md) — accepted
+- [0120. Audit tag keys follow the auditor's key set](0120-audit-tag-keys-follow-the-key-set.md) — accepted
