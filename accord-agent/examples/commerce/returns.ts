@@ -3,6 +3,7 @@
 // A return is a separate deal where the shop pays: it locks the sum, the buyer brings the goods to a shop location,
 // their phone calls a meeting with the terminal, the terminal confirms the acceptance, and the shop's signature stays with the buyer.
 import { unseal, type Did, type Json, type HashId, type Quote, type ProximityLink } from 'accord-core';
+import { signReturn, type TaxParts } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
 import { RETURN_PROFILE, returnPlan } from './plan.ts';
 
@@ -12,21 +13,25 @@ export interface ChainRef { did: Did; url: string; chain: string }
 /** Cancel an order before the shop has handed it over (or given it out). Later it has no effect: the order is on its way or with you. */
 export const cancelOrder = (agent: Agent, id: HashId) => agent.deals.fact(id, 'cancel');
 
-export interface ReturnOffer { quote: Quote; refund: Money; at: Json; bring_ms: number }
+/** tax — the purchase was taxed: which payout and what the sum consists of; we sign it, and the shop gets the tax back (ADR 0136). */
+export type Refund = Money & { tax?: { payout: number; parts: TaxParts } };
+export interface ReturnOffer { quote: Quote; refund: Refund; at: Json; bring_ms: number }
 /** Return quote: how much will be refunded (visible only to us and the shop), where to bring the goods and by when. */
 export async function askReturn(agent: Agent, shop: { did: Did; url: string }, purchase: HashId): Promise<ReturnOffer> {
   const quote = await agent.deals.requestQuote(shop.did, shop.url, { return_of: purchase });
   const t = quote.terms as { refund: unknown; at: Json; bring_ms: number; return_of: string };
   if (t.return_of !== purchase) throw new Error('the quote is for a different purchase');
-  return { quote, refund: await unseal(t.refund as never, agent.keys) as unknown as Money, at: t.at, bring_ms: t.bring_ms };
+  return { quote, refund: await unseal(t.refund as never, agent.keys) as unknown as Refund, at: t.at, bring_ms: t.bring_ms };
 }
 
 /** Arrange a return: an agreement where the shop pays; the shop itself locks the money after it is concluded. */
 export async function startReturn(agent: Agent, shop: { did: Did; url: string }, purchase: HashId, o: ReturnOffer, chain: ChainRef): Promise<HashId> {
-  const ref = `return:${o.quote.id}`, me = agent.dealKey(ref);
+  const ref = `return:${o.quote.id}`, me = agent.dealKey(ref), tax = o.refund.tax, to = agent.payTo();
+  if (tax && tax.parts.reduce((s, p) => s + p.share, 0) !== o.refund.amount) throw new Error('the parts of the refund do not add up to it');
+  const tax_sig = tax && signReturn(agent.party!.keyFor(purchase), { chain: chain.chain, purchase: { escrow: purchase, payout: tax.payout }, key: me, to: to.owner, parts: tax.parts });
   const res = await agent.deals.propose({ profile: RETURN_PROFILE, roles: { buyer: agent.did, seller: shop.did }, quotes: [o.quote], urls: { [shop.did]: shop.url },
-    terms: { return_of: purchase, payment: { mode: 'chain-escrow', chain: chain.did, chain_url: chain.url, currency: o.refund.currency, plan: returnPlan(o.bring_ms),
-      keys: { buyer: me, seller: (o.quote.terms as { deal_key: Did }).deal_key }, pay_to: { buyer: agent.payTo() } } } as unknown as Json });
+    terms: { return_of: purchase, ...(tax_sig ? { tax_sig } : {}), payment: { mode: 'chain-escrow', chain: chain.did, chain_url: chain.url, currency: o.refund.currency, plan: returnPlan(o.bring_ms),
+      keys: { buyer: me, seller: (o.quote.terms as { deal_key: Did }).deal_key }, pay_to: { buyer: to } } } as unknown as Json });
   if (!res.ok) throw new Error(`the shop did not accept the return: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   return res.id;

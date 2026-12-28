@@ -5,18 +5,20 @@ import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from '
 setDefaultTimeout(180_000);
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { generateKeyPair, hashId, signWarrant, type HashId } from '../../accord-core/src/index.ts';
-import { Party, ChainClient, taxTerms, taxTermsCm, type TaxTerms, type PlanPublic } from '../../accord-chain/src/index.ts';
-import { disclose } from '../../accord-auditor/src/index.ts';
+import { createEnvelope, generateKeyPair, hashId, HttpChannel, proximityPair, request, seal, serveParticipant, signWarrant, unseal, type HashId, type Json, type KeyPair } from '../../accord-core/src/index.ts';
+import { MT_TAX_BACK, Party, ChainClient, taxTerms, taxTermsCm, type TaxTerms, type PlanPublic } from '../../accord-chain/src/index.ts';
+import { disclose, Treasury } from '../../accord-auditor/src/index.ts';
 import { buy } from '../../accord-agent/examples/commerce/buy.ts';
+import { askReturn, handBack, startReturn } from '../../accord-agent/examples/commerce/returns.ts';
+import { acceptReturnAtCounter } from '../../accord-node/examples/shop/shop-service.ts';
 import { startWorld, CUR, REPO, type World } from '../src/world.ts';
 
 const json = (p: string) => JSON.parse(readFileSync(join(REPO('accord-agent'), p), 'utf8'));
 const order = json('examples/commerce/order.json'), policy = { confirm_ms: 2000, handover_ms: 60_000 };
-let w: World, collector: Party;
+let w: World, collector: Party, bought: HashId, srv: ReturnType<typeof serveParticipant> | undefined;
 const parties: Party[] = [];
 beforeAll(async () => { w = await startWorld({ dir: new URL('../.test-data/tax/', import.meta.url).pathname, policy, tax: l => l.product_code.startsWith('paint') ? 'reduced' : 'standard' }); }, 180_000);
-afterAll(() => { parties.forEach(p => p.close()); w?.stop(); });
+afterAll(() => { srv?.stop(true); parties.forEach(p => p.close()); w?.stop(); });
 const open = async (name: string) => { const p = await Party.open({ dir: w.dir + name, keys: generateKeyPair(), url: w.chain.url, chain: w.chain.chain }); parties.push(p); return p; };
 const seen = (p: Party, id: string, ok: (d: NonNullable<ReturnType<Party['deal']>>) => boolean) =>
   new Promise<void>(r => { const t = () => { const d = p.deal(id); return !!d && ok(d); }; const off = p.on(() => { if (t()) { off(); r(); } }); if (t()) { off(); r(); } });
@@ -70,7 +72,7 @@ describe('tax in a deal', () => {
     const shop = w.shop.node.party!, before = shop.wallet.balance(CUR), had = collector.wallet.balance(CUR);
     const r = await buy(w.agent, { query: json('examples/queries/paint-large.json'), quantity: 1, zone: order.zone, address: order.address, chain: w.chain, arbiters: w.buyerArbiters, policy });
     if (!r.ok) throw new Error(JSON.stringify(r.refusals));
-    const id = r.agreementId as HashId;
+    const id = bought = r.agreementId as HashId;
     await seen(shop, id, d => !!d.lines[0]?.opening);
     const price = shop.deal(id)!.lines[0]!.opening!.cap;
     expect(w.agent.party!.deal(id)!.plan.payouts[0]!.tax).toMatch(/^0x[0-9a-f]{64}$/);
@@ -86,5 +88,48 @@ describe('tax in a deal', () => {
     const claim = opened.items.map(x => x).find(x => x.payload.kind === 'claim' && x.payload.tax_terms)!;
     expect(claim.errors).toEqual([]);
     expect(claim.payload.kind === 'claim' && claim.payload.tax_terms!.parts).toEqual([{ kind: 'reduced', share: price }]);
+  });
+
+  test('the purchase is returned: the treasury gives the tax back to the shop, once and only for a real return (ADR 0136)', async () => {
+    const shop = w.shop.node.party!, office = w.auditors[1]!, at = { did: w.shop.node.did, url: w.shop.url };
+    const treasury = await Treasury.open(w.dir + 'treasury', collector.keys, collector);
+    const asked: string[] = [], h = treasury.handlers();
+    const handlers = { ...h, [MT_TAX_BACK]: async (env: Parameters<NonNullable<typeof h[string]>>[0], ...rest: unknown[]) => { asked.push(JSON.stringify([env.from, await unseal((env.body as { sealed: never }).sealed, collector.keys)])); return (h[MT_TAX_BACK] as (...a: unknown[]) => never)(env, ...rest); } };
+    const serve = (port: number) => serveParticipant({ keys: collector.keys, handlers, port, hostname: '127.0.0.1' });
+    srv = serve(0);
+    const port = srv.port!, url = `http://127.0.0.1:${port}`;
+    const c = await ChainClient.connect(w.chain.url, office.a.keys, w.chain.chain);
+    const rates = [{ kind: 'standard', bp: 2500 }, { kind: 'reduced', bp: 1200 }];     // the rates have changed since: what was withheld comes back
+    try { expect((await c.send('tax.rate', { currency: CUR, rates, treasury: await treasury.address([CUR], url) } as never)).error ?? null).toBe(null); } finally { c.close(); }
+    const paid = shop.taxPaid(bought, 0)!, tax = Math.floor(paid.amount / 10), had = collector.wallet.balance(CUR), before = shop.wallet.balance(CUR);
+    expect(tax).toBeGreaterThan(0);
+    srv.stop(true);                                                                   // the treasury is away: the shop asks again by itself
+
+    const o = await askReturn(w.agent, at, bought);
+    expect(o.refund.tax!.parts).toEqual([{ kind: 'reduced', share: paid.amount }]);
+    await expect(startReturn(w.agent, at, bought, { ...o, refund: { amount: o.refund.amount, currency: CUR } }, w.chain)).rejects.toThrow('not signed by the buyer');
+    const news = new Promise<Record<string, unknown>>(r => { const off = w.shop.node.taxBack.on(n => { off(); r(n as never); }); });
+    const rid = await startReturn(w.agent, at, bought, o, w.chain);
+    await seen(w.agent.party!, rid, d => !!d.lines[0]?.opening);
+    const [phone, counter] = proximityPair();
+    await Promise.all([handBack(w.agent, rid, phone), acceptReturnAtCounter(w.shop.node, rid, counter)]);
+    await seen(shop, rid, d => d.closed);
+    srv = serve(port);
+    expect(await news).toEqual({ back: rid, purchase: bought, refunded: tax });
+    expect(asked).toHaveLength(1);
+    for (const did of [w.agent.did, w.shop.node.did]) expect(asked[0]).not.toContain(did);          // the treasury does not learn who bought and who sold
+    await shop.wallet.waitUntil(() => shop.wallet.balance(CUR) === before - paid.amount + tax);
+    await collector.wallet.waitUntil(() => collector.wallet.balance(CUR) === had - tax);
+
+    // asked again — the same note; somebody else, or other parts — nothing
+    const back = shop.openingOf(rid, w.agent.party!.deal(rid)!.lines[0]!.cm)!, sig = w.shop.node.deals().deal(rid)!.agreement.offer.terms as unknown as { tax_sig: string };
+    const ask = async (keys: KeyPair, change: Record<string, unknown> = {}) => (await request(new HttpChannel(url), keys, createEnvelope(keys, { to: collector.did, type: MT_TAX_BACK,
+      body: { sealed: await seal({ purchase: paid, back, parts: o.refund.tax!.parts, sig: sig.tax_sig, pay_to: shop.address, ...change } as unknown as Json, [collector.did]) } as unknown as Json }), MT_TAX_BACK)).body as { refunded: number; cm: string };
+    const key = shop.keyFor(bought);
+    expect((await ask(key)).cm).toBe((await ask(key)).cm);
+    await expect(ask(generateKeyPair())).rejects.toThrow('not from the recipient');
+    await expect(ask(key, { parts: [{ kind: 'standard', share: paid.amount }] })).rejects.toThrow('not signed');
+    await expect(ask(key, { purchase: { ...paid, amount: paid.amount * 2 } })).rejects.toThrow('does not give the tax');
+    expect(collector.wallet.balance(CUR)).toBe(had - tax);
   });
 });

@@ -14,6 +14,7 @@ two-of-three threshold.
   Earlier transactions still open and are found under a warrant.
 - **A false copy shows.** After opening a copy, the recipient recomputes the transaction's commitments from its numbers and
   checks them against the network.
+- **A treasury** (`Treasury`, ADR 0136): the wallet of a tax authority. The withheld tax arrives by itself; when a purchase has been returned, the seller's request is checked against the network and the tax is paid back, once.
 
 ```bash
 bun install

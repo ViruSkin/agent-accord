@@ -8,6 +8,7 @@ export * from './client.ts';
 export * from './money.ts';
 export * from './zk.ts';
 export * from './taxseal.ts';
+export * from './taxreturn.ts';
 export * from './notes.ts';
 export * from './purse.ts';
 export * from './will.ts';

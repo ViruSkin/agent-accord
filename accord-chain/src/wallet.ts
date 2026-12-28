@@ -87,6 +87,8 @@ export class Wallet {
   /** Taxes withheld in deals: ours are among them if we are a treasury (ADR 0134). */
   private taxLog: PoolOutput[] = [];
   private treasury: { pair: TaxPair; currencies: Set<string> } | null = null;
+  /** Withheld for us, by the line of the deal. */
+  readonly taxes = new Map<string, { value: number; currency: string }>();
   /** The key for the network's rate table: taxes are sealed for it. */
   get taxKey(): string { return this.taxPair().pub; }
   private taxPair(): TaxPair { return this.treasury?.pair ?? taxPair(this.seed); }
@@ -99,7 +101,7 @@ export class Wallet {
     if (!this.treasury) return;
     for (const o of outputs) {
       const s = o.seen as { v: string; tax: string; line: string }, r = openTax(this.treasury.pair, s.tax, s.v, s.line);
-      if (r && r.value > 0n && r.value <= BigInt(Number.MAX_SAFE_INTEGER)) for (const c of this.treasury.currencies) this.keep(o, Number(r.value), c, r.rho);
+      if (r && r.value > 0n && r.value <= BigInt(Number.MAX_SAFE_INTEGER)) for (const c of this.treasury.currencies) if (this.keep(o, Number(r.value), c, r.rho)) this.taxes.set(s.line, { value: Number(r.value), currency: c });
     }
   }
   /** The hash of the common secret of a purse's members (spec 12 §Assembly). */
@@ -454,9 +456,9 @@ export class Wallet {
 
   /** Shielded transfer: the amount, sender and recipient are visible to nobody but the parties. */
   /** cm — the hash of the recipient's note: with it they and we can tell which payment this was. purse — from a joint purse: the rule and the votes. */
-  async send(to: ShieldedAddress, amount: number, currency: string, purse?: PurseCall): Promise<TxResult & { cm: string }> {
+  async send(to: ShieldedAddress, amount: number, currency: string, purse?: PurseCall, /** the note's randomness, if the note must be known before it is sent */ fixed?: string): Promise<TxResult & { cm: string }> {
     if (this.purse && !purse) throw new Error('a joint purse pays by a rule and votes');
-    const pay: PayOpening = { to, value: amount, currency, rho: purse?.rho ?? hex(rand()) }, cm = payCm(pay);
+    const pay: PayOpening = { to, value: amount, currency, rho: fixed ?? purse?.rho ?? hex(rand()) }, cm = payCm(pay);
     const votes = purse ? await purse.ask(purseAct.pay(cm), { pay }) : [];
     return { ...await this.again(async () => {
       const ins = await this.pick(amount, currency);

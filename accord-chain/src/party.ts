@@ -13,7 +13,8 @@ import { purseAct, signPurseVote, type PurseState, type PurseTerms, type PurseMo
 import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
 import { signTx } from './tx.ts';
 import { newTicketSecret, signHiddenReview } from './review-hidden.ts';
-import { taxTermsFit, hex, proveGroupSum, randomField, EPOCH_MS } from './zk.ts';
+import type { TaxPaid, TaxTableRow } from './taxreturn.ts';
+import { taxCommitment, taxTermsFit, hex, proveGroupSum, randomField, EPOCH_MS } from './zk.ts';
 import { heirErrors, letterFits, sealFits, sealLetters, unsealLetters, willTermsCm, type Heir, type WillLetter, type WillState } from './will.ts';
 import type { LineState, PEscrow, PoolOutput, PlanPublic, TaxRate } from './state.ts';
 
@@ -64,6 +65,9 @@ interface Saved { keys: Record<string, string>; bind: Record<string, string>;
   purses?: Record<string, { secret: string; ref: string }>;
   /** We are a treasury for these currencies: taxes withheld in deals are sealed for our wallet (ADR 0134). */
   taxes?: string[];
+  /** Our payouts that were taxed, by line: the amount before the tax and the rate table (by its hash) — for tax back (ADR 0136). */
+  taxed?: Record<string, { line: number; amount: number; table: string }>;
+  tax_tables?: Record<string, TaxTableRow[]>;
   /** Our will (ADR 0133): what it says, for changing it later. */
   will?: SavedWill;
   /** Wills we inherit under: the letters given to us. */
@@ -345,6 +349,18 @@ export class Party {
     for (const w of [this.current, ...this.former]) await w.collectTaxes(this.saved.taxes);
     return { did: this.did, owner: this.address.owner, key: this.current.taxKey };
   }
+  /** What tax has come to us for the line of a deal (we are the treasury). */
+  async withheld(line: string): Promise<{ value: number; currency: string } | null> {
+    for (const w of [this.current, ...this.former]) { await w.flush(); const t = w.taxes.get(line); if (t) return t; }
+    return null;
+  }
+  /** Our taxed payout in a deal, to show the treasury; null — there was no tax or the payout is not ours. */
+  taxPaid(escrow: string, payout: number): TaxPaid | null {
+    const op = (this.saved.openings[escrow] ?? []).find(o => o.index === payout && this.saved.taxed?.[o.cm]), t = op && this.saved.taxed![op.cm]!, table = t && this.saved.tax_tables![t.table];
+    return op?.tax && t && table?.some(r => r.currency === op.currency) ? { escrow, line: t.line, amount: t.amount, currency: op.currency, terms: op.tax, table } : null;
+  }
+  /** The opening of a line we know, also in a deal that is over. */
+  openingOf(escrow: string, cm: string): LineOpening | null { return (this.saved.openings[escrow] ?? []).find(o => o.cm === cm) ?? null; }
   /** Go over to another address of ours. before — what must be on the network before the first money comes there. */
   private async useWallet(gen: number, will: string | null, before: (next: Wallet) => Promise<void>): Promise<void> {
     const old = this.current, next = new Wallet(this.keys, null, gen, null, null, will);
@@ -956,6 +972,11 @@ export class Party {
     const taxed = !!d.plan.payouts[l.payout]?.tax;
     const run = async () => {
       const tax = taxed ? (await this.client.proven(['tax']) ?? []) as unknown as TaxRate[] : undefined;
+      if (tax && mode === 0) {
+        const table = hex(taxCommitment(tax));
+        (this.saved.tax_tables ??= {})[table] ??= tax.map(r => ({ currency: r.currency, rates: r.rates, owner: r.owner, key_cm: r.key_cm, treasury: r.treasury, ...(r.url ? { url: r.url } : {}) }));
+        (this.saved.taxed ??= {})[l.cm] = { line: d.lines.findIndex(x => x?.cm === l.cm), amount: src ? Math.min(op.cap, src.value) : op.cap, table }; this.persist();
+      }
       return w().claimLine(key, { opening: op, line: l.index, mode: mode!, drawn: mode === 0 && d.plan.draw?.role === d.plan.payouts[l.payout]!.to, ...(src ? { src } : {}), ...(tax ? { tax, tax_terms: d.plan.payouts[l.payout]!.tax! } : {}) });
     };
 

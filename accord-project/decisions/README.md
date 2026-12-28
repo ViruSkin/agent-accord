@@ -153,3 +153,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0133. A will: the money goes to the heirs, and nothing before that](0133-will.md) — accepted
 - [0134. The proof itself seals the tax for the treasury](0134-tax-sealed-in-proof.md) — accepted
 - [0135. Kinds of tax: several rates, and only the sides know which one applies](0135-kinds-of-tax.md) — accepted
+- [0136. Tax back when a purchase is returned](0136-tax-back.md) — accepted

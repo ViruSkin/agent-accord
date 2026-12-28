@@ -274,6 +274,8 @@ is cancelled or not paid by the quote's `pay_by` (section 04), they are in stock
 - **At the counter** the buyer's phone issues the meeting challenge, the shop's terminal inspects the goods and confirms
   acceptance. The buyer MUST NOT hand the goods over until the shop's line for the full amount is locked. The shop's signature stays with the buyer, who submits it to the network. The shop cannot take the goods
   and withhold the money, and the buyer does not get the money without giving the goods back.
+- **The tax** (section 12 §Tax back, ADR 0136): if the purchase was taxed, the sealed `refund` has `tax: { payout, parts }`. The buyer MUST check that the parts add up to the refund and puts the signature of the return into the agreement (`tax_sig`); the shop MUST NOT accept
+  the agreement without it. When the return is over, the shop asks the treasury for the tax.
 
 ## Customs (profile `customs/v0`)
 - **Invoice.** When selling abroad, the shop issues the buyer an invoice — the document `commerce.invoice` (section 09),

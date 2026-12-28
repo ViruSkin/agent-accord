@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, distanceM, verifyDocumentPresentation, offerId, type Json, type Quote, type Offer, type HashId, type TrustView, type Document, type DocumentPresentation, type PresentedDocument, type ProximityLink, readJson, writeJson } from 'accord-core';
-import { TAX_PARTS, factBy, seatOf, taxTerms, taxTermsCm, type DealEvent } from '../../../accord-chain/src/index.ts';
+import { TAX_PARTS, returnFits, taxOf, type TaxPaid, type TaxParts, factBy, seatOf, taxTerms, taxTermsCm, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { Node, payBy, startServer, type DealBehavior } from '../../src/index.ts';
 import { RETURN_PROFILE, returnPlan, type ReturnPolicy, PROFILE, PAYOUT, arbiterPayout, fulfillmentOf, type Fulfillment, money, same, checkArbiter, checkInsurance, checkPayment, parcelOf, checkParcel, openPart, sealFor, type Package, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy, type InsuranceChoice, type GoodsPart, type InsurancePart, type ChainPayment } from '../commerce.ts';
 import type { Did, ArbiterFeeCap } from 'accord-core';
@@ -349,6 +349,9 @@ if (import.meta.main) {
 }
 
 // ---------- purchase return (commerce/return/v1) ----------
+/** What comes back, to the buyer: the sum and, if the purchase was taxed, its parts by kinds — the buyer signs them (ADR 0136). */
+type Refund = Money & { tax?: { payout: number; parts: TaxParts } };
+const partsOf = (paid: TaxPaid, amount: number): TaxParts => taxOf(amount, paid.table.find(r => r.currency === paid.currency)!.rates, paid.terms.parts).filter(p => p.amount > 0).map(p => ({ kind: p.kind, share: p.amount }));
 interface ReturnQuoteTerms { return_of: HashId; refund: Json; at: Body; bring_ms: number; deal_key: Did }
 const closedFile = (node: Node) => join(node.dir, 'closed-deals.json');
 /** Purchases that are over: when, and how much of the payment came to us (null — it closed while we were off, the amount is hidden). */
@@ -392,7 +395,9 @@ async function returnQuote(node: Node, opts: ShopOptions, from: Did, reqId: stri
   const t = d.agreement.offer.terms as Body;
   const at = fulfillmentOf(d.agreement.offer) === 'pickup' ? (t.pickup as Body).at as Body
     : (() => { const l = [...locations.values()].find(servesPickup); if (!l) throw new AccordError('not_offered', 'no location to bring the goods to'); return { code: l.code, name: l.name, geo: l.geo, ...(l.address ? { address: l.address } : {}) } as Body; })();
-  const terms: ReturnQuoteTerms = { return_of: d.id, refund: await sealFor(money(Math.min(goods.goods_total.amount, closed.got), goods.goods_total.currency) as unknown as Json, [from, node.did]), at, bring_ms: rules.bring_ms, deal_key: node.dealKey(`return:${reqId}`) };
+  const back = money(Math.min(goods.goods_total.amount, closed.got), goods.goods_total.currency), paid = node.party?.taxPaid(d.id, PAYOUT.seller);
+  const refund: Refund = { ...back, ...(paid ? { tax: { payout: PAYOUT.seller, parts: partsOf(paid, back.amount) } } : {}) };
+  const terms: ReturnQuoteTerms = { return_of: d.id, refund: await sealFor(refund as unknown as Json, [from, node.did]), at, bring_ms: rules.bring_ms, deal_key: node.dealKey(`return:${reqId}`) };
   return { profile: RETURN_PROFILE, terms: terms as unknown as Json, ttlMs: QUOTE_TTL_MS };
 }
 
@@ -404,23 +409,30 @@ async function acceptReturn(node: Node, opts: ShopOptions, offer: Offer, myQuote
   if (offer.roles.seller !== node.did || Object.keys(offer.roles).sort().join() !== 'buyer,seller') throw new AccordError('forbidden', 'roles: buyer and seller');
   if (t.return_of !== qt.return_of || returnOf(node, qt.return_of)) throw new AccordError('forbidden', 'the return is for another purchase or has already been arranged');
   if ((p as unknown as Body)?.mode !== 'chain-escrow' || !opts.chains.includes((p as unknown as Body).chain as Did)) throw new AccordError('forbidden', 'payment must be an escrow of a trusted network');
-  const refund = await openPart<Money>(qt.refund, node.keys);
+  const refund = await openPart<Refund>(qt.refund, node.keys);
   if (!refund || p.currency !== refund.currency) throw new AccordError('forbidden', 'the refund must be in the currency of the purchase');
   if (!same(p.plan, returnPlan(qt.bring_ms)) || p.keys.seller !== qt.deal_key || !p.pay_to.buyer) throw new AccordError('forbidden', 'the return plan does not follow our rules');
+  if (refund.tax) {
+    // without the buyer's signature the treasury does not give the tax back
+    const bought = node.deals().deal(qt.return_of)?.agreement.offer.terms as Body | undefined, buyer = (bought?.payment as unknown as ChainPayment | undefined)?.keys.buyer;
+    if (!buyer || !returnFits(buyer, t.tax_sig, { chain: node.party!.client.chain, purchase: { escrow: qt.return_of, payout: refund.tax.payout }, key: p.keys.buyer!, to: p.pay_to.buyer.owner, parts: refund.tax.parts })) throw new AccordError('forbidden', 'the return of the tax is not signed by the buyer');
+  }
 }
 
 /** Concluded — lock the refund amount for the buyer; the term to bring the goods has started. */
 async function lockReturn(node: Node, a: { offer: Offer }, log?: (s: string) => void) {
   const id = offerId(a.offer), t = a.offer.terms as Body, p = t.payment as unknown as ChainPayment;
   const q = a.offer.quotes.find(x => x.issuer === node.did)!, qt = q.terms as unknown as ReturnQuoteTerms;
-  const refund = await openPart<Money>(qt.refund, node.keys);
+  const refund = await openPart<Refund>(qt.refund, node.keys);
   if (!refund || !node.party) { log?.(`return ${id}: cannot lock`); return; }
   // no wait between the check and the mark: two returns concluded at once cannot both get the money
   if (returnOf(node, qt.return_of)) { log?.(`return ${id}: this purchase already has a return`); return; }
   locking.add(id); writeJson(returnedFile(node), { ...returned(node), [qt.return_of]: id });
+  const paid = refund.tax ? node.party.taxPaid(qt.return_of, refund.tax.payout) : null;
+  if (paid) node.taxBack.expect({ escrow: id, payout: 0 }, { purchase: paid, parts: refund.tax!.parts, sig: t.tax_sig as string });
   const r = await node.party.lock(id, { plan: p.plan, keys: p.keys, currency: refund.currency, lines: [{ cap: refund.amount, to: p.pay_to.buyer! }] }).catch(err => ({ ok: false, error: (err as Error).message }));
   // locked — the mark stays: the deal itself appears in the network a moment later
-  if (!r.ok) { locking.delete(id); const { [qt.return_of]: _, ...rest } = returned(node); writeJson(returnedFile(node), rest); }
+  if (!r.ok) { node.taxBack.forget(id); locking.delete(id); const { [qt.return_of]: _, ...rest } = returned(node); writeJson(returnedFile(node), rest); }
   log?.(r.ok ? `return for ${qt.return_of}: ${refund.amount} locked for the buyer` : `the refund is not locked: ${r.error}`);
 }
 
