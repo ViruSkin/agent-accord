@@ -39,6 +39,7 @@ bun run gen-vectors:sections   # the same for the other sections: 01, 03–07, 0
 | `search` ✅ | Query language (eq/in/range filters, text, search area, variants, the `sort` order), matching a record against a query, the indexer's signed response and its verification by the agent: the sort key of each row, page boundaries, omission proof | 03, ADR 0025 |
 | `verification` ✅ | Verifier client: applying for a passport and receiving it | 09 |
 | `logsync` ✅ | Reading someone else's journal: `accord.log.get`, paged serving and chain verification | 02 |
+| `will` ✅ | Messages around a will: an address to receive money at, filing with a registry | 01, 12, ADR 0133 |
 | `purse` ✅ | Joint purse: the charter and its checks, the choice of a rule, the share of a member who leaves, messages between members | 01, 12, ADR 0127 |
 | `storage` ✅ | Storage: files by digest, receipts, journal mirrors, reading a journal from the author and its mirrors (`fetchLogAny`), storage contract | 13, ADR 0032 |
 

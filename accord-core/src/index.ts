@@ -39,6 +39,7 @@ export * from './storage.ts';
 export * from './staff.ts';
 export * from './device.ts';
 export * from './purse.ts';
+export * from './will.ts';
 export * from './search-pass.ts';
 export * from './possession.ts';
 export * from './tokens.ts';

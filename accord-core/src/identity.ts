@@ -479,3 +479,26 @@ export function kemDecap(keys: KeyPair, c: KemCapsule, info: string): Uint8Array
   const s = secretsOf(keys), epk = fromB64u(c.epk), kct = fromB64u(c.kct);
   return kemKey(x25519.getSharedSecret(s.x, epk), ml_kem1024.decapsulate(kct, s.kem), epk, kct, keys.did, info);
 }
+
+// --- a separate encryption key ---------------------------------------------------------------
+
+/** A pair for encryption only, not tied to a did: whoever is given its seed reads what was encrypted for it and nothing else of the owner's. */
+export interface ViewPair { pub: string; seed: Uint8Array; x: Uint8Array; kem: Uint8Array }
+export function viewPair(seed: Uint8Array): ViewPair {
+  const x = derive(seed, 'x25519', 32), kem = ml_kem1024.keygen(derive(seed, 'ml-kem-1024', 64));
+  return { pub: toB64u(concat(x25519.getPublicKey(x), kem.publicKey)), seed: seed.slice(), x, kem: kem.secretKey };
+}
+const VIEW_LEN = 32 + 1568;
+const viewName = (pub: Uint8Array) => `view:${toHex(sha256(pub))}` as Did;
+/** The same hybrid agreement for a public view key. */
+export function viewEncap(pub: string, info: string): { capsule: KemCapsule; key: Uint8Array } {
+  const p = fromB64u(pub);
+  if (p.length !== VIEW_LEN) throw new Error('view key: length');
+  const esk = x25519.utils.randomSecretKey(), epk = x25519.getPublicKey(esk);
+  const { cipherText, sharedSecret } = ml_kem1024.encapsulate(p.slice(32));
+  return { capsule: { epk: toB64u(epk), kct: toB64u(cipherText) }, key: kemKey(x25519.getSharedSecret(esk, p.slice(0, 32)), sharedSecret, epk, cipherText, viewName(p), info) };
+}
+export function viewDecap(v: ViewPair, c: KemCapsule, info: string): Uint8Array {
+  const epk = fromB64u(c.epk), kct = fromB64u(c.kct);
+  return kemKey(x25519.getSharedSecret(v.x, epk), ml_kem1024.decapsulate(kct, v.kem), epk, kct, viewName(fromB64u(v.pub)), info);
+}
