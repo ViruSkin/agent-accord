@@ -1,4 +1,4 @@
-// Хаб наблюдателя на живом мире симуляции: всё, что участники отправляют и записывают, приходит в хаб.
+// The observer hub on a live simulated world: everything the participants send and record reaches the hub.
 import { expect, test, beforeAll, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import type { HashId } from 'accord-core';
@@ -27,13 +27,13 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(() => { w?.stop(); hub.stop(); rmSync(dir, { recursive: true, force: true }); });
 
-/** Дождаться события в хабе — по уведомлению, без проверок по кругу. */
+/** Wait for an event in the hub — by notification, without checking in a loop. */
 const until = (pred: (e: ReturnType<typeof hub.events>[number]) => boolean) => new Promise<void>(res => {
   if (hub.events().some(pred)) return res();
   const off = hub.onEvent(e => { if (pred(e)) { off(); res(); } });
 });
 
-test('реестр: все участники с ролями, местами на карте; ключи наружу не уходят', async () => {
+test('registry: all participants with roles and places on the map; keys do not leave the hub', async () => {
   const reg = hub.registry();
   expect(reg.world?.name).toBe('Phuket');
   expect(reg.participants.filter(p => p.role === 'shop').every(p => p.places?.length)).toBe(true);
@@ -43,24 +43,24 @@ test('реестр: все участники с ролями, местами н
   expect(pub.participants.some(p => p.secret)).toBe(false);
 });
 
-test('видны все ступени сделки: котировки, предложение, события сети, записи журналов', async () => {
+test('all steps of a deal are visible: quotes, offer, network events, journal records', async () => {
   await until(e => e.envelope?.type === 'chain.deal' && JSON.stringify(e.envelope.body).includes(deal));
   const types = new Set(hub.events().filter(e => !e.ref).map(e => e.envelope?.type ?? `record:${e.record!.type}`));
   for (const t of ['verifier.apply', 'accreditor.apply', 'node.quote.request', 'node.quote', 'agreement.propose', 'chain.deal', 'chain.balance', 'indexer.search', 'accord.log.push', 'record:commerce.listing', 'record:accord.accreditation'])
     expect(types.has(t)).toBe(true);
 });
 
-test('кто как видит: одно сообщение — у отправителя и у получателя; вторая копия — ссылкой', () => {
+test('who sees what: one message, at the sender and at the recipient; the second copy is a reference', () => {
   const sent = hub.events().filter(e => e.envelope?.type === 'agreement.propose');
   for (const first of sent) {
     const both = hub.events().filter(e => e.envelope?.id === first.envelope!.id || e.ref === first.envelope!.id);
-    expect(new Set(both.map(e => e.seen_by)).size).toBe(2);              // покупатель отправил, сторона получила
-    expect(both.filter(e => e.envelope).length).toBe(1);                  // сам конверт — один раз
+    expect(new Set(both.map(e => e.seen_by)).size).toBe(2);              // the buyer sent it, the other party received it
+    expect(both.filter(e => e.envelope).length).toBe(1);                  // the envelope itself — once
     expect(both.some(e => e.dir === 'out' && e.seen_by === first.envelope!.from)).toBe(true);
   }
 });
 
-test('режим «бога»: адрес в предложении запечатан для курьера — хаб открывает его ключом курьера', async () => {
+test('"god mode": the address in the offer is sealed for the courier — the hub opens it with the courier\'s key', async () => {
   const p = hub.events().find(e => e.envelope?.type === 'agreement.propose')!;
   expect(JSON.stringify(p.envelope!.body)).not.toContain(w.buyers[0]!.spec.address.street);
   const r = (await hub.reveal(p.seq)).find(x => x.path === 'offer.terms.address')!;
@@ -70,7 +70,7 @@ test('режим «бога»: адрес в предложении запеча
   expect(carrier).toBeDefined();
 }, 30_000);
 
-test('экран по WebSocket: снимок, затем новые события сразу', async () => {
+test('screen over WebSocket: a snapshot, then new events immediately', async () => {
   const ws = new WebSocket(hub.liveUrl);
   const first = await new Promise<ViewerMessage>(res => { ws.onmessage = m => res(JSON.parse(String(m.data))); });
   expect(first.type).toBe('snapshot');
@@ -81,7 +81,7 @@ test('экран по WebSocket: снимок, затем новые событ�
   ws.close();
 });
 
-test('модель экрана: заказ с товаром и состоянием, без дублей, точка зрения участника', async () => {
+test('screen model: an order with goods and state, no duplicates, a participant\'s point of view', async () => {
   await until(e => e.envelope?.type === 'chain.deal' && JSON.stringify(e.envelope.body).includes(deal));
   const s = new WorldStore();
   const asked: string[] = [];
@@ -91,41 +91,41 @@ test('модель экрана: заказ с товаром и состоян�
   expect(new Set(s.msgList.map(m => m.key)).size).toBe(s.msgList.length);
   const o = s.order(deal)!;
   expect(o.escrow?.state).toBe('locked');
-  // товар запечатан для покупателя и магазина: открыто его нет, режим «бога» открывает его ключом стороны
+  // the goods are sealed for the buyer and the shop: they are not in the open, "god mode" opens them with a party's key
   expect(o.items.length).toBe(0);
   expect(asked).toContain(o.key);
   const goods = (await hub.reveal(o.msgs.find(m => m.env.type === 'agreement.propose')!.seq)).find(x => x.path === 'offer.terms.goods');
   expect(((goods?.value as { items?: { title?: string }[] } | undefined)?.items?.[0]?.title)).toBeTruthy();
-  // экран сам просит открыть запечатанное и дописывает товар и цены в заказ
+  // the screen itself asks to open sealed content and adds the goods and prices to the order
   s.unsealOrder(deal, await hub.reveal(o.msgs.find(m => m.env.type === 'agreement.propose')!.seq));
   expect(o.items[0]?.title).toBeTruthy();
   expect(o.goods).toBeGreaterThan(0);
   expect(o.total).toBeGreaterThanOrEqual(o.goods);
-  expect(o.trail?.steps.some(x => x.kind === 'search')).toBe(true);           // как покупатель искал и выбирал
+  expect(o.trail?.steps.some(x => x.kind === 'search')).toBe(true);           // how the buyer searched and chose
   expect(Object.keys(o.roles)).toEqual(expect.arrayContaining(['buyer', 'seller', 'carrier']));
-  expect(s.balances.size).toBeGreaterThanOrEqual(w.shops.length + w.carriers.length + w.buyers.length);   // все видят свой счёт
-  // деньги — на счетах в банке мира: остаток счёта приходит в момент изменения; покупатель заплатил со счёта
+  expect(s.balances.size).toBeGreaterThanOrEqual(w.shops.length + w.carriers.length + w.buyers.length);   // everyone sees their own account
+  // the money is in accounts at the world's bank: the account balance arrives at the moment of change; the buyer paid from the account
   expect(s.bank.size).toBeGreaterThanOrEqual(w.shops.length + w.carriers.length + w.buyers.length);
   expect(s.bank.get(o.roles.buyer!)![w.spec.currency]!).toBeLessThan(w.buyers.find(b => b.agent.did === o.roles.buyer)!.spec.funds);
   expect(s.records.length).toBeGreaterThan(100);
-  // точка зрения курьера: его копии сообщений; поиски покупателя ему не видны
+  // the courier's point of view: its copies of messages; it does not see the buyer's searches
   const carrierDid = o.roles.carrier!;
   const mine = s.msgList.filter(m => m.seenBy.includes(carrierDid));
   expect(mine.length).toBeGreaterThan(0);
   expect(mine.every(m => m.env.from === carrierDid || m.env.to === carrierDid)).toBe(true);
   expect(mine.some(m => m.env.type === 'indexer.search')).toBe(false);
-  // курьер получил предложение — по его копии можно открыть адрес его ключом
+  // the courier received the offer — its copy can be used to open the address with its key
   expect(o.offerSeq[carrierDid]).toBeGreaterThan(0);
-  // подписи на английском для всех типов
-  for (const m of s.msgList) expect(label(m.env)).not.toMatch(/[а-яё]/i);
+  // labels are in English for all types
+  for (const m of s.msgList) expect(label(m.env)).not.toMatch(/\p{Script=Cyrillic}/iu);
 });
 
-test('запись проигрывается в другом хабе', async () => {
+test('a recording is replayed in another hub', async () => {
   const n = hub.events().length;
   const h2 = startHub({ port: 0 });
   await h2.replay(record, 1_000_000);
   expect(h2.events().length).toBeGreaterThanOrEqual(n);
   expect(h2.registry().participants.length).toBe(hub.registry().participants.length);
-  expect(h2.registry().participants.some(p => p.secret)).toBe(false);      // ключей в записи нет
+  expect(h2.registry().participants.some(p => p.secret)).toBe(false);      // there are no keys in the recording
   h2.stop();
 });

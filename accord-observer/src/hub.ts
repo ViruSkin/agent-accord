@@ -1,6 +1,6 @@
-// Хаб наблюдателя: принимает копии из отвода (WebSocket /tap), хранит и пишет в файл, раздаёт экранам
-// (WebSocket /live) — сразу, по постоянному соединению. Умеет проигрывать записанное.
-// Это инструмент демонстрации, вне протокола: в нём оказываются все сообщения всех участников.
+// Observer hub: accepts copies from the tap (WebSocket /tap), stores them and writes them to a file, serves the screens
+// (WebSocket /live) — immediately, over a persistent connection. It can replay what was recorded.
+// This is a demonstration tool, outside the protocol: all messages of all participants end up in it.
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, openSync, readSync, closeSync, fstatSync, watch, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isSealed, unseal, keyPairFromSeed, fromB64u, type Did, type KeyPair, type TapEvent } from 'accord-core';
@@ -10,25 +10,25 @@ type Sock = { send(s: string): unknown; data: { kind: 'tap' | 'live'; source?: s
 
 export interface HubOptions {
   port: number; hostname?: string;
-  /** Писать поток в файл (JSONL) — потом можно проиграть. */
+  /** Write the stream to a file (JSONL) so it can be replayed later. */
   record?: string;
   /**
-   * Папка отвода отдельных процессов (ACCORD_TAP_DIR): у каждого процесса свой файл <pid>.jsonl,
-   * плюс registry.json — кто есть кто. Новые строки хаб читает по уведомлению файловой системы.
+   * Tap directory of separate processes (ACCORD_TAP_DIR): each process has its own file <pid>.jsonl,
+   * plus registry.json — who is who. The hub reads new lines when the file system notifies it.
    */
   watchDir?: string;
-  /** Сколько последних событий держать в памяти (в файл пишется всё). По умолчанию 200 000. */
+  /** How many of the latest events to keep in memory (the file gets everything). Default: 200,000. */
   maxEvents?: number;
-  /** Сколько последних событий отдавать экрану при подключении. По умолчанию 30 000. */
+  /** How many of the latest events to give a screen on connection. Default: 30,000. */
   snapshotEvents?: number;
 }
 
 export function startHub(o: HubOptions) {
-  // в памяти — последние события (кольцо); номер события сквозной: events[i] имеет seq = base + i + 1
+  // memory holds the latest events (a ring); event numbering is continuous: events[i] has seq = base + i + 1
   let events: ObservedEvent[] = [];
   let base = 0;
   const maxEvents = o.maxEvents ?? 200_000, snapshotEvents = o.snapshotEvents ?? 30_000;
-  // один и тот же конверт видят отправитель и получатель: второй раз — только ссылка на него
+  // the same envelope is seen by both sender and recipient: the second time, only a reference to it
   const envSeq = new Map<string, number>();
   const bySeq = (seq: number) => events[seq - base - 1];
   let registry: Registry = { participants: [] };
@@ -58,7 +58,7 @@ export function startHub(o: HubOptions) {
     return e;
   };
   const setRegistry = (r: Registry, recordIt = true) => {
-    // ключи — только в памяти хаба, в запись не попадают
+    // keys stay only in the hub's memory and never reach the recording
     registry = r;
     if (recordIt) rec({ type: 'registry', registry: { ...r, participants: r.participants.map(({ secret: _s, ...p }) => p) } });
     broadcast({ type: 'registry', registry: publicRegistry() });
@@ -66,7 +66,7 @@ export function startHub(o: HubOptions) {
   const publicRegistry = (): Registry => ({ ...registry, participants: registry.participants.map(({ secret: _s, ...p }) => p) });
   const keys = (): KeyPair[] => registry.participants.filter(p => p.secret).map(p => keyPairFromSeed(fromB64u(p.secret!)));
 
-  /** Режим «бога»: открыть всё запечатанное в конверте события ключами участников симуляции. */
+  /** "God mode": open everything sealed in an event's envelope with the keys of the simulation's participants. */
   async function reveal(seq: number) {
     const ev = bySeq(seq);
     const e = ev && !ev.envelope && ev.ref ? bySeq(envSeq.get(ev.ref) ?? -1) : ev;
@@ -102,7 +102,7 @@ export function startHub(o: HubOptions) {
       open(ws) {
         if (ws.data.kind === 'live') {
           viewers.add(ws);
-          // недавняя история; первое упоминание конверта из ссылки — целиком, чтобы экран мог его прочесть
+          // recent history; the first mention of a referenced envelope is sent whole so that the screen can read it
           const recent = events.slice(-snapshotEvents);
           const from = recent[0]?.seq ?? 0;
           const snap = recent.map(e => (e.ref && (envSeq.get(e.ref) ?? 0) < from ? { ...e, envelope: bySeq(envSeq.get(e.ref) ?? -1)?.envelope, ref: undefined } : e));
@@ -124,11 +124,11 @@ export function startHub(o: HubOptions) {
     },
   });
 
-  // ---------- папка отвода отдельных процессов ----------
+  // ---------- tap directory of separate processes ----------
   const files = new Map<string, { offset: number; rest: string; source: string }>();
   function readNew(name: string) {
     const p = join(o.watchDir!, name);
-    if (name === 'registry.json') { try { setRegistry(JSON.parse(readFileSync(p, 'utf8'))); } catch { /* файл пишется */ } return; }
+    if (name === 'registry.json') { try { setRegistry(JSON.parse(readFileSync(p, 'utf8'))); } catch { /* the file is being written */ } return; }
     if (!name.endsWith('.jsonl') || !existsSync(p)) return;
     const st = files.get(name) ?? { offset: 0, rest: '', source: name };
     const fd = openSync(p, 'r');
@@ -157,8 +157,8 @@ export function startHub(o: HubOptions) {
   }
 
   /**
-   * Проиграть запись: события идут с исходными промежутками, ускоренными в speed раз.
-   * Каждое следующее — разовым отложенным вызовом от предыдущего (это воспроизведение, не опрос).
+   * Replay a recording: events come with the original intervals, sped up speed times.
+   * Each next one is a single delayed call from the previous one (this is playback, not polling).
    */
   function replay(file: string, speed = 1): Promise<void> {
     replaying = true;

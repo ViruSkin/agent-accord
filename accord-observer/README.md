@@ -1,53 +1,53 @@
-# accord-observer — наблюдатель Accord (режим «бога»)
+# accord-observer — the Accord observer ("god mode")
 
-Видно всё, что происходит в мире: каждое сообщение между участниками, каждая запись в журналах,
-каждое событие сделок в сети Accord. Инструмент демонстрации и отладки, **вне протокола**.
+It shows everything that happens in the world: every message between participants, every record in the journals,
+every deal event on the Accord network. It is a demonstration and debugging tool, **outside the protocol**.
 
-## Как устроено
-1. **Отвод в ядре** (`accord-core/src/tap.ts`). Копии снимаются в трёх местах, через которые
-   проходит всё общение:
-   - отправка и приём конвертов по HTTP;
-   - отправка и приём конвертов по WebSocket (подписки на журналы, потоки индексатора, арбитра);
-   - счёт участника в банке мира (`chain.bank`): учёт банка вне сети, остаток — в момент изменения; на экранах — счёт в банке и рядом кошелёк;
-   - события сделок и балансы в сети Accord (`chain.deal`, `chain.balance`): сеть идёт по своему соединению мимо конвертов, поэтому мир симуляции пересказывает хабу, что видит кошелёк каждого участника. Суммы в сети скрыты, товар в предложении запечатан — открывает их режим «бога». Экран сам просит хаб открыть товар, цену доставки и итог каждого заказа и показывает их в карточке;
-   - новые записи журналов.
+## How it works
+1. **The tap in the core** (`accord-core/src/tap.ts`). Copies are taken at the points that all
+   communication passes through:
+   - sending and receiving envelopes over HTTP;
+   - sending and receiving envelopes over WebSocket (journal subscriptions, indexer and arbiter streams);
+   - a participant's account at the world's bank (`chain.bank`): the bank's books outside the network, the balance at the moment of change; the screens show the bank account with the wallet next to it;
+   - deal events and balances on the Accord network (`chain.deal`, `chain.balance`): the network uses its own connection, bypassing envelopes, so the simulated world relays to the hub what each participant's wallet sees. Amounts on the network are hidden and the goods in the offer are sealed; "god mode" opens them. The screen itself asks the hub to open the goods, the delivery price and the total of each order and shows them in the order card;
+   - new journal records.
 
-   У каждой копии есть `seen_by` — чей код это видел. По нему строится режим «кто как видит».
-   Без включения отвод ничего не делает.
-2. **Включение:**
-   - в коде — `onTap` / `tapTo`; мир симуляции: `startSimWorld(spec, { observer })`;
-   - в отдельных процессах — переменная окружения `ACCORD_TAP_DIR=<папка>`. Каждый процесс синхронно
-     дописывает копии в свой файл `<папка>/<pid>.jsonl`, поэтому ничего не теряется при выходе и
-     процесс ничто не держит. Хаб (`--watch-dir`) читает новые строки по уведомлению файловой системы.
-     Кто есть кто — `registry.json` в той же папке (его пишет `accord-e2e/src/local.ts`).
-3. **Хаб** (`src/hub.ts`):
-   - принимает копии (`/tap`) и нумерует по приходу;
-   - один и тот же конверт видят отправитель и получатель: второй раз хаб хранит и отдаёт только
-     ссылку на него (`ref`), это вдвое меньше данных;
-   - пишет в файл всё (JSONL), а в памяти держит последние события (`maxEvents`, 200 000);
-   - раздаёт экранам (`/live`) сразу: при подключении — недавнюю историю (`snapshotEvents`, 30 000),
-     дальше — каждое событие;
-   - проигрывает запись с исходными промежутками, можно ускорять.
-4. **Реестр участников:**
-   - кто есть кто: роль, имя, did, адрес;
-   - что участник показывает о себе на экране (`profile`): витрина и точки магазина, карточка доставки, адрес покупателя.
+   Every copy has `seen_by` — whose code saw it. The "who sees what" mode is built on it.
+   Unless it is switched on, the tap does nothing.
+2. **Switching it on:**
+   - in code — `onTap` / `tapTo`; for the simulated world: `startSimWorld(spec, { observer })`;
+   - in separate processes — the environment variable `ACCORD_TAP_DIR=<directory>`. Each process synchronously
+     appends copies to its own file `<directory>/<pid>.jsonl`, so nothing is lost on exit and
+     nothing keeps the process alive. The hub (`--watch-dir`) reads new lines when the file system notifies it.
+     Who is who is in `registry.json` in the same directory (written by `accord-e2e/src/local.ts`).
+3. **The hub** (`src/hub.ts`):
+   - accepts copies (`/tap`) and numbers them in order of arrival;
+   - the same envelope is seen by both sender and recipient: the second time the hub stores and serves only
+     a reference to it (`ref`), which halves the data;
+   - writes everything to a file (JSONL) and keeps the latest events in memory (`maxEvents`, 200,000);
+   - serves the screens (`/live`) immediately: recent history on connection (`snapshotEvents`, 30,000),
+     then every event;
+   - replays a recording with the original intervals, optionally sped up.
+4. **The participant registry:**
+   - who is who: role, name, did, address;
+   - what a participant shows about itself on the screen (`profile`): a shop's storefront and locations, a carrier card, a buyer's address.
 
-   В симуляции туда же попадают ключи участников: только в память хаба, ни в запись, ни экранам
-   они не уходят. По ним режим «бога» открывает запечатанное (например, адрес, который видит только
-   курьер) по запросу экрана `reveal`.
+   In the simulation the participants' keys also go there: only into the hub's memory; they reach neither the recording nor
+   the screens. "God mode" uses them to open sealed content (for example, an address that only the
+   courier sees) when the screen asks with `reveal`.
 
-## Запуск
+## Running
 ```
-bun run hub -- --record recordings/demo.jsonl        # хаб на 7950
+bun run hub -- --record recordings/demo.jsonl        # the hub on 7950
 cd ../accord-sim && bun run world -- --observer ws://127.0.0.1:7950/tap
-bun run hub -- --replay recordings/demo.jsonl --speed 4   # проиграть запись
+bun run hub -- --replay recordings/demo.jsonl --speed 4   # replay a recording
 
-# локальная сеть отдельными процессами
+# a local network of separate processes
 bun run hub -- --watch-dir ../accord-e2e/local-data/tap
 cd ../accord-e2e && ACCORD_TAP_DIR=local-data/tap bun run local
 ```
-Экран — `web/` (TanStack Start + Tailwind + shadcn): см. `web/README.md`.
+The screen is `web/` (TanStack Start + Tailwind + shadcn): see `web/README.md`.
 
-## Лицензия
-[Apache 2.0](LICENSE): можно свободно использовать, менять и внедрять, в том числе в коммерческих и государственных
-системах; лицензия включает разрешение на патенты участников.
+## License
+[Apache 2.0](LICENSE): free to use, modify and deploy, including in commercial and government systems; the license includes a
+patent grant from contributors.

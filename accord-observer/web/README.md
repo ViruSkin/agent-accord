@@ -1,30 +1,30 @@
-# Экран наблюдателя
+# The observer screen
 
-Мир глазами его жителей. У каждого участника — свой интерфейс, как у настоящего приложения; что
-делали агенты внутри (подписанные сообщения, эскроу, печати) — по нажатию.
+The world through the eyes of its inhabitants. Every participant has their own interface, like a real app; what
+the agents did inside (signed messages, escrow, seals) opens on a click.
 
-| Адрес | Кто | Что видно |
+| Address | Who | What is visible |
 |---|---|---|
-| `/` | — | все люди, магазины и службы доставки; выбрать, чьими глазами смотреть |
-| `/buyer/<id>` | покупатель | приложение покупок: что ищет ассистент прямо сейчас, заказы в пути и прошлые, кошелёк, адрес доставки |
-| `/buyer/<id>/orders/<order>` | | заказ: товары, доставка, где деньги (эскроу, выплаты, возврат), защита (арбитр, страховка), **как ассистент оформил заказ** (поиск, ответы магазинов, восемь цен доставки, подписи), отзыв |
-| `/shop/<id>` | магазин | кабинет продавца: заказы по стадиям, выплаты, деньги в эскроу, рейтинг, каталог (записи журнала), точки |
-| `/shop/<id>/orders/<order>` | | лист сборки: что, из какой точки, кто везёт; адрес покупателя запечатан — магазин его не видит |
-| `/courier/<id>` | доставка | задания: забрать, везу, доставлено, проблемы; адреса — открытые своим ключом |
-| `/courier/<id>/jobs/<order>` | | откуда, куда (получатель, телефон), посылка, оплата |
-| `/network` | никто из мира | за кулисами: все подписанные сообщения, все заказы, балансы, агенты |
+| `/` | — | all people, shops and carriers; choose whose eyes to look through |
+| `/buyer/<id>` | buyer | a shopping app: what the assistant is looking for right now, orders on the way and past ones, the wallet, the delivery address |
+| `/buyer/<id>/orders/<order>` | | an order: goods, delivery, where the money is (escrow, payouts, refund), protection (arbiter, insurance), **how the assistant placed the order** (search, shops' answers, eight delivery prices, signatures), the review |
+| `/shop/<id>` | shop | the seller's dashboard: orders by stage, payouts, money in escrow, rating, catalog (journal records), locations |
+| `/shop/<id>/orders/<order>` | | a packing slip: what, from which location, who carries it; the buyer's address is sealed — the shop does not see it |
+| `/courier/<id>` | carrier | jobs: to pick up, on the way, delivered, problems; addresses are opened with the carrier's own key |
+| `/courier/<id>/jobs/<order>` | | from where, to where (recipient, phone), the parcel, the payment |
+| `/network` | nobody in the world | behind the scenes: all signed messages, all orders, balances, agents |
 
-В каждом заказе есть раздел «What the agents did»: подписанные сообщения, которые отправил или
-получил именно этот участник. Запечатанное открывается только ключом этого участника: курьер видит
-адрес, магазин — шифртекст.
+Every order has a "What the agents did" section: the signed messages that this particular participant sent or
+received. Sealed content opens only with this participant's key: the courier sees the
+address, the shop sees ciphertext.
 
-Модель (`src/lib/store.ts`) собирается из потока хаба по одному разу на событие: заказы, путь
-покупателя (поиск → котировки → подписи → оплата), балансы, каталоги, отзывы. В браузере хранится
-недавняя история: последние заказы и сообщения.
+The model (`src/lib/store.ts`) is built from the hub's stream, once per event: orders, the buyer's
+path (search → quotes → signatures → payment), balances, catalogs, reviews. The browser keeps
+recent history: the latest orders and messages.
 
-## Запуск
-Проще всего — `bun run sim` в `accord-sim` (хаб, мир, боты и экран сразу). Отдельно:
+## Running
+The easiest way is `bun run sim` in `accord-sim` (the hub, the world, the bots and the screen at once). Separately:
 ```
 bun install
-bun --bun run dev          # http://localhost:3000, хаб по умолчанию ws://127.0.0.1:7950/live (?hub=… — другой)
+bun --bun run dev          # http://localhost:3000, the default hub is ws://127.0.0.1:7950/live (?hub=… for another)
 ```

@@ -30,7 +30,7 @@ export function WorldProvider({ url, children }: { url: string; children: React.
   useEffect(() => {
     if (typeof window === 'undefined') return
     const notify = () => { if (frame.current === null) frame.current = requestAnimationFrame(() => { frame.current = null; store.notify() }) }
-    // товар в предложении запечатан для сторон — открываем его через хаб и дописываем в заказ
+    // the goods in the offer are sealed for the parties — open them through the hub and add them to the order
     store.onSealed = (key, seq) => { void reveal(seq).then(v => { store.unsealOrder(key, v); notify() }) }
     const s = new WebSocket(url)
     ws.current = s

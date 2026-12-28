@@ -60,13 +60,13 @@ export class WorldStore {
   orderList: Order[] = []
   trails = new Map<Did, Trail[]>()
   balances = new Map<Did, Record<string, number>>()
-  /** Счёт участника в банке-эмитенте (вне сети, ADR 0102): с него платят в момент сделки, на него выводят. */
+  /** The participant's account at the issuing bank (outside the network, ADR 0102): they pay from it at the moment of a deal and cash out to it. */
   bank = new Map<Did, Record<string, number>>()
   listings = new Map<Did, Map<string, Listing>>()
   records: (SignedRecord & { at: string })[] = []
   private recSeen = new Set<string>()
   version = 0
-  /** Вызывается, когда в предложении товар запечатан: экран открывает его через хаб и отдаёт в unsealOrder. */
+  /** Called when the goods in an offer are sealed: the screen opens them through the hub and passes them to unsealOrder. */
   onSealed?: (orderKey: string, seq: number) => void
   private listeners = new Set<() => void>()
 
@@ -138,7 +138,7 @@ export class WorldStore {
     }
   }
 
-  /** Открытые хабом части предложения (товар, цена доставки, итог) — в заказ. */
+  /** The parts of an offer opened by the hub (goods, delivery price, total) go into the order. */
   unsealOrder(key: string, values: Revealed[]) {
     const o = this.order(key)
     if (!o) return
@@ -193,7 +193,7 @@ export class WorldStore {
     let o = this.orders.get(id)
     if (!o) {
       const t = obj(offer.terms), d = obj(t.delivery), pay = obj(t.payment)
-      // в сети Accord товар и цены в предложении запечатаны для сторон — открыто они есть в котировках магазина и доставки
+      // on the Accord network the goods and prices in the offer are sealed for the parties; they are in the open in the shop's and the carrier's quotes
       const quotes = (offer.quotes as Body[] | undefined) ?? []
       const qt = (role: string) => obj(quotes.find(q => q.issuer === obj(offer.roles)[role])?.terms)
       const st = Array.isArray(t.items) ? t : qt('seller')
@@ -217,7 +217,7 @@ export class WorldStore {
       const trails = this.trails.get(m.env.from)
       const tr = trails?.[trails.length - 1]
       if (tr && !tr.order) { tr.order = id; o.trail = tr }
-      // товар и цены запечатаны для сторон — экран просит режим «бога» открыть их ключом стороны
+      // the goods and prices are sealed for the parties — the screen asks "god mode" to open them with a party's key
       if (!items.length && isSealed(t.goods)) this.onSealed?.(id, m.seq)
       if (o.trail) o.trail.steps.push({ at: m.at, kind: 'propose', text: 'Sent the order to ' + Object.entries(o.roles).filter(([r]) => r !== 'buyer').map(([r, did]) => this.name(did) + ' (' + roleWord(r) + ')').join(', '), who: null, msg: m.key })
     }
@@ -227,8 +227,8 @@ export class WorldStore {
   }
 
   /**
-   * Событие сделки в сети Accord, как его увидел участник: блокировка, строки, факты, закрытие. Суммы в сети скрыты —
-   * в состоянии сделки только то, что видно всем (кто заблокировал, факты, итог).
+   * A deal event on the Accord network as a participant saw it: lock, lines, facts, closing. Amounts on the network are hidden —
+   * the deal state holds only what everyone can see (who locked, the facts, the outcome).
    */
   private chainDeal(m: Msg, b: Body) {
     const o = this.order(String(b.escrow ?? ''))
