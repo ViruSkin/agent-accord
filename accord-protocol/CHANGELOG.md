@@ -1,7 +1,7 @@
 # Specification changes
 
 ## [Unreleased]
-- Delegates (spec 01, ADR 0110): messages `delegate.need`, `delegate.watch`, `delegate.status`, `delegate.act` — a person's devices and bots order through the person's agent by the person's rules.
+- Device agents (spec 01, ADR 0110): messages `device.pair`, `device.grant`, `device.watch`, `device.status`, `device.answer`, `device.hello` — an appliance, vehicle or bot orders for its owner by itself.
 - Profile `repair/v0` (spec/domains/repair, ADR 0108): repair of belongings and dry cleaning — the workshop's deposit for the declared value of the item, an estimate within the price limit, facts `estimate`, `decided`, `ready`.
 - Profile `parking/v0` (spec/domains/parking, ADR 0109): parking — entry and exit marks backed by a meeting, the bill at the tariff from the quote.
 - **Breaking:** a fact with a meeting proof from which the plan takes amounts carries `act`, and `about` covers the act and the amounts (spec 05, ADR 0107).
