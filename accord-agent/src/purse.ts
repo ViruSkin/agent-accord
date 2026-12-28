@@ -2,8 +2,8 @@
 // the charter's rules; the network counts the votes. Here: inviting, voting, the common account book, joining and leaving. A
 // member who is offline gets everything on connecting: messages wait at whoever sent them and leave on the member's hello.
 import { join } from 'node:path';
-import { AccordError, HttpChannel, atTime, canonicalString, charterDraft, charterErrors, charterWithout, chooseSpending, createEnvelope, fromB64u, hashId, isDid, isSealed, leavingShare, readJson,
-  replyTo, request, seal, toB64u, unseal, verifyAgreement, verifyBytes, writeJson, MT_PURSE, type Agreement, type Channel, type Did, type Json, type MessageHandler, type PurseAsk, type PurseAskAct, type PurseWinding, type PurseCharter,
+import { AccordError, HttpChannel, atTime, budgetRound, canonicalString, charterDraft, charterErrors, charterWithout, chooseSpending, createEnvelope, fromB64u, hashId, isDid, isSealed, leavingShare, readJson,
+  replyTo, request, seal, toB64u, unseal, verifyAgreement, verifyBytes, writeJson, MT_PURSE, type Agreement, type Channel, type Did, type Json, type MessageHandler, type PurseAsk, type PurseAskAct, type PurseBudget, type PurseWinding, type PurseCharter,
   type PurseEntry, type PurseMember, type PurseMessage, type PurseMoney } from 'accord-core';
 import { Party, Wallet, payCm, purseLimitCm, purseVoteBytes, type LineOpening, type PayOpening, type PlanPublic, type PurseCall, type PurseLimit, type PurseState, type PurseTerms, type PurseVote, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import type { Agent } from './agent.ts';
@@ -15,7 +15,10 @@ export interface PurseQuestion { id: string; purse: string | null; from: Did; ti
 interface SavedQuestion extends PurseQuestion { msg: PurseMessage }
 interface Outgoing { id: string; to: Did; msg: PurseMessage }
 interface Forming { kind: 'open' | 'join'; purse?: string; charter: PurseCharter }
+/** A budget we have agreed to: its next parts are voted for without asking again. to — the purse it goes to; voted — one payment per period. */
+interface BudgetConsent { name: string; plan: PurseBudget; to?: string; voted: Record<string, string> }
 interface Saved {
+  budgets?: Record<string, BudgetConsent>;
   url: string | null; urls: Record<string, string>; purses: Record<string, SavedPurse>;
   forming: Record<string, Forming>; /** Invitations we accepted: what exactly we agreed to. */ accepted: Record<string, PurseCharter>;
   questions: SavedQuestion[]; outbox: Outgoing[];
@@ -27,11 +30,15 @@ export interface PurseView { id: string; name: string; members: { name: string; 
 type Voted = { ask: PurseAsk; need: { of: Did[]; min: number }[]; got: Map<Did, PurseVote[]>; asked: Set<Did>; done(v: PurseVote[][]): void; fail(e: Error): void; stop(): void };
 
 const rid = () => toB64u(crypto.getRandomValues(new Uint8Array(12)));
-const BEFORE = 'before:';
+const BEFORE = 'before:', SKEW_MS = 60_000;
 const VOTE_MS = 24 * 3_600_000, MAX_INVITES = 20;
 const same = (a: unknown, b: unknown) => canonicalString(a as Json) === canonicalString(b as Json);
 const money = (m: PurseMoney) => `${m.amount / 100} ${m.currency}`;
 const limitOf = (r: { max?: PurseMoney; salt?: string }): PurseLimit | null => r.max ? { max: r.max.amount, currency: r.max.currency, salt: r.salt! } : null;
+
+/** The same budget; it may end earlier than agreed. */
+const samePlan = (a: PurseBudget, b: PurseBudget) => same({ ...a, ends: null }, { ...b, ends: null }) && (a.ends === undefined || (b.ends !== undefined && Date.parse(b.ends) <= Date.parse(a.ends)));
+export const describeBudget = (b: PurseBudget): string => `${money(b.amount)} ${b.period === null ? 'once' : b.period === 'month' ? 'every month' : `every ${+(b.period / 86_400_000).toFixed(2)} days`} from ${b.from.slice(0, 10)}${b.ends ? ` until ${b.ends.slice(0, 10)}` : ''}, what is left goes back`;
 
 /** The charter as the network holds it: voting keys instead of people, the limits hidden. */
 export function purseTerms(c: PurseCharter): PurseTerms {
@@ -42,7 +49,7 @@ export function purseTerms(c: PurseCharter): PurseTerms {
 export function describeCharter(c: PurseCharter): string[] {
   const names = (of: Did[]) => of.map(d => c.members.find(m => m.did === d)?.name ?? '?').join(', ');
   const who = (x: { of: Did[]; votes: number }) => x.votes === x.of.length ? (x.of.length === 1 ? names(x.of) : `together: ${names(x.of)}`) : `any ${x.votes} of: ${names(x.of)}`;
-  return [...c.rules.map(r => `${r.name}: ${who(r)}${r.max ? `, up to ${money(r.max)} at once` : ', any amount'}${r.per ? `, at most ${r.per.count} times in ${Math.round(r.per.ms / 3_600_000)} h` : ''}`),
+  return [...(c.budget ? [`a budget out of another purse: ${describeBudget(c.budget)}`] : []), ...c.rules.map(r => `${r.name}: ${who(r)}${r.max ? `, up to ${money(r.max)} at once` : ', any amount'}${r.per ? `, at most ${r.per.count} times in ${Math.round(r.per.ms / 3_600_000)} h` : ''}`),
     `change of members and rules — ${who(c.change)}`, `a member who leaves takes ${{ contributed: 'a part in proportion to what they put in', equal: 'an equal part', none: 'nothing' }[c.share]}`];
 }
 
@@ -54,6 +61,9 @@ export class Purses {
   private watchers = new Set<() => void>();
   private flushing = new Set<Did>();
   private emptied = new Set<string>();
+  private budgeted = new Set<string>();
+  /** If the first of those who may send the budget is offline, the next one steps in after this long. */
+  stagger_ms = 30_000;
   /** Messages are handled one at a time: what one of them opens, the next one already needs. */
   private queue: Promise<unknown> = Promise.resolve();
   private stopped = false;
@@ -83,6 +93,7 @@ export class Purses {
     });
     for (const p of Object.values(this.s.purses)) for (const e of p.entries) if (e.escrow && !e.outcome) { const c = party.deal(e.escrow)?.closed ? party.deal(e.escrow)!.closure : party.missedClosure(e.escrow); if (c) closed(e.escrow, c); }
     for (const [id, x] of Object.entries(this.s.purses)) if (x.successor && !x.left) void this.emptying(id, true);
+    for (const id of this.ids()) void this.budgeting(id);
     // stopped between the operation and telling about it
     for (const [k, x] of Object.entries(this.s.prepared)) if (x.entry.escrow && party.deal(x.entry.escrow)) this.tellSpent(k);
   }
@@ -92,7 +103,7 @@ export class Purses {
     for (const d of new Set(Object.values(this.s.purses).filter(p => !p.left).flatMap(p => p.charter.members.map(m => m.did)))) if (d !== this.agent.did) this.tell([d], { t: 'hello', url });
     for (const d of new Set(this.s.outbox.map(o => o.to))) void this.flush(d);
   }
-  stop() { this.stopped = true; for (const a of [...this.asks.values()]) a.fail(new Error('the agent has stopped')); this.party = null; }
+  stop() { this.stopped = true; for (const a of [...this.asks.values()]) a.fail(new Error('the agent has stopped')); const was = this.party; this.party = null; for (const f of [...this.watchers]) f(); for (const id of Object.keys(this.s.purses)) try { was?.purseWallet(id).wake(); } catch { /* not joined */ } }
 
   // ---------- messages ----------
   private url(d: Did): string | undefined { return this.s.urls[d] ?? [...Object.values(this.s.purses).map(p => p.charter), ...Object.values(this.s.forming).map(f => f.charter), ...Object.values(this.s.accepted)].flatMap(c => c.members).find(m => m.did === d)?.url; }
@@ -204,8 +215,12 @@ export class Purses {
     const m = q.msg;
     if (m.t === 'invite') {
       if (!ok) return this.tell([q.from], { t: 'decline', ref: m.ref });
-      this.s.accepted[m.ref] = m.charter; this.save();
+      this.s.accepted[m.ref] = m.charter; this.consent(m.ref, m.charter); this.save();
       this.tell([q.from], { t: 'accept', ref: m.ref, key: this.net().purseKey(m.ref), pay_to: this.agent.payTo() as unknown as Json });
+    } else if (m.t === 'ask' && ok && m.ask.budget) {
+      const b = m.ask.budget, pay = m.ask.acts[0]!.pay as unknown as PayOpening;
+      (this.s.budgets ??= {})[b.ref] = { name: b.name, plan: b.plan, to: pay.to.owner, voted: { [b.round]: payCm(pay) } }; this.save();
+      this.tell([q.from], this.voteFor(m.ask));
     } else if (m.t === 'ask') this.tell([q.from], ok ? this.voteFor(m.ask) : { t: 'vote', ask: m.ask.id, votes: null, reason: 'declined' });
     else if (m.t === 'leaving' && ok) await this.remove(m.purse, q.from);
   }
@@ -220,7 +235,7 @@ export class Purses {
     const ref = rid(), charter = charterDraft(c);
     Object.assign(charter.members.find(m => m.did === me.did)!, { key: this.net().purseKey(ref), pay_to: this.agent.payTo() });
     for (const r of charter.rules) if (r.max) r.salt = this.salt();
-    this.s.forming[ref] = { kind: 'open', charter }; this.s.accepted[ref] = charterDraft(c); this.save();
+    this.s.forming[ref] = { kind: 'open', charter }; this.s.accepted[ref] = charterDraft(c); this.consent(ref, c); this.save();
     this.tell(charter.members.map(m => m.did), { t: 'invite', ref, charter: charterDraft(c) });
     if (charter.members.length === 1) this.queue = this.queue.then(() => this.form(ref)).catch(e => console.error((e as Error).message));
     return ref;
@@ -237,7 +252,7 @@ export class Purses {
     if (f.kind === 'join') { void this.change(f.purse!, f.charter, ref).catch(e => console.error(`purse: ${(e as Error).message}`)).finally(() => { delete this.s.forming[ref]; this.save(); }); return; }
     const secret = crypto.getRandomValues(new Uint8Array(32));
     const id = await this.open(f.charter, secret, ref);
-    delete this.s.forming[ref]; this.changed();
+    delete this.s.forming[ref]; this.changed(); void this.budgeting(id);
     this.tell(f.charter.members.map(x => x.did), { t: 'ready', ref, purse: id, charter: f.charter, secret: toB64u(secret), entries: [] });
   }
   private async open(charter: PurseCharter, secret: Uint8Array, ref: string, book: Pick<SavedPurse, 'entries' | 'seen'> = { entries: [], seen: {} }): Promise<string> {
@@ -253,7 +268,7 @@ export class Purses {
     // the network's word, not the sender's: these very rules are in force there
     const { members, rules, change } = st ?? {};
     if (!st || !same({ members, rules, change }, purseTerms(m.charter))) throw new Error('the purse on the network is not the one described');
-    if (mine) { mine.charter = m.charter; return this.changed(); }
+    if (mine) { mine.charter = m.charter; this.changed(); void this.budgeting(m.purse); return; }
     const ref = old ? old.ref : m.ref, agreed = this.s.accepted[m.ref];
     if (m.charter.members.find(x => x.did === this.agent.did)?.key !== net.purseKey(ref)) throw new Error('our key is not in the purse');
     if (old) {
@@ -270,6 +285,7 @@ export class Purses {
     // a question about the move that came before this message
     for (const q of late) if (q.msg.t === 'ask' && q.msg.ask.kind === 'forward') await this.asked(q.from, q.msg);
     if (old) void this.emptying(m.replaces!);
+    void this.budgeting(m.purse);
   }
   /** Wait until the state of our purses is such (on events; for programs and tests). */
   until<T>(look: () => T | null | undefined | false): Promise<T> {
@@ -294,7 +310,7 @@ export class Purses {
   }
   private contributions(id: string): Record<string, Record<string, number>> {
     const out: Record<string, Record<string, number>> = {};
-    for (const e of this.verified(id)) { const x = out[e.by] ??= {}; x[e.currency] = (x[e.currency] ?? 0) + e.amount; }
+    for (const e of this.verified(id)) if (e.round === undefined) { const x = out[e.by] ??= {}; x[e.currency] = (x[e.currency] ?? 0) + e.amount; }
     return out;
   }
   /** The account book as it goes on in the purse that replaces this one: spendings are kept to read, they are not counted against the new purse. */
@@ -325,6 +341,7 @@ export class Purses {
   // ---------- money ----------
   private record(id: string, entry: PurseEntry, openings?: LineOpening[]) {
     const p = this.s.purses[id]!;
+    if (p.entries.some(e => e.id === entry.id)) return;
     const agreement = entry.escrow ? this.agent.deals.agreement(entry.escrow as never) : null;
     p.entries.push(agreement ? { ...entry, deal: this.dealOf(agreement as unknown as Json, { escrow: entry.escrow! }, []) } : entry); this.changed();
     this.tell(p.charter.members.map(m => m.did), { t: 'entry', purse: id, entry, ...(agreement ? { agreement: agreement as unknown as Json } : {}), ...(openings ? { openings: openings as unknown as Json } : {}) });
@@ -345,7 +362,7 @@ export class Purses {
   /** The address of a member, as they gave it on joining. */
   memberAddress(id: string, did: Did): ShieldedAddress { const a = this.get(id).charter.members.find(m => m.did === did)?.pay_to; if (!a) throw new Error('no such member'); return a as unknown as ShieldedAddress; }
 
-  private async spending(id: string, m: PurseMoney, title: string, escrow?: string): Promise<PurseCall> {
+  private async spending(id: string, m: PurseMoney, title: string, escrow?: string, budget?: { ask: NonNullable<PurseAsk['budget']>; until: string }): Promise<PurseCall> {
     const p = this.get(id), st = await this.net().purseState(id);
     if (!st) throw new Error('the network does not know this purse');
     if (p.successor) throw new Error('the purse has moved: use the new one');
@@ -357,7 +374,7 @@ export class Purses {
     const rule = p.charter.rules[c.rule]!, need = purseTerms(p.charter).rules[c.rule]!;
     return { rule: c.rule, limit: limitOf(rule), ask: async (act, seen) => {
       const agreement = escrow ? this.agent.deals.agreement(escrow as never) : null;
-      const [votes] = await this.collect({ purse: id, kind: escrow ? 'spend' : 'pay', title: `${title} — ${money(m)}`, ...(agreement ? { agreement: agreement as unknown as Json } : {}),
+      const [votes] = await this.collect({ purse: id, kind: escrow ? 'spend' : budget ? 'budget' : 'pay', ...(budget ? { budget: budget.ask, until: budget.until } : {}), title: `${title} — ${money(m)}`, ...(agreement ? { agreement: agreement as unknown as Json } : {}),
         acts: [{ act, n: st.n, ...(seen.lines ? { lines: seen.lines as unknown as Json } : {}), ...(seen.pay ? { pay: seen.pay as unknown as Json } : {}) }] }, [need]);
       const cms = seen.lines ? seen.lines.map(l => l.cm) : [payCm(seen.pay!)];
       this.s.prepared[escrow ?? cms[0]!] = { purse: id, entry: this.entry(escrow ? 'spent' : 'paid', title, m, cms, escrow), ...(seen.lines ? { openings: seen.lines } : {}) }; this.save();
@@ -368,8 +385,8 @@ export class Purses {
   // ---------- votes ----------
   private voteFor(a: PurseAsk): Extract<PurseMessage, { t: 'vote' }> { return { t: 'vote', ask: a.id, votes: a.acts.map(x => this.net().purseVote(a.purse, x.n, x.act)) as unknown as Json[] }; }
   /** Ask the members until every act has the votes it needs; ours comes first. */
-  private collect(o: Omit<PurseAsk, 'id' | 'until'>, need: { of: Did[]; min: number }[]): Promise<PurseVote[][]> {
-    const p = this.get(o.purse), ask: PurseAsk = { ...o, id: rid(), until: new Date(Date.now() + VOTE_MS).toISOString() };
+  private collect(o: Omit<PurseAsk, 'id' | 'until'> & { until?: string }, need: { of: Did[]; min: number }[]): Promise<PurseVote[][]> {
+    const p = this.get(o.purse), ask: PurseAsk = { ...o, id: rid(), until: o.until ?? new Date(Date.now() + VOTE_MS).toISOString() };
     return new Promise((res, rej) => {
       const end = () => { this.asks.delete(ask.id); v.stop(); this.tell([...v.asked].filter(d => !v.got.has(d)), { t: 'withdrawn', ask: ask.id }); };
       const v: Voted = { ask, need, got: new Map(), asked: new Set(), stop: atTime(Date.parse(ask.until), () => v.fail(new Error('the votes were not collected in time')), { unref: true }),
@@ -443,6 +460,12 @@ export class Purses {
     const acts = await this.explain(p, a);
     // money that came back to a purse already wound up follows the rest: nothing to decide
     if (p.successor && !(await this.unpaid(a.purse)).length && a.acts.every(x => (x.pay as unknown as PayOpening | undefined)?.to.owner === this.address(p.successor!).owner)) return this.tell([from], this.voteFor(a));
+    if (a.kind === 'budget') {
+      const known = a.budget ? this.agreedPart(p, a) : this.returnDue(p, a);
+      if (known) return this.tell([from], this.voteFor(a));
+      if (a.budget) return this.question({ id: a.id, purse: a.purse, from, title: `${p.charter.name}: ${this.name(p, from)} asks for a budget "${a.budget.name}" — ${describeBudget(a.budget.plan)}`,
+        details: { acts, until: a.until, note: 'a yes is for every period until you take it back' } as unknown as Json, msg: m });
+    }
     if (a.kind === 'leave') {
       // two members have confirmed the same at once: one leads, the other votes
       const ours = [...this.asks.values()].find(v => v.ask.kind === 'leave' && v.ask.purse === a.purse);
@@ -452,6 +475,112 @@ export class Purses {
     }
     const extra = a.kind === 'leave' ? { share_by_the_rules: await this.shares(a.purse, p.charter.members.find(x => !a.acts[0]!.charter!.members.some(y => y.did === x.did))!.did) } : {};
     this.question({ id: a.id, purse: a.purse, from, title: `${p.charter.name}: ${this.name(p, from)} asks — ${a.title}`, details: { acts, until: a.until, ...extra } as unknown as Json, msg: m });
+  }
+
+  // ---------- budgets (ADR 0129) ----------
+  private consent(ref: string, c: PurseCharter) { if (c.budget) (this.s.budgets ??= {})[ref] = { name: c.name, plan: c.budget, voted: this.s.budgets?.[ref]?.voted ?? {} }; }
+  /** The terms of a budget out of this purse for a new charter. rule — whose votes in the new purse send the rest back. */
+  budgetFrom(id: string, amount: PurseMoney, o: { rule: string; period: PurseBudget['period']; from?: Date; ends?: Date }): PurseBudget {
+    return { parent: id, pay_to: this.address(id) as unknown as Json, amount, from: (o.from ?? new Date()).toISOString(), period: o.period, rule: o.rule, ...(o.ends ? { ends: o.ends.toISOString() } : {}) };
+  }
+  /** Budgets we have agreed to vote for. */
+  budgets(): { ref: string; name: string; plan: string }[] { return Object.entries(this.s.budgets ?? {}).map(([ref, b]) => ({ ref, name: b.name, plan: describeBudget(b.plan) })); }
+  /** Take our consent back: the next part needs the person again. */
+  withdrawBudget(ref: string) { delete this.s.budgets?.[ref]; this.changed(); }
+  /** The budget is over now: the rest goes back, and so does everything that comes later. By the votes that change the rules. */
+  async endBudget(id: string): Promise<void> {
+    const c = this.charter(id);
+    if (!c.budget) throw new Error('this purse has no budget');
+    await this.change(id, { ...c, budget: { ...c.budget, ends: new Date().toISOString() } });
+  }
+  /** The same payment whoever sends it: the network accepts one of them. */
+  private partRho(...x: Json[]): string { return '0x00' + hashId({ purse_budget: x }).replace(/^.*:/, '').slice(0, 62); }
+  private current(id: string): string { let x = id; for (let p; (p = this.s.purses[x]) && p.successor; ) x = p.successor; return x; }
+  private filled(p: SavedPurse, now: number): number { const k = budgetRound(p.charter.budget!, now + SKEW_MS).k; return Math.max(-1, ...p.entries.filter(e => e.round !== undefined && (e.round <= k || k < 0)).map(e => e.round!)); }
+
+  /** Is this the part of a budget our person has agreed to? What does not match its own description is refused. */
+  private agreedPart(p: SavedPurse, a: PurseAsk): boolean {
+    const b = a.budget!, pay = a.acts[0]?.pay as unknown as PayOpening | undefined, r = budgetRound(b.plan, Date.now() + SKEW_MS), was = budgetRound(b.plan, Date.now() - SKEW_MS).k;
+    if (a.acts.length !== 1 || !pay || this.current(b.plan.parent) !== a.purse || pay.value !== b.plan.amount.amount || pay.currency !== b.plan.amount.currency || !r.ended && b.round > r.k || b.round < was || !(b.round >= 0)
+      || pay.rho !== this.partRho(this.net().purseSecret(a.purse), b.ref, b.round)) throw new Error('the payment is not the part of the budget described');
+    const c = this.s.budgets?.[b.ref], ours = Object.entries(this.s.purses).find(([, x]) => x.ref === b.ref && !x.successor && !x.left);
+    if (ours && this.address(ours[0]).owner !== pay.to.owner) throw new Error('the budget goes to another purse');
+    if (!c || !samePlan(c.plan, b.plan) || !(ours || c.to === pay.to.owner)) return false;
+    const cm = payCm(pay);
+    if (c.voted[b.round] && c.voted[b.round] !== cm && !ours) throw new Error('this part of the budget has already been voted for');
+    c.voted = { [b.round]: cm }; this.save();
+    return true;
+  }
+  /** The rest of a budget goes back to the purse it came from, when the period is over: agreed to in the charter. */
+  private returnDue(p: SavedPurse, a: PurseAsk): boolean {
+    const b = p.charter.budget, to = (b?.pay_to as unknown as ShieldedAddress | undefined)?.owner;
+    if (!b || !a.acts.every(x => (x.pay as unknown as PayOpening | undefined)?.to.owner === to)) return false;
+    const r = budgetRound(b, Date.now() + SKEW_MS);
+    return r.ended || r.k > this.filled(p, Date.now());
+  }
+  private async returnRest(id: string, value: number, currency: string): Promise<void> {
+    const p = this.get(id), b = p.charter.budget!, rule = p.charter.rules.findIndex(r => r.name === b.rule), net = this.net(), st = (await net.purseState(id))!, title = 'what is left of the budget';
+    const rho = this.partRho(net.purseSecret(id), 'back', st.spent), to = b.pay_to as unknown as ShieldedAddress;
+    const r = await net.purseWallet(id).send(to, value, currency, { rule, limit: null, rho, ask: async (act, seen) => (await this.voting(this.collect({ purse: id, kind: 'budget', title, acts: [{ act, n: st.n, pay: seen.pay as unknown as Json }] }, [purseTerms(p.charter).rules[rule]!])))[0]! });
+    if (r.ok) this.record(id, { ...this.entry('paid', title, { amount: value, currency }, [r.cm]), id: `budget:${r.cm}` });
+    else if (!(await net.purseState(id))?.paid[r.cm]) throw new Error(`the rest of the budget: ${r.error}`);
+  }
+  private async fill(id: string, k: number, until: number | null): Promise<void> {
+    const p = this.get(id), b = p.charter.budget!, parent = this.current(b.parent), c = this.s.budgets?.[p.ref], net = this.net();
+    if (!this.s.purses[parent] || this.s.purses[parent]!.left || !c || !samePlan(c.plan, b)) return;       // somebody else's to send
+    const rho = this.partRho(net.purseSecret(parent), p.ref, k), to = this.address(id), cm = payCm({ to, value: b.amount.amount, currency: b.amount.currency, rho }), title = `budget: ${p.charter.name}`;
+    if (!(await net.purseState(parent))?.paid[cm]) {
+      const call = await this.spending(parent, b.amount, title, undefined, { ask: { ref: p.ref, name: p.charter.name, plan: b, round: k }, until: new Date(until ?? Date.now() + VOTE_MS).toISOString() });
+      const r = await net.purseWallet(parent).send(to, b.amount.amount, b.amount.currency, { ...call, rho, ask: (act, seen) => this.voting(call.ask(act, seen)) });
+      if (!r.ok && !(await net.purseState(parent))?.paid[cm]) throw new Error(`the budget: ${r.error}`);
+    }
+    this.record(id, { ...this.entry('put', title, b.amount, [cm]), id: `budget:${cm}`, round: k });
+  }
+  /** A refusal of people is not repeated until the next period; a lack of money is tried again when some comes. */
+  private voting<T>(x: Promise<T>): Promise<T> { return x.catch(e => { throw Object.assign(e as Error, { refused: true }); }); }
+  /** Keep the budget of a purse: one trigger at the beginning of every period and at the end; in between, only events. */
+  private async budgeting(id: string): Promise<void> {
+    if (this.budgeted.has(id) || !this.s.purses[id]?.charter.budget) return;
+    this.budgeted.add(id);
+    const party = this.net(), gone = () => this.stopped || this.party !== party;
+    let refused = '';
+    try {
+      for (;;) {
+        const p = this.s.purses[id], b = p?.charter.budget;
+        if (gone() || !p || p.left || p.successor || !b) return;
+        const now = Date.now(), r = budgetRound(b, now), last = this.filled(p, now), mine = p.charter.rules.find(x => x.name === b.rule)!.of.indexOf(this.agent.did), key = `${r.ended}:${r.k}`;
+        const due = r.start + (last < 0 && !r.ended ? 0 : mine * this.stagger_ms), at = now < due ? due : r.next;
+        const seen = this.budgetKey(id, b);
+        let again: number | null = null;
+        if (mine >= 0 && now >= due && key !== refused) try {
+          await party.purseWallet(id).flush();
+          const rest = this.balance(id, b.amount.currency);
+          if (rest > 0 && (r.ended || (last >= 0 && r.k > last))) await this.returnRest(id, rest, b.amount.currency);
+          if (!r.ended && r.k > last) await this.fill(id, r.k, r.next);
+        } catch (e) {
+          if (gone()) return;
+          if ((e as { refused?: true }).refused) refused = key;
+          // the limit of operations has a known end: the next minute
+          else if (/operation limit/.test((e as Error).message)) again = (Math.floor(Date.now() / 60_000) + 1) * 60_000;
+          console.error(`purse "${p.charter.name}": ${(e as Error).message}`);
+        }
+        await this.budgetEvent(id, b, seen, again !== null ? Math.min(again, at ?? Infinity) : at, gone);
+      }
+    } finally { this.budgeted.delete(id); }
+  }
+  private budgetKey(id: string, b: PurseBudget): string {
+    const p = this.s.purses[id], money = (x: string) => { try { return this.net().purseWallet(x).balances() as unknown as Json; } catch { return null; } };
+    return canonicalString({ gone: !p || !!p.left || !!p.successor, plan: (p?.charter.budget ?? null) as unknown as Json, last: Math.max(-1, ...(p?.entries ?? []).map(e => e.round ?? -1)), mine: money(id), parent: money(this.current(b.parent)), agreed: !!this.s.budgets?.[p?.ref ?? ''] });
+  }
+  private budgetEvent(id: string, b: PurseBudget, seen: string, at: number | null, gone: () => boolean): Promise<void> {
+    return new Promise(res => {
+      let over = false, stop = () => {};
+      const look = () => over || gone() || this.budgetKey(id, b) !== seen, end = () => { if (over) return; over = true; stop(); this.watchers.delete(f); res(); }, f = () => { if (look()) end(); };
+      this.watchers.add(f);
+      if (at !== null) stop = atTime(at, end, { unref: true });
+      for (const x of new Set([id, this.current(b.parent)])) try { void this.net().purseWallet(x).waitUntil(look).then(end); } catch { /* not our purse */ }
+      f();
+    });
   }
 
   // ---------- members and rules ----------
@@ -465,7 +594,7 @@ export class Purses {
     const [votes] = await this.collect({ purse: id, kind: 'change', title: 'change the members or the rules', acts: [{ act: purseAct(terms), n: st!.n, charter: next }] }, [purseTerms(p.charter).change]);
     const r = await this.net().changePurse(id, terms, votes!);
     if (!r.ok) throw new Error(`the purse was not changed: ${r.error}`);
-    p.charter = next; this.changed();
+    p.charter = next; this.consent(p.ref, next); this.changed(); void this.budgeting(id);
     this.tell(next.members.map(m => m.did), { t: 'ready', ref, purse: id, charter: next, secret: this.net().purseSecret(id), entries: p.entries, seen: this.verified(id).map(x => x.cms[0]!) });
   }
   /** Invite someone into an existing purse: when they agree, the members vote. They will see the whole account book. */
@@ -519,7 +648,7 @@ export class Purses {
     this.tell(next.members.map(m => m.did), { t: 'ready', ref: '', purse: fresh, charter: next, secret: toB64u(secret), entries: book.entries, replaces: id, winding: p.winding });
     this.tell([did], { t: 'removed', purse: id });
     await this.payOut(id);
-    void this.emptying(id);
+    void this.emptying(id); void this.budgeting(fresh);
     return fresh;
   }
   /** Voted payments of a purse wound up that the network has not seen yet. */

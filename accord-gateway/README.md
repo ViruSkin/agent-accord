@@ -85,7 +85,7 @@ gateway, even while the gateway is off. The gateway is the owner's side ([src/de
 
 ## Joint purses (ADR 0127)
 Common money of a family, flatmates or a workplace ([src/purses.ts](src/purses.ts)): `accord_purses`, `accord_purse_propose`, `accord_purse_put`, `accord_purse_pay`,
-`accord_purse_change` (new rules, an invitation), `accord_purse_leave`; `purse` (and `for_principal` — in an enterprise's name, ADR 0128) in `commerce_prepare_purchase` and in `accord_device_grant`. The AI proposes, the person confirms; a question of another member appears as
+`accord_purse_change` (new rules, an invitation), `accord_purse_budget_stop` (a budget is proposed with `budget` in `accord_purse_propose`, ADR 0129), `accord_purse_leave`; `purse` (and `for_principal` — in an enterprise's name, ADR 0128) in `commerce_prepare_purchase` and in `accord_device_grant`. The AI proposes, the person confirms; a question of another member appears as
 a confirmation too, with the recipients from the signed agreement. Event `purse.notice` — news of the members.
 
 ## MCP endpoint (`/mcp`, Streamable HTTP, specification 2026-07-28)

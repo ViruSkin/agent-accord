@@ -1,6 +1,7 @@
 // Example: a family as one party on the joint purse of the core (spec 12 §Joint purse, ADR 0127). Only the charter is of this
 // sphere: who spends how much by themselves, what is decided together, the children's pocket money. The network enforces it.
 import type { Did, PurseCharter, PurseMember, PurseMoney } from 'accord-core';
+import type { Agent } from '../../src/agent.ts';
 
 export interface FamilyPlan {
   name: string;
@@ -23,4 +24,10 @@ export function familyCharter(f: FamilyPlan): PurseCharter {
       { name: 'decided together', of: adults, votes: adults.length },
       ...kids.map(k => ({ name: `pocket money: ${k.member.name}`, of: [k.member.did] as Did[], votes: 1, max: k.pocket, per: k.per ?? { count: 1, ms: DAY } })),
     ] };
+}
+
+/** Money set aside once for one thing — a trip, a renovation (ADR 0129): any of these people spends it, what is left goes back to the family at the end. */
+export function projectCharter(one: Agent, purse: string, o: { name: string; people: PurseMember[]; amount: PurseMoney; ends: Date }): PurseCharter {
+  const of = o.people.map(m => m.did), rule = 'any of us';
+  return { name: o.name, members: o.people, share: 'none', change: { of, votes: 1 }, budget: one.purses.budgetFrom(purse, o.amount, { rule, period: null, ends: o.ends }), rules: [{ name: rule, of, votes: 1 }] };
 }

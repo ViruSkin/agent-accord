@@ -146,3 +146,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0126. Job board: anonymous cards and invitations](0126-job-board.md) — accepted
 - [0127. Joint purse: several people act as one party](0127-joint-purse.md) — accepted
 - [0128. An enterprise as one party: its people buy in its name by its rules](0128-enterprise-as-one-party.md) — accepted
+- [0129. Budgets: a part of a joint purse for a department, a trip, a renovation](0129-budgets.md) — accepted
