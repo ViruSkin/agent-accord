@@ -139,3 +139,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0119. A role key given to a staff member can be taken back](0119-replacing-a-role-key.md) — accepted
 - [0120. Audit tag keys follow the auditor's key set](0120-audit-tag-keys-follow-the-key-set.md) — accepted
 - [0121. The network's random number is made from secrets committed in advance](0121-network-random-number.md) — accepted
+- [0122. The network draws the arbiter, and only when there is a dispute](0122-arbiter-drawn-after-dispute.md) — accepted
