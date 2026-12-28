@@ -67,10 +67,15 @@ export class TrustedSurface {
    * device's screen. ready — the gateway accepted the subscription; close — disconnect.
    */
   connect(gatewayUrl: string, gateway: Did, consent: (req: DelegationRequest, shown: ReturnType<TrustedSurface['describe']>) => boolean | Promise<boolean>): StreamSubscription {
+    // after a break the gateway sends the pending requests again: the person is asked once
+    const asked = new Set<string>();
     const sub = subscribeStream(gatewayUrl, this.keys, gateway, MT_SURFACE_WATCH, {}, {
+      keep: true,
       onEvent: (env: Envelope) => {
         if (env.type !== MT_SURFACE_REQUEST) return;
         const req = env.body as unknown as DelegationRequest;
+        if (asked.has(req.id)) return;
+        asked.add(req.id);
         void (async () => {
           const yes = await consent(req, this.describe(req));
           const body: Record<string, Json> = yes ? { id: req.id, vp_token: this.approve(req) } : { id: req.id, decline: true };

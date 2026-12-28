@@ -22,6 +22,7 @@ interface Saved {
 export class Devices {
   private all: Saved[];
   private subs = new Map<Did, StreamSubscription>();
+  private online = new Set<Did>();
   /** Questions already on the person's page. */
   private shown = new Set<string>();
   private stopped = false;
@@ -32,7 +33,7 @@ export class Devices {
   private active(did: string): Saved { const d = this.all.find(x => x.did === did && !x.revoked_at); if (!d) throw new Error('no such device'); return d; }
   private async send(url: string, to: Did, type: string, body: Json): Promise<Json> { return (await request(new HttpChannel(url), this.gw.agent.keys, createEnvelope(this.gw.agent.keys, { to, type, body }), type)).body; }
 
-  list() { return this.all.map(d => ({ did: d.did, name: d.name, online: this.subs.has(d.did), granted_at: d.granted_at, revoked_at: d.revoked_at, rules: describePolicy(d.policy), orders: d.orders.slice(-10) })); }
+  list() { return this.all.map(d => ({ did: d.did, name: d.name, online: this.online.has(d.did), granted_at: d.granted_at, revoked_at: d.revoked_at, rules: describePolicy(d.policy), orders: d.orders.slice(-10) })); }
 
   /** The gateway is online: hear out every device — what it bought meanwhile and what it wants to ask. */
   async start(): Promise<void> { await Promise.all(this.all.filter(d => !d.revoked_at).map(d => this.connect(d).catch(() => { /* the device is offline: it will say so itself when it is back */ }))); }
@@ -43,11 +44,14 @@ export class Devices {
     const old = this.subs.get(d.did);
     const sub: StreamSubscription = subscribeStream(d.url, this.gw.agent.keys, d.did, MT_DEVICE_WATCH, { url: this.gw.url } as Json, {
       onEvent: env => { if (env.type === MT_DEVICE_STATUS) this.heard(d, env.body as unknown as DeviceStatus); },
-      onClose: () => { if (this.subs.get(d.did) === sub) this.subs.delete(d.did); },
+      keep: 'always',
+      onDown: () => this.online.delete(d.did), onUp: () => this.online.add(d.did),
+      onClose: () => { if (this.subs.get(d.did) === sub) { this.subs.delete(d.did); this.online.delete(d.did); } },
     });
-    await sub.ready;
+    // one subscription per device; if it is offline now, this one gets through when the device is back
     this.subs.set(d.did, sub);
     old?.close();
+    await sub.ready;
   }
 
   static check(policy: DevicePolicy, allowance: DeviceMoney): void {
