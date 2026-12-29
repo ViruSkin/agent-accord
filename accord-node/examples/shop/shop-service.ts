@@ -427,7 +427,7 @@ async function acceptReturn(node: Node, opts: ShopOptions, offer: Offer, myQuote
   }
 }
 
-/** Concluded — lock the refund amount for the buyer; the term to bring the goods has started. */
+/** Concluded — lock the refund amount for whoever paid; the term to bring the goods has started. The buyer always gets a copy of the opening: they bring the goods, the money may be somebody else's (ADR 0147). */
 async function lockReturn(node: Node, a: { offer: Offer }, log?: (s: string) => void) {
   const id = offerId(a.offer), t = a.offer.terms as Body, p = t.payment as unknown as ChainPayment;
   const q = a.offer.quotes.find(x => x.issuer === node.did)!, qt = q.terms as unknown as ReturnQuoteTerms;
@@ -442,7 +442,7 @@ async function lockReturn(node: Node, a: { offer: Offer }, log?: (s: string) => 
   locking.add(id); writeJson(returnedFile(node), { ...returned(node), [qt.return_of]: [...returned(node)[qt.return_of] ?? [], { ...refund, id }] });
   const paid = refund.tax ? node.party.taxPaid(qt.return_of, refund.tax.payout) : null;
   if (paid) node.taxBack.expect({ escrow: id, payout: 0 }, { purchase: paid, parts: refund.tax!.parts, sig: t.tax_sig as string });
-  const r = await node.party.lock(id, { plan: p.plan, keys: p.keys, currency: refund.currency, lines: [{ cap: refund.amount, to: p.pay_to.buyer! }] }).catch(err => ({ ok: false, error: (err as Error).message }));
+  const r = await node.party.lock(id, { plan: p.plan, keys: p.keys, currency: refund.currency, lines: [{ cap: refund.amount, to: p.pay_to.buyer!, copy: a.offer.roles.buyer! }] }).catch(err => ({ ok: false, error: (err as Error).message }));
   // locked — the mark stays: the deal itself appears in the network a moment later
   if (!r.ok) { node.taxBack.forget(id); locking.delete(id); const all = returned(node); writeJson(returnedFile(node), { ...all, [qt.return_of]: all[qt.return_of]!.filter(r => r.id !== id) }); }
   log?.(r.ok ? `return for ${qt.return_of}: ${refund.amount} locked for the buyer` : `the refund is not locked: ${r.error}`);
