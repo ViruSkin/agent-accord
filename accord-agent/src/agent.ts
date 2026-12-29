@@ -16,7 +16,7 @@ import {
 } from 'accord-core';
 
 import { payFromAccount, cashOut, fundFromAccount, type IssuerRef } from '../../accord-issuer/src/index.ts';
-import { ClaimsAgainstUs, isClaim, type ClaimTerms, Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { Whereabouts, ClaimsAgainstUs, isClaim, type ClaimTerms, Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
 import { DocumentWallet } from './documents.ts';
@@ -68,8 +68,11 @@ export class Agent {
   readonly will: Will;
   /** Claims against the person after closed deals (ADR 0141). */
   readonly claims: ClaimsAgainstUs;
+  /** Our address, for the arbiters of our deals (ADR 0142). */
+  readonly whereabouts: Whereabouts;
   private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) { this.purses = new Purses(this, channel); this.will = new Will(this, channel);
     const me = this;
+    this.whereabouts = new Whereabouts({ dir, keys, agreements: () => [...me.deals.agreements(), ...me.provided().deals()].map(d => d.agreement) }, channel);
     this.claims = new ClaimsAgainstUs({ dir, keys, get party() { return me.party; }, closure: id => me.closure(id),
       deal: id => me.deals.agreement(id) ?? me.provided().deal(id)?.agreement ?? null, keep: a => { me.provided().keep(a); } }, channel);
   }
