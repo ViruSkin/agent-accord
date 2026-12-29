@@ -18,7 +18,7 @@ import { rotateParticipantKeys,
   drawnQuote, type ArbiterCandidate, type ArbiterCase, dealRoles,
 } from 'accord-core';
 
-import { Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, documentUseState, documentUseBody, documentHolding, documentRevocation, documentRevokeBody, type DealEvent, type TxResult, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { Whereabouts, Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, documentUseState, documentUseBody, documentHolding, documentRevocation, documentRevokeBody, type DealEvent, type TxResult, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { Deals, type DealBehavior } from './deals.ts';
 
 export interface NodeConfig {
@@ -68,9 +68,12 @@ export class Node {
   readonly taxBack: TaxBack;
   /** Claims against us after closed deals (ADR 0138). */
   readonly claims: Claims;
+  /** Our address, for the arbiters of our deals (ADR 0142). */
+  readonly whereabouts: Whereabouts;
   private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, private readonly channel: ChannelFactory) {
     this.taxBack = new TaxBack(dir, channel, () => this.payTo());
     this.claims = new Claims(this, channel);
+    this.whereabouts = new Whereabouts({ dir, keys, agreements: () => [...this.deals().deals(), ...this.client().agreements()].map(d => d.agreement) }, channel);
   }
 
   static paths(dir: string) {

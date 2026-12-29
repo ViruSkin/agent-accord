@@ -13,5 +13,8 @@ export function startServer(node: Node, port: number, hostname = '127.0.0.1', op
   const claims = node.claims.on((c, news) => console.warn(`${news === 'reminder' ? 'THE TIME TO ANSWER A CLAIM IS RUNNING OUT' : 'CLAIM AGAINST US'} ${c.id}: ${c.ask.amount} ${c.ask.currency}, answer before ${c.answer_until} (claims, claim-answer)`));
   // after a node restart — introduce ourselves to the indexers again, they resubscribe to the journal
   void node.reconnectIndexers();
-  return { ...srv, stop(force?: boolean) { off(); claims(); node.stopWatching(); node.stopIndexers(); srv.stop(force); } };
+  // the arbiters of our deals must be able to find us, should a claim come (ADR 0142)
+  const at = node.config().public_url;
+  if (at) node.whereabouts.at(at);
+  return { ...srv, stop(force?: boolean) { off(); claims(); node.whereabouts.stop(); node.stopWatching(); node.stopIndexers(); srv.stop(force); } };
 }

@@ -27,6 +27,7 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
 
   deals                                        the node's agreements
   review <agreement-id> --role <role> --rating 1..5 --text <text>   review of a party of a closed deal
+  address <url>                                a new address of the node: takes effect when the service is started again (indexers and arbiters are told)
   claims                                       claims against us after closed deals: who, how much, answer before when, how it ended
   claim <claim-id>                             the whole claim: what the other side says, the deal, the arbiter
   claim-answer <claim-id> --text <text> [--deposit] [--node http://127.0.0.1:7400]   answer the arbiter through the running service;
@@ -68,6 +69,7 @@ try {
       for (const ix of n.indexers()) console.log(`indexer ${ix.did} (${ix.url}): schemas ${ix.schemas.map(s => s.name + ' v' + s.version).join(', ')}; ${ix.registered_at ? 'registered, read up to seq ' + ix.last_receipt?.seq : 'not registered'}`);
       break;
     }
+    case 'address': { const n = await Node.open(dir), u = new URL(need(a1, 'url')); if (!/^https?:$/.test(u.protocol)) throw new Error('an http(s) address is required'); n.setConfig({ public_url: u.href.replace(/\/$/, '') }); console.log('address saved: restart the service'); break; }
     case 'chain': { const n = await Node.open(dir); n.setConfig({ chain: { url: need(o.url, '--url'), chain: need(o.id, '--id') } }); console.log('network saved'); break; }
     case 'serve': {
       const n = await Node.open(dir);
