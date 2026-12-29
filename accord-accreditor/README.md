@@ -17,7 +17,7 @@ Specification: `accord-protocol/spec/09-verification.md`. Shared code — `accor
 `cli arbiters --chain <network did>=<node url> --chain-id <name> --min-stake <amount> [--currency RUB]` —
 accept applications from arbiters with a stake. The stake is an open network transaction `stake.lock` in favor of
 the accreditor. The accreditor is subscribed to the network and sees the stake at the moment of the block: the amount, the currency, whose
-it is. An arbiter's accreditation is a record `accord.accreditation.arbiter` with its address;
+it is. An arbiter's accreditation is a record `accord.accreditation.arbiter` with its address (a new address is a record `accord.accreditation.arbiter.address`, ADR 0146);
 `revoke <did> --reason … --slash` revokes it and slashes the stake (`stake.resolve`).
 
 ## How it works

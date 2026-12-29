@@ -1,6 +1,6 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import { generateKeyPair, HttpChannel, request, createEnvelope, fetchLog, TrustView, issueCredential, verifyCredential, AccordError } from 'accord-core';
+import { MT_ACCREDITOR_ADDRESS, generateKeyPair, HttpChannel, request, createEnvelope, fetchLog, TrustView, issueCredential, verifyCredential, AccordError } from 'accord-core';
 import { subscribeStream, type Envelope } from 'accord-core';
 import { Accreditor, MT_APPLY, MT_WATCH, MT_APPLICATION } from '../src/accreditor.ts';
 import { startServer } from '../src/server.ts';
@@ -87,7 +87,23 @@ describe('accreditor', () => {
     // two decisions at once: only one of them is made
     expect((await Promise.allSettled([acc.approve(id), acc.approve(id), acc.reject(id, 'no')])).filter(x => x.status === 'fulfilled').length).toBe(1);
     await expect(apply(arbiter, body)).rejects.toThrow(/already been used/);
+    // it moves: only itself, to a real address, and not every minute
+    const at = (k: typeof arbiter, url: string) => request(ch, k, createEnvelope(k, { to: acc.did, type: MT_ACCREDITOR_ADDRESS, body: { url } }), MT_ACCREDITOR_ADDRESS);
+    const where = async () => { const v = new TrustView([acc.did]); v.ingest(await acc.log.list()); return v.arbiterUrl(arbiter.did); };
+    expect(acc.application(id).status).toBe('approved');
+    {
+      const n = (await acc.log.list()).length;
+      await at(arbiter, body.url);
+      expect((await acc.log.list()).length).toBe(n);          // the same address: nothing to write
+      await expect(at(generateKeyPair(), 'http://127.0.0.1:3')).rejects.toThrow('no accreditation');
+      await expect(at(arbiter, 'file:///etc')).rejects.toThrow('http(s)');
+      await at(arbiter, 'http://127.0.0.1:2');
+      expect(await where()).toBe('http://127.0.0.1:2');
+      await expect(at(arbiter, 'http://127.0.0.1:3')).rejects.toThrow('try again later');
+    }
     await acc.revoke(arbiter.did, 'bias');
+    await expect(at(arbiter, 'http://127.0.0.1:4')).rejects.toThrow('no accreditation');
+    expect(await where()).toBe('http://127.0.0.1:2');         // it still judges the deals it was drawn for
     await expect(apply(arbiter, body)).rejects.toThrow(/already been used/);
     expect(sent).toEqual([]);           // nothing released the stake of the accreditation
     acc.disconnectChain();
