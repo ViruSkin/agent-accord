@@ -12,7 +12,7 @@ import {
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
 import { memberTreeOf, keepMemberTree, savedMembers, MemberTree } from './members.ts';
 import { taxKeyCm, taxSealCm } from './taxseal.ts';
-import { TAX_KINDS, TAX_KIND_RE, appendLeaf, merklePath, GROUP_N, assetField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf, taxCommitment, TAX_ROWS, type TaxRow, voteScope, voteMessage, type PersonInputs, PURSE_MERGE, PURSE_MOVE, purseOwner } from './zk.ts';
+import { TAX_KINDS, TAX_KIND_RE, appendLeaf, merklePath, GROUP_N, assetField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf, taxCommitment, TAX_ROWS, type TaxRow, voteScope, voteMessage, voteCommit, hiddenVoteMessage, type PersonInputs, PURSE_MERGE, PURSE_MOVE, purseOwner } from './zk.ts';
 import { isNoteCipher, type NoteCipher } from './notes.ts';
 import { purseAct, purseErrors, purseVoteBytes, MAX_PURSE_VOTES, MAX_OPEN_MOTIONS, type PurseMotion, type PurseMove, type PurseTerms, type PurseRule, type PurseState } from './purse.ts';
 import { equivocationOf, type Equivocation } from './equivocation.ts';
@@ -26,12 +26,20 @@ export interface Limit { burst: number; per_min: number }
  */
 /** An auditor; url is where a person gets the tag key (spec 11 §Search by person). */
 /** tax — the tax authority: sets the rates of tax in a deal for the jurisdiction's currencies (ADR 0099). */
-export interface AuditMember { did: Did; name: string; keyset: KeySet; url?: string; tax?: boolean }
+export interface AuditMember { did: Did; name: string; keyset: KeySet; url?: string; tax?: boolean; /** a court: its revocation of a document of this jurisdiction counts like a signer's (ADR 0160) */ court?: boolean }
 /**
  * A ballot (ADR 0100): organizer, question, options, deadline. tally — votes by option (visible at once); nfs — tags
  * of the passports that have already voted (a tag does not reveal the person). closed — the deadline has passed, the result is final.
  */
-export interface Ballot { organizer: Did; title: string; options: string[]; opened_at: number; close_at: number; tally: number[]; nfs: Record<string, true>; closed: boolean }
+export interface Ballot { organizer: Did; title: string; options: string[]; opened_at: number; close_at: number; tally: number[]; nfs: Record<string, true>; closed: boolean;
+  /** Votes hidden until close_at (ADR 0161): then they are revealed for reveal_ms. reveal_until — set when the revealing has begun; sealed — tag → commitment not revealed yet, left — how many. */
+  hidden?: { reveal_ms: number; reveal_until: number | null; sealed: Record<string, string>; left: number };
+  /** Only these passports vote (ADR 0162): the root of the tree over their leaves and how many they are. The leaves themselves are in circles while the ballot is open. */
+  circle?: { root: string; size: number } }
+/** A circle of voters: fewer than 3 would show who voted how; more would make the opening too heavy for a block. */
+export const MIN_CIRCLE = 3, MAX_CIRCLE = 5000;
+/** The longest time to reveal hidden votes. */
+const MAX_REVEAL_MS = 30 * 86_400_000;
 /** Rates of tax in a deal (ADR 0099, 0135): currency, the kinds and their basis points, treasury (shielded address), who set them and when. */
 export interface TaxRate extends TaxRow { treasury: Did; /** What taxes are sealed for (ADR 0134). */ key: string; /** Where sellers ask for tax back (ADR 0136). */ url?: string; by: Did; at: number }
 /** A jurisdiction (spec 11 §Jurisdictions): its auditors, the threshold and the currencies whose issuers are under it. */
@@ -277,6 +285,8 @@ export interface State {
   tax?: { rates: TaxRate[] };
   /** Secret ballot (ADR 0100): ballots by id — options, deadline, result and the tags of passports that have voted. */
   ballots?: Record<string, Ballot>;
+  /** Circles of voters of open ballots: ballot → the leaves of their passports, in the order of the circle's tree. */
+  circles?: Record<string, string[]>;
   /** Hidden move (ADR 0095): line → the number of its leaf in the note tree, deadline, destination (commit). */
   hidden_lines?: Record<string, { commit: string; until: number; pool_index: number }>;
   pool: { size: number; frontier: string[]; root: string; roots: Record<string, true>; nullifiers: Record<string, true>;
@@ -301,8 +311,8 @@ export type ChainEvent =
   | { kind: 'keys'; did: Did; rotations: Anchored[]; to: Did[]; all: true }
   /** A document revocation — to all subscribers: the event holds only the tag (only someone who has the document recognizes it) and who revoked it. */
   | { kind: 'document'; tag: string; state: 'revoked'; by: Did; to: Did[]; all: true }
-  /** The result of a ballot at the deadline — to everyone (ADR 0100). */
-  | { kind: 'ballot'; ballot: string; title: string; options: string[]; tally: number[]; to: Did[]; all: true }
+  /** To everyone: the result of a ballot (closed, ADR 0100) or that hidden votes are to be revealed now (reveal). unrevealed — votes whose choice is not known. */
+  | { kind: 'ballot'; ballot: string; state: 'reveal' | 'closed'; title: string; options: string[]; tally: number[]; unrevealed: number; to: Did[]; all: true }
   /** A joint purse was opened, changed or spent from: by whose votes, under which rule, into which deal. The members recognize it. */
   | { kind: 'motion'; motion: string; purse: string; state: PurseMotion['state']; yes: number; no: number; to: Did[]; all: true }
   | { kind: 'purse'; purse: string; change: 'opened' | 'changed' | 'spent'; by: Did[]; rule: number | null; escrow: string | null; cms: string[]; to: Did[]; all: true }
@@ -359,7 +369,7 @@ export const MAX_ROTATIONS = 64;
 export const TAG_GRACE_MS = 10 * 60_000;
 /** The result of an anonymous operation and of operations of shielded deals (signed by one-time keys) goes to everyone. */
 export const resultForAll = (tx: Tx): boolean => !!(tx.body as { rl?: unknown } | null)?.rl || (tx.type === 'keys.rotate' && !!(tx.body as { escrow?: unknown } | null)?.escrow)
-  || (typeof tx.type === 'string' && (tx.type.startsWith('shield.escrow.') || tx.type === 'shield.move.out' || tx.type === 'review.ticket' || tx.type.startsWith('group.') || tx.type.startsWith('will.') || tx.type === 'vote.cast'));
+  || (typeof tx.type === 'string' && (tx.type.startsWith('shield.escrow.') || tx.type === 'shield.move.out' || tx.type === 'review.ticket' || tx.type.startsWith('group.') || tx.type.startsWith('will.') || tx.type === 'vote.cast' || tx.type === 'vote.reveal'));
 
 export class Machine {
   readonly events: ChainEvent[] = [];
@@ -552,8 +562,10 @@ export class Machine {
     for (const [id, w] of Object.entries(this.s.wills ?? {})) if (w.state === 'due' && w.at! <= this.time) { w.state = 'open'; w.at = null; this.tellWill(id, w); }
     // ballots: at the deadline the result is final — to everyone
     for (const [id, bl] of Object.entries(this.s.ballots ?? {})) if (!bl.closed && bl.close_at <= this.time) {
-      bl.closed = true;
-      this.emit({ kind: 'ballot', ballot: id, title: bl.title, options: bl.options, tally: bl.tally, to: [bl.organizer], all: true });
+      const h = bl.hidden;
+      // the time to reveal is counted from the block that announces it: whatever delayed the block takes nothing from the voters
+      if (h && h.reveal_until === null && h.left) { h.reveal_until = this.time + h.reveal_ms; this.tellBallot(id, bl, 'reveal'); }
+      else if (!h?.left || h.reveal_until! <= this.time) this.closeBallot(id, bl);
     }
     for (const e of Object.values(this.s.pescrows)) if (e.state === 'locked') { this.drawP(e); this.evaluateP(e); }
   }
@@ -575,6 +587,10 @@ export class Machine {
     if ((tx.body as { rl?: unknown } | null)?.rl) {
       const err = this.chargeAnon(tx, id, dry);
       if (err) return err === 'rate_limited' ? no('rate_limited', 'the passport\'s operation limit is exceeded') : no('bad_request', err);
+    } else if (tx.type === 'vote.reveal') {
+      // the same: one vote is revealed once, and only the right opening gets into a block
+      const err = this.revealErrors(tx);
+      if (err) return no(err.code, err.message);
     } else if (tx.type === 'vote.cast') {
       // a vote is signed by a one-time key: it is limited by the passport's tag (one vote), so only a vote that counts gets into a block
       const err = this.voteErrors(tx, id);
@@ -615,17 +631,41 @@ export class Machine {
 
   /** Why a vote does not count; null — it does. */
   private voteErrors(tx: Tx, id: HashId): TxError | null {
-    const b = (tx.body ?? {}) as { ballot?: unknown; choice?: unknown; proof?: unknown; inputs?: PersonInputs };
+    const b = (tx.body ?? {}) as { ballot?: unknown; choice?: unknown; commit?: unknown; proof?: unknown; inputs?: PersonInputs };
     const bl = typeof b.ballot === 'string' ? this.s.ballots?.[b.ballot] : undefined;
     if (!bl) return new TxError('not_found', 'no such ballot');
     if (bl.closed || bl.close_at <= this.time) return new TxError('conflict', 'the ballot is closed');
-    if (!Number.isInteger(b.choice) || (b.choice as number) < 0 || (b.choice as number) >= bl.options.length) return new TxError('bad_request', 'choice: option number');
+    if (bl.hidden) { if (!isFieldHex(b.commit) || b.choice !== undefined) return new TxError('bad_request', 'the votes are hidden until the deadline: { commit } instead of choice'); }
+    else if (b.commit !== undefined || !Number.isInteger(b.choice) || (b.choice as number) < 0 || (b.choice as number) >= bl.options.length) return new TxError('bad_request', 'choice: option number');
     const p = b.inputs;
     if (typeof b.proof !== 'string' || !p || !isFieldHex(p.root) || !isFieldHex(p.nf) || !isFieldHex(p.msg)) return new TxError('bad_request', '{ proof, inputs: { root, scope, nf, msg } }');
-    if (p.scope !== voteScope(b.ballot as string) || p.msg !== voteMessage(b.ballot as string, b.choice as number)) return new TxError('bad_request', 'the tag is not for this ballot or not for this choice');
-    if (p.root !== this.s.members.root && this.s.members.roots[p.root] === undefined) return new TxError('bad_request', 'the passport list is out of date');
+    if (p.scope !== voteScope(b.ballot as string) || p.msg !== (bl.hidden ? hiddenVoteMessage(b.ballot as string, b.commit as string) : voteMessage(b.ballot as string, b.choice as number))) return new TxError('bad_request', 'the tag is not for this ballot or not for this choice');
+    if (bl.circle) { if (p.root !== bl.circle.root) return new TxError('forbidden', 'only the circle of this ballot votes in it'); }
+    else if (p.root !== this.s.members.root && this.s.members.roots[p.root] === undefined) return new TxError('bad_request', 'the passport list is out of date');
     if (bl.nfs[p.nf]) return new TxError('conflict', 'this passport has already voted');
     return this.proofOk(id) ? null : new TxError('bad_proof', 'the proof does not verify');
+  }
+
+  /** Why a hidden vote is not revealed by this; null — it is. Whoever knows the opening may reveal it: the choice is fixed by the commitment. */
+  private revealErrors(tx: Tx): TxError | null {
+    const b = (tx.body ?? {}) as { ballot?: unknown; nf?: unknown; choice?: unknown; salt?: unknown };
+    const bl = typeof b.ballot === 'string' ? this.s.ballots?.[b.ballot] : undefined, h = bl?.hidden;
+    if (!bl) return new TxError('not_found', 'no such ballot');
+    if (!h) return new TxError('conflict', 'the votes of this ballot are not hidden');
+    if (bl.closed) return new TxError('conflict', 'the ballot is closed');
+    if (h.reveal_until === null) return new TxError('conflict', 'it is too early to reveal: the ballot is still open');
+    if (!isFieldHex(b.nf) || !isFieldHex(b.salt) || !Number.isInteger(b.choice) || (b.choice as number) < 0 || (b.choice as number) >= bl.options.length) return new TxError('bad_request', '{ ballot, nf, choice, salt }');
+    if (h.sealed[b.nf] === undefined) return new TxError('conflict', 'there is no such vote or it is revealed already');
+    return h.sealed[b.nf] === voteCommit(b.ballot as string, b.choice as number, b.salt) ? null : new TxError('forbidden', 'the vote was for something else');
+  }
+  private tellBallot(id: string, bl: Ballot, state: 'reveal' | 'closed') {
+    this.emit({ kind: 'ballot', ballot: id, state, title: bl.title, options: [...bl.options], tally: [...bl.tally], unrevealed: bl.hidden?.left ?? 0, to: [bl.organizer], all: true });
+  }
+  private closeBallot(id: string, bl: Ballot) {
+    bl.closed = true;
+    if (bl.hidden) bl.hidden.sealed = {};       // left stays: how many votes were never revealed
+    if (this.s.circles?.[id]) delete this.s.circles[id];
+    this.tellBallot(id, bl, 'closed');
   }
 
   private handle(tx: Tx, id: HashId) {
@@ -691,21 +731,43 @@ export class Machine {
       // ----- document revocation (ADR 0039) -----
       // ----- secret ballot (ADR 0100) -----
       case 'vote.open': {
-        const b = tx.body as { ballot?: unknown; title?: unknown; options?: unknown; close_at?: unknown };
+        const b = tx.body as { ballot?: unknown; title?: unknown; options?: unknown; close_at?: unknown; hidden?: { reveal_ms?: unknown }; voters?: unknown };
         if (typeof b.ballot !== 'string' || !HASH_ID_RE.test(b.ballot)) fail('bad_request', 'ballot: id');
         if (this.s.ballots?.[b.ballot as string]) fail('conflict', 'such a ballot already exists');
         if (typeof b.title !== 'string' || !b.title || b.title.length > 300) fail('bad_request', 'title: a string of up to 300');
         if (!Array.isArray(b.options) || b.options.length < 2 || b.options.length > 20 || !b.options.every(o => typeof o === 'string' && o && o.length <= 200) || new Set(b.options).size !== b.options.length) fail('bad_request', 'options: 2…20 different strings');
         if (!Number.isSafeInteger(b.close_at) || (b.close_at as number) <= this.time) fail('bad_request', 'close_at: a time after the current one');
-        (this.s.ballots ??= {})[b.ballot as string] = { organizer: tx.from, title: b.title as string, options: b.options as string[], opened_at: this.time, close_at: b.close_at as number, tally: (b.options as string[]).map(() => 0), nfs: {}, closed: false };
+        const rms = b.hidden?.reveal_ms;
+        if (b.hidden !== undefined && (!Number.isSafeInteger(rms) || (rms as number) <= 0 || (rms as number) > MAX_REVEAL_MS)) fail('bad_request', 'hidden: { reveal_ms } — up to 30 days');
+        let circle: Ballot['circle'];
+        if (b.voters !== undefined) {
+          const vs = b.voters as string[];
+          if (!Array.isArray(vs) || vs.length < MIN_CIRCLE || vs.length > MAX_CIRCLE || new Set(vs).size !== vs.length || !vs.every(isFieldHex)) fail('bad_request', `voters: ${MIN_CIRCLE}…${MAX_CIRCLE} different leaves of the network's list`);
+          // a leaf that is not in the list would be a vote without a passport
+          const known = new Set(this.raw.members.leaves);
+          if (!vs.every(x => x !== hex(0n) && known.has(x))) fail('forbidden', 'voters: a leaf is not in the network\'s list of passports');
+          circle = { root: hex(MemberTree.of(vs.map(unhex)).root), size: vs.length };
+          (this.s.circles ??= {})[b.ballot as string] = [...vs];
+        }
+        (this.s.ballots ??= {})[b.ballot as string] = { organizer: tx.from, title: b.title as string, options: b.options as string[], opened_at: this.time, close_at: b.close_at as number, tally: (b.options as string[]).map(() => 0), nfs: {}, closed: false,
+          ...(b.hidden ? { hidden: { reveal_ms: rms as number, reveal_until: null, sealed: {}, left: 0 } } : {}), ...(circle ? { circle } : {}) };
         return;
       }
       case 'vote.cast': {
         // a vote comes from a one-time key; the right to vote is the passport's tag (the person circuit): one passport — one vote
         const err = this.voteErrors(tx, id);
         if (err) throw err;
-        const b = tx.body as unknown as { ballot: string; choice: number; inputs: PersonInputs }, bl = this.s.ballots![b.ballot]!;
-        bl.nfs[b.inputs.nf] = true; bl.tally[b.choice]! += 1;
+        const b = tx.body as unknown as { ballot: string; choice: number; commit: string; inputs: PersonInputs }, bl = this.s.ballots![b.ballot]!;
+        bl.nfs[b.inputs.nf] = true;
+        if (bl.hidden) { bl.hidden.sealed[b.inputs.nf] = b.commit; bl.hidden.left++; } else bl.tally[b.choice]! += 1;
+        return;
+      }
+      case 'vote.reveal': {
+        const err = this.revealErrors(tx);
+        if (err) throw err;
+        const b = tx.body as unknown as { ballot: string; nf: string; choice: number }, bl = this.s.ballots![b.ballot]!, h = bl.hidden!;
+        delete h.sealed[b.nf]; h.left--; bl.tally[b.choice]! += 1;
+        if (!h.left) this.closeBallot(b.ballot, bl);         // everybody has revealed: there is nothing more to wait for
         return;
       }
       // ----- tax in deal (ADR 0099) -----
@@ -2019,7 +2081,7 @@ export function nextDeadline(s: State): number | null {
   };
   for (const g of Object.values(s.groups ?? {})) if (g.outcome === null) consider(g.decide_at);
   // a ballot is closed by a one-shot trigger at the deadline (ADR 0100)
-  for (const b of Object.values(s.ballots ?? {})) if (!b.closed) consider(b.close_at);
+  for (const b of Object.values(s.ballots ?? {})) if (!b.closed) { consider(b.close_at); if (b.hidden?.reveal_until) consider(b.hidden.reveal_until); }
   for (const m of Object.values(s.motions ?? {})) if (m.state === 'open') consider(m.close_at);
   for (const w of Object.values(s.wills ?? {})) if (w.state === 'due') consider(w.at!);
   for (const e of Object.values(s.escrows)) {

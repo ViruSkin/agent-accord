@@ -588,7 +588,7 @@ export class ChainNode {
           if (!d) return Response.json({ error: 'there are no blocks yet' }, { status: 404 });
           return Response.json({ block: blockHeader(d.block), commit: d.commit, proof: stateProof(node.state, key), head: stateProof(node.state, ['head']) });
         }
-        if (url.pathname === '/ballot') { const bl = node.state.ballots?.[url.searchParams.get('id') ?? '']; return Response.json(bl ? { organizer: bl.organizer, title: bl.title, options: bl.options, opened_at: bl.opened_at, close_at: bl.close_at, tally: bl.tally, closed: bl.closed, voted: Object.keys(bl.nfs).length } : null); }
+        if (url.pathname === '/ballot') { const bl = node.state.ballots?.[url.searchParams.get('id') ?? '']; return Response.json(bl ? { organizer: bl.organizer, title: bl.title, options: bl.options, opened_at: bl.opened_at, close_at: bl.close_at, tally: bl.tally, closed: bl.closed, voted: Object.keys(bl.nfs).length, ...(bl.hidden ? { hidden: { reveal_until: bl.hidden.reveal_until, unrevealed: bl.hidden.left } } : {}), ...(bl.circle ? { circle: bl.circle } : {}) } : null); }
         if (url.pathname === '/tax') return Response.json(node.state.tax?.rates ?? []);
         if (url.pathname === '/revocations') return Response.json(Object.fromEntries((url.searchParams.get('tags') ?? '').split(',').filter(Boolean).slice(0, 100).map(t => [t, node.state.doc_revoked?.[t] ?? null])));
         // hidden review tickets about a participant (spec 07 §Hidden review): the leaves of their tree and the root

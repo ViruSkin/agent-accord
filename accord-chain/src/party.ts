@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { keyPairFromSeed, keyPairFromHistory, rotateKeys, roleKeySecret, utf8, type RoleKeySecret, type KeyRotation, type KeySetHead, type HashId, generateKeyPair, toB64u, fromB64u, signFact, canonicalString, hashId, reconnectPause, atTime, writeJson, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'accord-core';
+import { keyPairFromSeed, keyPairFromHistory, rotateKeys, roleKeySecret, utf8, type RoleKeySecret, type KeyRotation, type KeySetHead, type HashId, generateKeyPair, toB64u, fromB64u, signFact, canonicalString, hashId, reconnectPause, keepTrying, atTime, writeJson, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'accord-core';
 import { ChainClient, rememberTrust, type ChainTrust, type TxResult } from './client.ts';
 import { Wallet, newEstate, type EstateNotes, commitAmount, type SumOpening, type LineOpening, type LineTo, type ShieldedAddress, type PurseCall } from './wallet.ts';
 import { purseAct, signPurseVote, type PurseState, type PurseTerms, type PurseMotion, type PurseMove, type PurseVote } from './purse.ts';
@@ -14,9 +14,9 @@ import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
 import { signTx } from './tx.ts';
 import { newTicketSecret, signHiddenReview } from './review-hidden.ts';
 import type { TaxPaid, TaxTableRow } from './taxreturn.ts';
-import { taxCommitment, taxTermsFit, hex, proveGroupSum, randomField, EPOCH_MS } from './zk.ts';
+import { taxCommitment, taxTermsFit, hex, proveGroupSum, randomField, voteCommit, EPOCH_MS } from './zk.ts';
 import { heirErrors, letterFits, sealFits, sealLetters, unsealLetters, willTermsCm, type Heir, type WillLetter, type WillState } from './will.ts';
-import type { LineState, PEscrow, PoolOutput, PlanPublic, TaxRate } from './state.ts';
+import type { Ballot, LineState, PEscrow, PoolOutput, PlanPublic, TaxRate } from './state.ts';
 
 export interface DealLine { index: number; payout: number; funder: string; cm: string; state: LineState; src_cm: string; opening: LineOpening | null;
   /** The line is not what the agreement says (another currency or payout): it is not a payment under this deal, whatever its amount. */
@@ -61,6 +61,8 @@ interface Saved { keys: Record<string, string>; bind: Record<string, string>;
   dids?: Record<string, Did>;
   /** Roles we were drawn for (ADR 0122): deal → the seat's secret, its payouts come to a wallet of that secret. */
   seats?: Record<string, string>;
+  /** Our hidden votes, to be revealed at the deadline (ADR 0161): ballot → the openings; which of them the network took is seen by the commitment. */
+  votes?: Record<string, { nf: string; choice: number; salt: string }[]>;
   /** Joint purses we are a member of: id → the members' common secret and the reference of our voting key. */
   purses?: Record<string, { secret: string; ref: string }>;
   /** We are a treasury for these currencies: taxes withheld in deals are sealed for our wallet (ADR 0134). */
@@ -138,6 +140,7 @@ export class Party {
     o.prepare?.(p);
     // the terms of a purse have changed: votes from now on are for the new ones
     client.on(e => { if (e.kind === 'purse' && e.change === 'changed' && p.purses.has(e.purse as string)) void p.purseState(e.purse as string).catch(() => {}); });
+    client.on(e => { if (e.kind === 'ballot') p.reveal(e.ballot as string); });
     client.on(e => { if (e.kind === 'pescrow') p.enqueue(e.id as string, e.change as Record<string, Json>); });
     // after the wallets have put the same event in their queues
     client.on(e => { if (e.kind === 'pool') queueMicrotask(() => p.claimed(e.outputs as PoolOutput[])); });
@@ -158,6 +161,8 @@ export class Party {
     for (const escrow of Object.keys(p.saved.announce ?? {})) void p.announceKey(escrow);
     client.on(e => { if (e.kind === 'will') p.onWillEvent(e.will as string, e.state as string, e.at as number | null); });
     client.on(e => { if (e.kind === 'pool') for (const id of Object.keys(p.saved.estates ?? {})) void p.collect(id); });
+    // a ballot may have reached its deadline while we were away
+    for (const id of Object.keys(p.saved.votes ?? {})) p.reveal(id);
     for (const id of client.wills) void p.openedWill(id);
     // our own will may have been set in motion while we were away
     if (p.saved.will) { const id = p.saved.will.id, w = await p.will(id); if (w && w.state !== 'set') p.onWillEvent(id, w.state, w.at); }
@@ -972,9 +977,42 @@ export class Party {
 
   /**
    * Secret ballot (ADR 0100): a vote from a one-time key with the passport's tag — one passport, one vote. The passport
-   * must be enrolled in the network's list (enroll). The result comes as a network event at the deadline or from /ballot.
+   * must be enrolled in the network's list (enroll). The result comes as a network event at the deadline or from the ballot itself.
+   * Hidden votes (ADR 0161) are revealed by the party itself at the deadline: it must be on the network at some moment of the time given for that.
    */
-  async vote(ballot: string, choice: number): Promise<TxResult> { return this.client.sendTx(await this.wallet.voteTx(ballot, choice)); }
+  async vote(ballot: string, choice: number): Promise<TxResult> {
+    const b = await this.ballot(ballot);
+    if (!b) throw new Error('no such ballot');
+    if (!Number.isInteger(choice) || choice < 0 || choice >= b.options.length) throw new Error('choice: option number');
+    const circle = b.circle ? await this.client.proven(['circle', ballot]) as string[] | null : undefined;
+    if (circle === null) throw new Error('the ballot is closed');
+    if (!b.hidden) return this.client.sendTx(await this.wallet.voteTx(ballot, choice, circle ? { circle } : {}));
+    const salt = hex(randomField());
+    const tx = await this.wallet.voteTx(ballot, choice, { salt, ...(circle ? { circle } : {}) });
+    // written down before it is sent: a vote whose opening is lost cannot be counted
+    ((this.saved.votes ??= {})[ballot] ??= []).push({ nf: (tx.body as unknown as { inputs: { nf: string } }).inputs.nf, choice, salt }); this.persist();
+    return this.client.sendTx(tx);
+  }
+  /** The ballot as the network has it, with a proof. */
+  async ballot(ballot: string): Promise<Ballot | null> { return await this.client.proven(['ballot', ballot]) as Ballot | null; }
+  private revealing = new Map<string, { stop(): void }>();
+  /** Reveal our hidden vote if the time has come; what has been counted or can no longer be is forgotten. */
+  private reveal(ballot: string) {
+    if (!this.saved.votes?.[ballot]) return;
+    this.revealing.get(ballot)?.stop();          // it may be looking at the state before this event
+    const done = () => { this.revealing.delete(ballot); if (this.closed) return; delete this.saved.votes?.[ballot]; this.persist(); };
+    this.revealing.set(ballot, keepTrying(async () => {
+      if (this.closed) return;
+      const b = await this.ballot(ballot);
+      if (!b || b.closed) return done();
+      if (!b.hidden || b.hidden.reveal_until === null) { this.revealing.delete(ballot); return; }       // the network will tell when
+      const sealed = b.hidden.sealed, own = this.saved.votes?.[ballot]?.find(v => sealed[v.nf] === voteCommit(ballot, v.choice, v.salt));
+      if (!own) return done();
+      const r = await this.client.sendTx(signTx(generateKeyPair(), { chain: this.client.chain, type: 'vote.reveal', body: { ballot, nf: own.nf, choice: own.choice, salt: own.salt } }));
+      if (!r.ok) throw new Error(r.error ?? 'the vote was not revealed');          // looked at anew next time
+      done();
+    }));
+  }
 
   /** Claim our line: a payout if we are the recipient, a refund if we put it in. */
   private async autoClaim(d: DealView, l: DealLine) {
@@ -1055,7 +1093,7 @@ export class Party {
   private inFlight = 0;
 
   private closed = false;
-  close() { this.closed = true; for (const [wake, cancel] of this.pauses) { cancel(); wake(); } this.pauses.clear(); for (const t of this.backTimers.values()) clearTimeout(t); this.backTimers.clear(); this.client.close(); }
+  close() { this.closed = true; for (const [wake, cancel] of this.pauses) { cancel(); wake(); } this.pauses.clear(); for (const t of this.backTimers.values()) clearTimeout(t); this.backTimers.clear(); for (const r of this.revealing.values()) r.stop(); this.client.close(); }
 
   // ---------- one-time wallet (spec 12 §Shielded wallets, ADR 0066) ----------
   /**

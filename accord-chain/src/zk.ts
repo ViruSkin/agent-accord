@@ -146,6 +146,10 @@ export function voteScope(ballot: string): number {
 }
 /** What the tag is attached to: the ballot and the choice — a vote cannot be switched to another option. */
 export const voteMessage = (ballot: string, choice: number) => hex(fieldOf(enc.encode(`accord/vote/v1\n${ballot}\n${choice}`)));
+/** Hidden votes (ADR 0161): what stands in the network instead of the choice until the deadline. The salt keeps the options from being tried one by one. */
+export const voteCommit = (ballot: string, choice: number, salt: string): string => hex(fieldOf(enc.encode(`accord/vote-commit/v1\n${ballot}\n${choice}\n${salt}`)));
+/** What the tag of a hidden vote is attached to. */
+export const hiddenVoteMessage = (ballot: string, commit: string) => hex(fieldOf(enc.encode(`accord/vote-hidden/v1\n${ballot}\n${commit}`)));
 /** A minute of the network: the limit window. */
 export const EPOCH_MS = 60_000;
 export const randomField = () => fieldOf(crypto.getRandomValues(new Uint8Array(32)));

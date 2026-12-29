@@ -47,12 +47,34 @@ export async function documentHolding(src: ChainSource, doc: UnsignedDocument, i
 
 /**
  * Whether a document is revoked (ADR 0039): who revoked it by its status tag and when. Only a revocation by one of the
- * signers counts — someone else's entry with the same tag means nothing. A one-time request to the node at the moment of checking;
+ * signers or by a court of the document's jurisdiction counts — someone else's entry with the same tag means nothing. A one-time request to the node at the moment of checking;
  * after that, the document event in the subscription, without polling.
  */
-export async function documentRevocation(src: ChainSource, doc: UnsignedDocument & { sigs: { by: Did }[] }): Promise<{ by: Did; at: number } | null> {
-  for (const { by } of doc.sigs) { const at = await read(src, ['doc_revoked', statusTag(doc), by]); if (at !== null) return { by, at: at as number }; }
+export async function documentRevocation(src: ChainSource, doc: SignedDoc): Promise<{ by: Did; at: number } | null> {
+  for (const by of [...doc.sigs.map(s => s.by), ...await courtsOf(src, doc)]) { const at = await read(src, ['doc_revoked', statusTag(doc), by]); if (at !== null) return { by, at: at as number }; }
   return null;
+}
+type SignedDoc = UnsignedDocument & { sigs: { by: Did }[] };
+/** The courts that may annul the document: those of the jurisdiction its signers have put into it, by the network's own list (ADR 0160). */
+async function courtsOf(src: ChainSource, doc: UnsignedDocument): Promise<Did[]> {
+  if (doc.jurisdiction === undefined) return [];
+  const c = await read(src, ['config']) as { audit: AuditConfig | null } | null;
+  return (c?.audit?.jurisdictions ?? []).filter(j => j.code === doc.jurisdiction).flatMap(j => j.members.filter(m => m.court === true).map(m => m.did));
+}
+/** Whether a revocation event is about this document and from somebody who may revoke it: a signer or a court of its jurisdiction. The same tag from anybody else means nothing. */
+export async function revokes(src: ChainSource, e: { kind?: unknown; state?: unknown; tag?: unknown; by?: unknown }, doc: SignedDoc): Promise<boolean> {
+  if (e.kind !== 'document' || e.state !== 'revoked' || e.tag !== statusTag(doc)) return false;
+  return doc.sigs.some(s => s.by === e.by) || (await courtsOf(src, doc)).includes(e.by as Did);
+}
+/**
+ * The leaf of a passport in the network's list, by which its holder is let into a ballot for a circle (ADR 0162). null — the holder has not enrolled it, or it is no longer valid.
+ * Only the holder could have enrolled it: the leaf needs no proof from them.
+ */
+export async function passportLeaf(src: ChainSource, passport: { issuer: Did; id: string }): Promise<string | null> {
+  const en = await read(src, ['enrolled', `${passport.issuer}#${passport.id}`]) as { index: number } | null;
+  if (!en) return null;
+  const leaf = await read(src, ['member', en.index]) as string | null;
+  return leaf && BigInt(leaf) !== 0n ? leaf : null;
 }
 /** The body of a document.revoke operation. */
 export const documentRevokeBody = (doc: UnsignedDocument): Json => ({ tag: statusTag(doc) });
