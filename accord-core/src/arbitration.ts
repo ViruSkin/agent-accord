@@ -35,12 +35,12 @@ export interface ArbiterCase {
 }
 
 /** Open a dispute with the arbiter drawn for the deal: the party's statement and the agreement itself — the arbiter has not seen it before. */
-export const openDispute = async (ch: Channel, keys: KeyPair, arbiter: Did, deal: Agreement, statement: string, data: Json = null) =>
-  (await request(ch, keys, createEnvelope(keys, { to: arbiter, type: MT_ARBITER_DISPUTE, body: { agreement: offerId(deal.offer), deal, statement, data } as unknown as Json }), MT_ARBITER_CASE)).body as unknown as ArbiterCase;
+export const openDispute = async (ch: Channel, keys: KeyPair, arbiter: Did, deal: Agreement, statement: string, data: Json = null, acting?: string) =>
+  (await request(ch, keys, createEnvelope(keys, { to: arbiter, type: MT_ARBITER_DISPUTE, body: { agreement: offerId(deal.offer), deal, statement, data, ...(acting ? { acting } : {}) } as unknown as Json }), MT_ARBITER_CASE)).body as unknown as ArbiterCase;
 
 /** Send the arbiter evidence or an explanation in the case. */
-export const sendEvidence = async (ch: Channel, keys: KeyPair, arbiter: Did, agreement: HashId, text: string, data: Json = null) =>
-  (await request(ch, keys, createEnvelope(keys, { to: arbiter, type: MT_ARBITER_EVIDENCE, body: { agreement, text, data } }), MT_ARBITER_CASE)).body as unknown as ArbiterCase;
+export const sendEvidence = async (ch: Channel, keys: KeyPair, arbiter: Did, agreement: HashId, text: string, data: Json = null, acting?: string) =>
+  (await request(ch, keys, createEnvelope(keys, { to: arbiter, type: MT_ARBITER_EVIDENCE, body: { agreement, text, data, ...(acting ? { acting } : {}) } }), MT_ARBITER_CASE)).body as unknown as ArbiterCase;
 
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8, concat } from './bytes.ts';

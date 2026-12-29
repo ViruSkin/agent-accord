@@ -167,11 +167,11 @@ describe('AI agent over MCP', () => {
     const nosy = generateKeyPair(), where = (k: KeyPair, body: Json) => request(new HttpChannel(arb.url), k, createEnvelope(k, { to: arb.a.did, type: MT_ARBITER_WHERE, body }), MT_ARBITER_WHERE);
     await expect(where(nosy, { quote: q0.id, side: w.shop.node.did })).rejects.toThrow('no such quote');
     expect((await where(gw.agent.keys, { quote: q0.id, side: nosy.did })).body).toEqual({ url: null });
-    expect(await gw.agent.deals.locate(id, nosy.did)).toBeNull();
+    expect(await gw.agent.locate(id, nosy.did)).toBeNull();
 
     await expect(call('commerce_return', { agreement: id, items: [{ sku: 'another', quantity: 1 }] })).rejects.toThrow('accord_claim');
     const ret = await call('commerce_return', { agreement: id, items: [{ sku, quantity: 1 }] });
-    expect(gw.agent.deals.urlOf(id, w.shop.node.did)).toBe(w.shop.url);   // remembered
+    expect(await gw.agent.locate(id, w.shop.node.did)).toBe(w.shop.url);
     expect(ret.summary).toMatchObject({ refund: { amount: price / 2, currency: CUR }, items: [{ sku, quantity: 1 }] });
     const rid = (await approve(ret.confirmation))!.data.result.return;
     if (!gw.agent.party!.myLines(rid).length) await waitFor(e => e.kind === 'escrow.opened' && e.data.agreement === rid);

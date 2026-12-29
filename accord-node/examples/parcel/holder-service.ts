@@ -2,7 +2,7 @@
 // takes the parcel only under an act it has checked and hands it on under its own. A locker is the same service on the locker's own device.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, HttpChannel, createEnvelope, replyTo, request, unseal, type ArbiterFeeCap, type Did, type HashId, type Json, type MessageHandler, type Offer, type ProximityLink, writeJson, withoutSeat } from 'accord-core';
+import { AccordError, createEnvelope, replyTo, request, unseal, type ArbiterFeeCap, type Did, type HashId, type Json, type MessageHandler, type Offer, type ProximityLink, writeJson, withoutSeat } from 'accord-core';
 import { seatOf, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import type { Node } from '../../src/node.ts';
@@ -101,7 +101,7 @@ export class Holder {
   async give(id: HashId, now: Pick<Act, 'seal' | 'weight_g' | 'defects'>, link: ProximityLink, o: { back?: boolean } = {}) {
     const x = this.place(id), to = o.back ? 'sender' : x.next, act: Act = { parcel: id, from: x.role, to, ...now, at: new Date().toISOString() }, about = actHash(act);
     this.save(id, { ...this.held(id), out: act });
-    if (!o.back) await request(new HttpChannel(x.t.urls[to]!), this.node.keys, createEnvelope(this.node.keys, { to: x.offer.roles[to]!, type: MT.act, body: { agreement: id, act } as unknown as Json }), MT.act);
+    if (!o.back) await request(this.node.reach(x.offer.roles[to]!, x.t.urls[to]!, id), this.node.keys, createEnvelope(this.node.keys, { to: x.offer.roles[to]!, type: MT.act, body: { agreement: id, act } as unknown as Json }), MT.act);
     const cosign = await this.node.meet(id, link, { with: to, role: x.role, about });
     return this.node.fact(id, o.back ? 'returned' : 'passed', { about, cosign: cosign as unknown as Json }, x.role);
   }

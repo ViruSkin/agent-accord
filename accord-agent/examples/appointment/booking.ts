@@ -16,6 +16,7 @@ export async function freeSlots(agent: Agent, salon: Place, o: { services: strin
 }
 /** A quote for a time. max — what the person agrees to pay at most; instead_of — our booking to move. */
 export async function quoteBooking(agent: Agent, salon: Place, o: { services: string[]; at: string; master?: string; instead_of?: HashId; max?: number; arbiters: TrustedArbiters }): Promise<CheckedVisit> {
+  if (o.instead_of) salon = { ...salon, url: await agent.at(salon.did, salon.url, o.instead_of) };
   const quote = await agent.deals.requestQuote(salon.did, salon.url, { services: o.services, at: o.at, ...(o.master ? { master: o.master } : {}), ...(o.instead_of ? { instead_of: o.instead_of } : {}) });
   const t = quote.terms as unknown as VisitTerms, price = await unseal(t.price as never, agent.keys) as unknown as PricePart, cur = price.price.currency;
   if ([...t.services].sort().join() !== [...o.services].sort().join() || Date.parse(t.at) !== Date.parse(o.at) || (o.master && t.master !== o.master) || t.instead_of !== o.instead_of) throw new Error('the quote is not for what we asked');

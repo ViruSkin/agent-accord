@@ -2,7 +2,7 @@
 // rental schema), books, shows the person the handover and return acts and checks the amounts. Only the person pays and signs acts:
 // the gateway confirms a signed act at a meeting over the near channel (ADR 0026), with the person's consent on the spot.
 import { z } from 'zod';
-import { request, createEnvelope, HttpChannel, unseal, type Json, type HashId, type Quote, recordId } from 'accord-core';
+import { request, createEnvelope, unseal, type Json, type HashId, type Quote, recordId } from 'accord-core';
 import { quoteRental, bookRental, checkHandover, checkReturn, disputeRental, type CheckedRental, type ChainRef, type ArbiterChoice } from '../../../accord-agent/examples/rental/rent.ts';
 import { actHash, type Act, type OwnerQuoteTerms, type PricePart } from '../../../accord-agent/examples/rental/profile.ts';
 import type { Gateway } from '../../src/gateway.ts';
@@ -45,7 +45,7 @@ export function rentalTools(o: RentalOptions) {
         r = { owner: a.offer.roles.owner!, url: String(t.owner_url), quote: q, terms: q.terms as unknown as OwnerQuoteTerms, price, unit: {}, unit_anchor: '' } as unknown as CheckedRental;
         rentals.set(id, r);
       }
-      const res = await request(new HttpChannel(r.url), gw.agent.keys, createEnvelope(gw.agent.keys, { to: r.owner, type: 'rental.act', body: { agreement: id } }), 'rental.act');
+      const res = await request(gw.agent.reach(r.owner, r.url, id), gw.agent.keys, createEnvelope(gw.agent.keys, { to: r.owner, type: 'rental.act', body: { agreement: id } }), 'rental.act');
       const b = res.body as { pending: Act | null; handover: Act | null };
       if (!b.pending) throw new Error('the owner has not drawn up an act yet');
       const act = b.pending;

@@ -146,6 +146,7 @@ Spheres add their own types (with the sphere's prefix); the core does not know t
 | `indexer.reviews.watch` → `indexer.reviews.push` (subscription) | 07 | Reviews about a participant: past ones immediately, new ones at the moment of acceptance |
 | `indexer.fork` → `indexer.fork.accepted` | 02 | Fork proof for an author's journal (from anyone) |
 | `indexer.review`, `indexer.reviews` → `indexer.review_list` | 07 | A review to the indexer; reviews about a participant |
+| `indexer.where` → `indexer.where` | 03 | The present address of a participant whose records the indexer serves |
 | `indexer.remove` → `indexer.removed` | 03 | A court warrant to remove records at an indexer (from anyone) |
 | `staff.watch` → `staff.assign`, `staff.release` (subscription) | 01 | A staff member's device: role keys of the assigned deals and their withdrawal |
 | `device.pair`, `device.grant`, `device.answer`, `device.problem` (from the owner), `device.hello` (from the device); `device.watch` → `device.status` (subscription) | 01 | A device agent and its owner: permission, questions, orders |
@@ -162,7 +163,7 @@ Spheres add their own types (with the sphere's prefix); the core does not know t
 | `accord.document.fetch` → `accord.documents` | 09 | A holder collects its documents |
 | `power.deal` | 04 | A representative tells the principal about a deal made with their money |
 | `arbiter.moved` → `arbiter.moved` | 06 | A side's new address, for the arbiters of its deals |
-| `arbiter.where` → `arbiter.where` | 06 | Where another side of the deal is now, for the one who holds the arbiter's quote |
+| `arbiter.where` → `arbiter.where` | 06 | Where another side of the deal is now, for whoever holds the arbiter's quote or acts in a deal with it |
 | `arbiter.dispute`, `arbiter.evidence` → `arbiter.case`; `arbiter.watch` (subscription) | 06 | A case with the arbiter and its progress |
 | `issuer.fund` → `issuer.funded`; `issuer.cashout` → `issuer.cashed` | 12 | Payment from an issuer account and withdrawal to the account (§Issuer account) |
 | `audit.disclose` → `audit.shares` | 11 | Disclosure of a share by warrant |

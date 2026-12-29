@@ -43,7 +43,7 @@ export async function buyTickets(agent: Agent, t: TicketsQuote, o: { chain: Chai
 export async function fetchTickets(agent: Agent, id: HashId): Promise<number> {
   const a = agent.deals.agreement(id);
   if (!a) throw new Error('no such purchase');
-  return agent.fetchDocuments(a.offer.roles.organizer!, String((a.offer.terms as { organizer_url?: string }).organizer_url));
+  return agent.fetchDocuments(a.offer.roles.organizer!, await agent.at(a.offer.roles.organizer!, String((a.offer.terms as { organizer_url?: string }).organizer_url), id));
 }
 export const tickets = (agent: Agent): HeldDocument[] => agent.documents.list(TICKET_TYPE);
 /** Return tickets to the box office (the organizer decides by its own rules: the deadline, whether they were transferred). */

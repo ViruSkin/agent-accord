@@ -1,8 +1,8 @@
 // Deals a representative has paid for with the principal's money (spec 04 §What the principal is told, ADR 0148). The representative tells the principal as soon as the
 // money is spent; the principal checks the deal and can then return the goods or make a claim themselves. What nobody has told about is seen from the network.
 import { join } from 'node:path';
-import { AccordError, HttpChannel, createEnvelope, isSealed, keepTrying, keyPairFromHistory, fromB64u, openWithKey, principalsOf, readJson, replyTo, request, revealKey, roleKeySecret, seal, unseal, verifyAgreement, writeJson, MT_POWER_DEAL,
-  type Agreement, type Channel, type Did, type HashId, type Json, type KeyPair, type MessageHandler, type PowerDeal, type Sealed } from 'accord-core';
+import { AccordError, HttpChannel, createEnvelope, isSealed, keepTrying, openParts, sealedParts, keyPairFromHistory, fromB64u, principalsOf, readJson, replyTo, request, revealKey, roleKeySecret, seal, unseal, verifyAgreement, writeJson, MT_POWER_DEAL,
+  type Agreement, type Channel, type Did, type HashId, type Json, type KeyPair, type MessageHandler, type PowerDeal } from 'accord-core';
 import { checkClaim, isClaim, type ClaimTerms, type Party } from '../../accord-chain/src/index.ts';
 import type { Agent } from './agent.ts';
 
@@ -14,11 +14,6 @@ interface Saved { /** We are the representative: whom to tell. paid — the netw
 
 /** The deal a claim is about, or the deal itself: there the principal is named. */
 const firstOf = (a: Agreement): Agreement => isClaim(a.offer) ? (a.offer.terms as unknown as ClaimTerms).deal : a;
-const sealedParts = (x: unknown, out: Sealed[] = []): Sealed[] => {
-  if (isSealed(x)) out.push(x);
-  else if (x && typeof x === 'object') for (const v of Object.values(x)) sealedParts(v, out);
-  return out;
-};
 
 export class DealsOnBehalf {
   private s: Saved;
@@ -92,7 +87,7 @@ export class DealsOnBehalf {
       const m = await unseal(sealed, this.agent.keys).catch(() => null) as unknown as PowerDeal | null, d = this.check(env.from, m);
       if (!this.s.deals[d.id]) {
         this.s.deals[d.id] = d; this.save();
-        if (d.key) this.party.useKey(d.id, d.key);
+        this.hold(d);
         const closed = this.party.missedClosure(d.id); if (closed) this.agent.saveClosure(closed as never);
         for (const f of [...this.listeners]) f(d);
       }
@@ -122,7 +117,7 @@ export class DealsOnBehalf {
   }
   /**
    * A member of our joint purse tells what was bought with its money (owner — of its address), or about their claim over such a purchase. Told twice: when the
-   * money is spent and, with the key, when the deal is over.
+   * money is spent and, with the key, when the member may have it.
    */
   fromMember(from: Did, purse: string, owner: string, m: PowerDeal): void {
     const no = (t: string) => new AccordError('bad_request', t), claim = isClaim(m?.agreement?.offer);
@@ -139,11 +134,13 @@ export class DealsOnBehalf {
       if (m.key && this.keyOf(m.key)?.did !== pay?.keys?.[role]) throw no('the key is not the one of this role');
     }
     const was = this.s.deals[id];
-    if (was) { if (was.purse && !was.key && m.key) { was.key = m.key; this.save(); } return; }
-    const d = this.s.deals[id] = { ...this.saved(from, id, m, claim), purse, role }; this.save();
+    if (was) { if (was.purse && !was.key && m.key) { was.key = m.key; this.save(); this.hold(was); } return; }
+    const d = this.s.deals[id] = { ...this.saved(from, id, m, claim), purse, role }; this.save(); this.hold(d);
     const closed = this.party?.missedClosure(d.id); if (closed) this.agent.saveClosure(closed as never);
     for (const f of [...this.listeners]) f(d);
   }
+  /** While the deal is open, we act in it by the key we were given. */
+  private hold(d: DealForUs): void { if (d.key && !d.claim && !this.agent.isOver(d.id)) this.party?.useKey(d.id, d.key); }
   private keyOf(s: NonNullable<PowerDeal['key']>): KeyPair | null {
     try { return keyPairFromHistory({ seed: fromB64u(s.seed), next: s.next, inception: s.inception, rotations: s.rotations, previous: [] }); } catch { return null; }
   }
@@ -151,17 +148,15 @@ export class DealsOnBehalf {
   on(f: (d: DealForUs) => void): () => void { this.listeners.add(f); return () => { this.listeners.delete(f); }; }
   list(): DealForUs[] { return Object.values(this.s.deals); }
   get(id: string): DealForUs | null { return this.s.deals[id] ?? null; }
-  /** A deal made in our own name with our money, and our role in it: we hold its key and act in it like the representative (ADR 0152). */
-  mine(id: string): { agreement: Agreement; role: string } | null { const d = this.get(id); return d?.key && d.role && !d.purse && !d.claim ? { agreement: d.agreement, role: d.role } : null; }
+  /** A deal made in our own name with our money, or with the money of our joint purse, and the role whose key we hold: we act in it like the representative (ADR 0152, 0154). */
+  mine(id: string): { agreement: Agreement; role: string } | null { const d = this.get(id); return d?.key && d.role && !d.claim ? { agreement: d.agreement, role: d.role } : null; }
   /** The key of our role in the deal: it signs that the goods are returned, for the tax (spec 12 §Tax back). */
   key(id: string): KeyPair | null { const k = this.get(id)?.key; return k ? this.keyOf(k) : null; }
   /** The terms with every sealed part the representative could open. */
   async terms(id: string): Promise<Json> {
     const d = this.get(id);
     if (!d) throw new Error('no such deal');
-    const open = async (x: Json): Promise<Json> => isSealed(x) ? d.opened[x.commit] ? await openWithKey(x, d.opened[x.commit]!).catch(() => x as unknown as Json) : x as unknown as Json
-      : Array.isArray(x) ? Promise.all(x.map(open)) : x && typeof x === 'object' ? Object.fromEntries(await Promise.all(Object.entries(x).map(async ([k, v]) => [k, await open(v)] as const))) : x;
-    return open(d.agreement.offer.terms);
+    return openParts(d.agreement.offer.terms, d.opened);
   }
   /** Our money spent from an allowance into deals nobody has told us about. */
   unexplained(): { agreement: string; amount: number; currency: string }[] {

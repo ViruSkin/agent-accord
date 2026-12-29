@@ -63,7 +63,7 @@ export async function continueWorks(agent: Agent, id: HashId, o: { arbiters: Arb
   const pt = a.offer.quotes.find(q => q.issuer === a.offer.roles.contractor)!.terms as unknown as ContractorQuoteTerms;
   if (!pt.next) throw new Error('this work has no continuation');
   const pp = await unseal((a.offer.terms as Record<string, Json>).prices as never, agent.keys) as unknown as PricePart;
-  const w = await quoteWorks(agent, { author: a.offer.roles.contractor!, url: String((a.offer.terms as Record<string, Json>).contractor_url) }, { trade: pt.trade, job: pt.job, arbiters: o.arbiters, continues: id });
+  const w = await quoteWorks(agent, { author: a.offer.roles.contractor!, url: await agent.at(a.offer.roles.contractor!, String((a.offer.terms as Record<string, Json>).contractor_url), id) }, { trade: pt.trade, job: pt.job, arbiters: o.arbiters, continues: id });
   if (JSON.stringify(w.terms.stages) !== JSON.stringify(pt.next) || JSON.stringify(w.price.stages) !== JSON.stringify(pp.next)
     || JSON.stringify(w.terms.warranty ?? null) !== JSON.stringify(pt.warranty ?? null) || (w.price.retention?.amount ?? 0) !== (pp.retention?.amount ?? 0)) throw new Error('the continuation estimate does not have the stages, prices and warranty of the first deal');
   const party = agent.party!;
@@ -123,7 +123,7 @@ export async function withdrawWorks(agent: Agent, id: HashId, reason: string) {
 export async function fetchActs(agent: Agent, id: HashId): Promise<{ acts: (Act | null)[]; files: Record<string, Uint8Array> }> {
   const a = agent.deals.agreement(id);
   if (!a) throw new Error('no such order');
-  const url = String((a.offer.terms as Record<string, Json>).contractor_url);
+  const url = await agent.at(a.offer.roles.contractor!, String((a.offer.terms as Record<string, Json>).contractor_url), id);
   const r = await request(new HttpChannel(url), agent.keys, createEnvelope(agent.keys, { to: a.offer.roles.contractor!, type: 'works.act', body: { agreement: id } }), 'works.act');
   const b = r.body as unknown as { acts: (Act | null)[]; files: Record<string, string> };
   return { acts: b.acts, files: Object.fromEntries(Object.entries(b.files).map(([k, v]) => [k, fromB64u(v)])) };

@@ -305,4 +305,4 @@ is cancelled or not paid by the quote's `pay_by` (section 04), they are in stock
   `handover_ms` must include customs clearance.
 
 ## Deferred
-- Return by courier, exchange, defects after the return period (warranty).
+- Return by courier, exchange. A defect after the return period is a claim (section 06 §Claim).

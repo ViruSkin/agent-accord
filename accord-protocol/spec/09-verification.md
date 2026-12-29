@@ -336,4 +336,3 @@ them and cannot tell whom it gave it to. A VOPRF, RFC 9497, suite `ristretto255-
 - A "certificate of validity" that the holder attaches itself (without a request to the network at the moment of
   presentation).
 - Revocation of a document by an authority that did not sign it (a court cancels a permit) — by warrant (section 11).
-- Encryption of claims in transit.

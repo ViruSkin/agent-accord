@@ -2,7 +2,7 @@
 // tokens, shows one per ride, returns the rest at the end of the day and accepts only a bill it has worked out itself.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { seatParts, withSeat, createEnvelope, HttpChannel, openTokens, rememberKeySet, request, requestTokens, verifyEnvelope, type Did, type Fact, type HashId, type Json, type Token, type TokenAnswer, type TokenRequest, writeJson } from 'accord-core';
+import { seatParts, withSeat, createEnvelope, openTokens, rememberKeySet, request, requestTokens, verifyEnvelope, type Did, type Fact, type HashId, type Json, type Token, type TokenAnswer, type TokenRequest, writeJson } from 'accord-core';
 import { gatherLot, type TrustedArbiters, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, MT, RT, DEFAULT_FEE_CAP, billOf, dayOk, transitPlan, type Closing, type Day, type TransitQuoteTerms } from './profile.ts';
@@ -45,7 +45,7 @@ export async function buyDay(agent: Agent, net: { did: Did; url: string }, o: { 
   return res.id;
 }
 const sorted = (x: unknown): unknown => Array.isArray(x) ? x.map(sorted) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x as object).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => [k, sorted(v)])) : x;
-const ask = async (agent: Agent, d: MyDay, type: string, body: Json) => (await request(new HttpChannel(d.url), agent.keys, createEnvelope(agent.keys, { to: d.network, type, body }), type)).body;
+const ask = async (agent: Agent, d: MyDay, type: string, body: Json) => (await request(agent.reach(d.network, d.url), agent.keys, createEnvelope(agent.keys, { to: d.network, type, body }), type)).body;
 
 /** Get the tokens of the day. The request is on disk before it is sent: after a break the same one goes again. */
 export async function getTokens(agent: Agent, id: HashId) {

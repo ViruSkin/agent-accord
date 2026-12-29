@@ -16,7 +16,7 @@ buyer: it has never known where the buyer is, and it should not.
 
 ## Consequences
 - The buyer's address stays unknown to the seller.
-- A deal without an arbiter has nobody to ask: the buyer finds the seller through search.
+- A deal without an arbiter has nobody to ask: the buyer finds the seller through search. *(Since [0153](0153-everybody-finds-a-side-that-moved.md) the agent asks its indexers itself.)*
 - If the seller has moved and the arbiter does not know yet, the return fails as before and can be repeated later.
 
 ## Rejected

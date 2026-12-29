@@ -11,7 +11,7 @@ import { Gateway, startGateway } from '../../accord-gateway/src/index.ts';
 import { HitBook, coreTools } from '../../accord-gateway/src/tools.ts';
 import { paidTo } from '../../accord-gateway/src/claims.ts';
 import { bringBack, commerceTools, returnsSection } from '../../accord-gateway/examples/commerce/purchase.ts';
-import { buy } from '../../accord-agent/examples/commerce/buy.ts';
+import { buy, disputeDeposit } from '../../accord-agent/examples/commerce/buy.ts';
 import { askReturn, startReturn, handBack } from '../../accord-agent/examples/commerce/returns.ts';
 import { acceptReturnAtCounter, handOut } from '../../accord-node/examples/shop/shop-service.ts';
 import { goodsForDevice } from '../../accord-agent/examples/commerce/device.ts';
@@ -192,13 +192,16 @@ describe('family', () => {
     await leftIs(kid, before - done.amount!.amount);
     expect(mom.party!.wallet.balance(CUR)).toBe(own);
 
-    // everybody in the family sees what it has bought; the key comes when the deal is over, and only to the adults (ADR 0150)
+    // everybody in the family sees what it has bought; the key of the deal is only for the adults (ADR 0150), at once: each could have paid this sum alone (ADR 0154)
     const about = (a: Agent, ok: () => unknown) => new Promise<void>(r => { const off = a.onBehalf.on(t), net = a.party!.on(t); function t() { if (ok()) { queueMicrotask(() => { off(); net(); }); r(); } } t(); });
     const dealId = done.agreement as HashId;
     await Promise.all([dad, kid].map(a => about(a, () => a.onBehalf.get(dealId))));
-    for (const a of [dad, kid]) { expect(a.onBehalf.key(dealId)).toBeNull(); expect((await a.onBehalf.terms(dealId) as any).goods.items[0].quantity).toBe(1); }
-    const [courier, near] = proximityPair(), [cosign] = await Promise.all([w.carrier.node.meet(done.agreement as HashId, courier, { with: 'buyer' }), fridge.answerMeeting(near)]);
+    await dad.purses.until(() => dad.onBehalf.key(dealId) ?? undefined);
+    expect(kid.onBehalf.key(dealId)).toBeNull(); expect(() => kid.acting(dealId)).toThrow('those who decide');
+    for (const a of [dad, kid]) { expect((await a.onBehalf.terms(dealId) as any).goods.items[0].quantity).toBe(1); }
+    const [courier, near] = proximityPair(), [cosign] = await Promise.all([w.carrier.node.meet(done.agreement as HashId, courier, { with: 'buyer' }), dad.answerMeeting(near, () => true)]);   // the refrigerator cannot open the door, dad can
     expect((await w.carrier.node.fact(done.agreement as HashId, 'delivered', { cosign: cosign as unknown as Json })).ok).toBe(true);
+    expect((await dad.deals.fact(dealId, 'received')).ok).toBe(true);
     // dad returns what it has bought, though it is mom who has connected it: the money goes to the purse (ADR 0149, 0150)
     const bought = mom.onBehalf.get(dealId)!, buyer = (bought.agreement.offer.terms as any).payment.pay_to.buyer, shop = { did: w.shop.node.did, url: dad.onBehalf.get(dealId)!.urls[w.shop.node.did]! };
     expect(buyer).toEqual(mom.purses.address(id));
@@ -232,5 +235,27 @@ describe('family', () => {
     await w.arbiters[0]!.a.rule(claim.id, { amounts: { claimant: 1_000 + fee }, reason: 'broken' });
     await leftIs(kid, had + 1_000);                                          // the ruled sum and the fee
     expect(dad.party!.wallet.balance(CUR)).toBe(cash);
+  }, 90_000);
+
+  test('what the refrigerator has ordered does not come, mom is away: dad opens a dispute, the deposit is from the purse, all the money comes back there (ADR 0154)', async () => {
+    const before = left(dad), own = dad.party!.wallet.balance(CUR), arb = w.arbiters[0]!.a;
+    const rules = { until: new Date(Date.now() + 30 * DAY).toISOString(), otherwise: 'refuse' as const, rules: [{ name: 'everyday', service: 'commerce', mode: 'auto' as const, max: m(50_000), limits: [{ per_ms: DAY, count: 3 }] }] };
+    const given = question(dad, 'Refrigerator');                             // today's purchases without asking are used up
+    const grant = gw.devices.grant(fridge.pairing(), 'Refrigerator', rules, m(50_000), id);
+    await dad.purses.answer((await given).id, true); await grant;
+    fridge.need({ id: 'n2', service: 'commerce', want: { filters: [{ path: 'category', op: 'eq', value: 'lighting.bulbs' }], quantity: 1 } as unknown as Record<string, Json> });
+    const done = await fridge.until('n2'), deal = done.agreement as HashId;
+    expect(done).toMatchObject({ state: 'done' });
+    await w.shop.node.fact(deal, 'handed_over');
+    await gw.devices.revoke(fridge.agent.did);
+    await dad.purses.until(() => dad.onBehalf.key(deal) ?? undefined);
+    expect((await dad.deals.fact(deal, 'disputed', { reason: 'nothing has come' })).ok).toBe(true);
+    const asked = page('the fee of the arbiter', true), d = await disputeDeposit(dad, deal);
+    await asked;
+    expect(d.ok).toBe(true);
+    expect(await dad.openDispute(deal, 'nothing has come')).toMatchObject({ status: 'open', opened_by: dad.did });
+    await arb.rule(deal, { amounts: { seller: 0, carrier: 0 }, forfeit: ['carrier'], reason: 'lost on the way' });
+    await leftIs(kid, before);
+    expect(dad.party!.wallet.balance(CUR)).toBe(own);
   }, 90_000);
 });

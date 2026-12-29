@@ -1,7 +1,7 @@
 // The arbiter's seat in a deal (spec 06 §The arbiter in the agreement, ADR 0122) with a shielded payout address, and what follows after a dispute:
 // the network draws one of the candidates, the parties hand it the case.
 import { sha256 } from '@noble/hashes/sha2.js';
-import { ARBITER_ROLE, AccordError, HttpChannel, eligibleArbiters, commonArbiters, type ArbiterFeeCap, type DealTotal, buildSeat, concat, offerSeat, openDispute, utf8, verifySeat, type Agreement, type ArbiterCandidate, type ArbiterCase, type ArbiterSeat as Seat, type ArbiterUrl, type Channel, type Did, type Json, type KeyPair, type Offer, type Quote, offerId } from 'accord-core';
+import { ARBITER_ROLE, AccordError, HttpChannel, eligibleArbiters, commonArbiters, type ArbiterFeeCap, type DealTotal, buildSeat, concat, offerSeat, openDispute, revealKey, seal, sealedParts, sendEvidence, utf8, verifySeat, type Agreement, type ArbiterCandidate, type ArbiterCase, type ArbiterSeat as Seat, type ArbiterUrl, type Channel, type Did, type Json, type KeyPair, type Offer, type Quote, offerId } from 'accord-core';
 import { fieldOf, hex, ownerOf } from './zk.ts';
 import type { ShieldedAddress } from './wallet.ts';
 import type { Party } from './party.ts';
@@ -61,8 +61,24 @@ export async function drawnArbiter(party: Party, offer: Offer, at: ArbiterUrl = 
   return { ...c, url: await at(c.did) ?? c.url };
 }
 /** Hand the case to the drawn arbiter: the statement and the agreement. The dispute itself is already on the network as a fact. */
-export async function disputeWithDrawn(party: Party, keys: KeyPair, deal: Agreement, reason: string, data: Json = null, channel: (url: string) => Channel = u => new HttpChannel(u), at?: ArbiterUrl): Promise<ArbiterCase> {
+export async function disputeWithDrawn(party: Party, keys: KeyPair, deal: Agreement, reason: string, data: Json = null, channel: (url: string) => Channel = u => new HttpChannel(u), at?: ArbiterUrl, acting?: string): Promise<ArbiterCase> {
   const a = await drawnArbiter(party, deal.offer, at);
   if (!a.url) throw new Error('the address of the drawn arbiter is not known');
-  return openDispute(channel(a.url), keys, a.did, deal, reason, data);
+  return openDispute(channel(a.url), keys, a.did, deal, reason, data, acting);
+}
+/**
+ * Show the drawn arbiter sealed parts of the deal (spec 06 §Disclosure to the arbiter, ADR 0155): their content keys, sealed for it alone. parts — names in the
+ * terms of the deal or of its quotes; opened — the keys we were given ourselves, by their commitments (a deal made for us).
+ */
+export async function showArbiter(party: Party, keys: KeyPair, deal: Agreement, o: { parts: string[]; text: string; opened?: Record<string, string> }, channel: (url: string) => Channel = u => new HttpChannel(u), at?: ArbiterUrl, acting?: string): Promise<ArbiterCase> {
+  const from = [deal.offer.terms, ...deal.offer.quotes.map(q => q.terms)] as (Record<string, Json> | null)[], show: Record<string, string> = {};
+  for (const name of o.parts) {
+    const found = sealedParts(from.map(t => t && Object.hasOwn(t, name) ? t[name] : null));
+    let ours = 0;
+    for (const s of found) { const k = o.opened?.[s.commit] ?? await revealKey(s, keys).catch(() => null); if (k) { show[s.commit] = k; ours++; } }
+    if (!ours) throw new Error(found.length ? `"${name}" is not sealed for us: we cannot show it` : `the deal has no sealed part "${name}"`);
+  }
+  const a = await drawnArbiter(party, deal.offer, at);
+  if (!a.url) throw new Error('the address of the drawn arbiter is not known');
+  return sendEvidence(channel(a.url), keys, a.did, offerId(deal.offer), o.text, { opened: await seal(show, [a.did]) as unknown as Json }, acting);
 }

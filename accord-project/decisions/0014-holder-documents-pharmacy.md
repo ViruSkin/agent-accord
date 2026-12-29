@@ -54,7 +54,7 @@ make the core "medical".
 - The same mechanism suits any holder documents: a coupon, a voucher, a ticket, a warranty card. They need no new
   core mechanisms.
 - The network stores the marks of use but does not know what was used.
-- Revocation of the document itself by its issuer (a doctor cancelled a prescription) is not done yet — see "Deferred".
+- Revocation of the document itself by its issuer (a doctor cancelled a prescription) was not done here; it came with [0039](0039-domain-gov.md).
 
 ## Deferred
 - Revocation of a document by its issuer.

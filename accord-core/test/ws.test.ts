@@ -17,6 +17,25 @@ function collector() {
 }
 
 describe('journal subscription over WebSocket', () => {
+  test('the other side has moved: the subscription goes on at the new address, also if it had moved before the first connection', async () => {
+    const k = generateKeyPair(), me = generateKeyPair(), log = await Log.open(k, new MemoryLogStorage());
+    const start = () => { const s = serveParticipant({ keys: k, handlers: {}, log, port: 0 }); stops.push(s); return s; };
+    const url = (s: { port: number | undefined }) => `http://127.0.0.1:${s.port}`, first = start(), col = collector();
+    let now = first;
+    const sub = subscribeLog(url(first), me, k.did, { keep: true, at: async () => url(now), onRecords: col.push });
+    await sub.ready;
+    now = start(); first.stop(true);
+    await log.append({ type: 'demo.note', body: 'after the move' });
+    await col.until(1);
+    const late = collector(), sub2 = subscribeLog(url(first), me, k.did, { keep: true, at: async () => url(now), onRecords: late.push });
+    await sub2.ready;
+    expect(late.got.length).toBe(1);
+    // nobody anywhere: it says so instead of trying for ever
+    now.stop(true);
+    await expect(subscribeLog(url(first), me, k.did, { keep: true, at: async () => url(now), onRecords: () => {} }).ready).rejects.toThrow('closed');
+    sub.close(); sub2.close();
+  });
+
   test('empty journal: the subscription is ready, the first record arrives', async () => {
     const k = generateKeyPair(), me = generateKeyPair();
     const log = await Log.open(k, new MemoryLogStorage());

@@ -3,7 +3,7 @@
 // comes back at once. If an exit is recorded without confirmation, the agent checks the bill on the event and disputes it if it is wrong.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { request, createEnvelope, HttpChannel, type Did, type Json, type Quote, type HashId, type Fact, type MeetingToken, type ProximityLink, writeJson, atTime, seatParts, withSeat } from 'accord-core';
+import { request, createEnvelope, type Did, type Json, type Quote, type HashId, type Fact, type MeetingToken, type ProximityLink, writeJson, atTime, seatParts, withSeat } from 'accord-core';
 import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters, sumOpens, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, parkingPlan, capOf, feeOf, markHash, type Mark, type QuoteTerms } from './profile.ts';
@@ -44,7 +44,7 @@ const termsOf = (agent: Agent, id: HashId) => {
 };
 async function ask<T>(agent: Agent, id: HashId, type: string): Promise<T> {
   const d = termsOf(agent, id);
-  return (await request(new HttpChannel(d.url), agent.keys, createEnvelope(agent.keys, { to: d.parking, type, body: { agreement: id } }), type)).body as unknown as T;
+  return (await request(agent.reach(d.parking, d.url, id), agent.keys, createEnvelope(agent.keys, { to: d.parking, type, body: { agreement: id } }), type)).body as unknown as T;
 }
 const factOf = (agent: Agent, id: HashId, event: string, role: string) => (agent.party?.deal(id)?.facts ?? []).find(f => f.event === event && f.role === role);
 

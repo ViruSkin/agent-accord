@@ -170,3 +170,6 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0150. The members of a purse see what a common device has bought and act for it](0150-members-act-for-common-purchases.md) — accepted
 - [0151. A joint purse pays for a claim about its own purchase](0151-purse-pays-for-its-claim.md) — accepted
 - [0152. The principal acts in an open deal made for them](0152-principal-acts-in-an-open-deal.md) — accepted
+- [0153. Whoever acts in a deal finds a side that has moved](0153-everybody-finds-a-side-that-moved.md) — accepted
+- [0154. Members of a purse act in an open deal made with its money](0154-purse-members-act-in-open-deals.md) — accepted
+- [0155. A party shows the arbiter what is sealed](0155-party-shows-the-arbiter.md) — accepted

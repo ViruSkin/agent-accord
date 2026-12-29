@@ -3,7 +3,7 @@
 // in network escrow, cancellation by a fact, check-in and check-out as a meeting over the near channel only for an act (ADR 0076), a digital
 // key as a holder document of the guest, a dispute.
 import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters } from '../../../accord-chain/src/index.ts';
-import { unseal, seal, HttpChannel, selectDisclosures, verifyCredentialBundle, request, createEnvelope, presentDocument,
+import { unseal, seal, selectDisclosures, verifyCredentialBundle, request, createEnvelope, presentDocument,
   type Did, type Json, type Quote, type HashId, type MeetingToken, type ProximityLink, type HeldDocument, type DocumentPresentation, seatParts, withSeat } from 'accord-core';
 import type { Agent, Hit } from '../../src/agent.ts';
 import { PROFILE, KEY_TYPE, DEFAULT_FEE_CAP, stayPlan, stayLines, payoutsOf, priceOk, tiersOk, checkRight, actHash,
@@ -86,7 +86,7 @@ export async function cancelStay(agent: Agent, id: HashId) {
 /** Fetch from the host the act that is to be confirmed by a meeting. */
 export async function fetchAct(agent: Agent, id: HashId): Promise<{ pending: Act | null; checkin: Act | null }> {
   const b = booking(agent, id);
-  const res = await request(new HttpChannel(b.url), agent.keys, createEnvelope(agent.keys, { to: b.host, type: 'stay.act', body: { agreement: id } }), 'stay.act');
+  const res = await request(agent.reach(b.host, b.url, id), agent.keys, createEnvelope(agent.keys, { to: b.host, type: 'stay.act', body: { agreement: id } }), 'stay.act');
   return res.body as unknown as { pending: Act | null; checkin: Act | null };
 }
 /** Check-in: the device confirms the meeting only for an act with the room type from the booking. null — refusal. */
@@ -107,7 +107,7 @@ export async function signCheckout(agent: Agent, id: HashId, act: Act, link: Pro
 /** Digital key of the booking: a document held by the guest (the access data opens only with the guest's key). */
 export async function keyOf(agent: Agent, id: HashId): Promise<HeldDocument | null> {
   const b = booking(agent, id);
-  await agent.fetchDocuments(b.host, b.url);
+  await agent.fetchDocuments(b.host, await agent.at(b.host, b.url, id));
   for (const h of agent.documents.list(KEY_TYPE)) {
     const f = Object.fromEntries(h.disclosures.map(d => [d.name, d.value])) as Record<string, Json>;
     if (f.booking === id) { await unseal(f.access as never, agent.keys); return h; }

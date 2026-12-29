@@ -20,7 +20,8 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
                                            quotes, receiving statements and evidence
   cases                                    cases
   keys rotate [--next <file>] [--after <file>] [--leaked]   rotate the keys (same did): the rotation record goes into the journal
-  show <deal-id>                         the whole case and deal: terms, facts, statements, evidence
+  show <deal-id>                         the whole case and deal: terms, facts, statements, evidence; opened — the terms with
+                                           everything sealed for the arbiter or shown to it by the parties
   rule <deal-id> --pay seller=<amount>,carrier=<amount> [--forfeit buyer|seller] [--unpaid] --reason <text>
                                            issue a ruling: amounts in minor units (unspecified ones — 0);
                                            --forfeit — whose deposit to withhold (the loser pays the arbiter);
@@ -77,7 +78,7 @@ try {
     case 'show': {
       if (!arg) throw new Error('show <deal-id>');
       const a = await Arbiter.open(dir);
-      console.log(JSON.stringify({ case: a.case(arg as HashId), agreement: a.node.deals().deal(arg as HashId)?.agreement.offer }, null, 2));
+      console.log(JSON.stringify({ case: a.case(arg as HashId), agreement: a.node.deals().deal(arg as HashId)?.agreement.offer, opened: await a.terms(arg as HashId).catch(() => null) }, null, 2));
       break;
     }
     case 'rule': {

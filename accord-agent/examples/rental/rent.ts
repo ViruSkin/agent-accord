@@ -1,6 +1,6 @@
 // Renting a motorbike or a car at the renter's agent (profile rental/v0, ADR 0013): search, a quote with a check of the vehicle's
 // passport, an arbiters' lot, a booking with a deposit, signing the handover and return acts by a meeting over the near channel (ADR 0026), a dispute.
-import { unseal, seal, HttpChannel, selectDisclosures, type Did, type Json, type Quote, type HashId, seatParts, withSeat } from 'accord-core';
+import { unseal, seal, selectDisclosures, type Did, type Json, type Quote, type HashId, seatParts, withSeat } from 'accord-core';
 import type { Agent, Hit } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, DEFAULT_FEE_CAP, rentalPlan, checkUnit, actHash, returnAmounts,
   type Act, type OwnerQuoteTerms, type PricePart, type Money } from './profile.ts';
@@ -115,7 +115,7 @@ export async function extendRental(agent: Agent, id: HashId, r: CheckedRental, e
   const f = await agent.deals.fact(id, 'extended', { until: at });
   if (!f.ok) throw new Error(f.error ?? 'the network did not accept it');
   const { request, createEnvelope } = await import('accord-core');
-  const res = await request(new HttpChannel(r.url), agent.keys, createEnvelope(agent.keys, { to: r.owner, type: 'rental.extend', body: { agreement: id } }), 'rental.extend');
+  const res = await request(agent.reach(r.owner, r.url, id), agent.keys, createEnvelope(agent.keys, { to: r.owner, type: 'rental.extend', body: { agreement: id } }), 'rental.extend');
   return String((res.body as { until?: unknown }).until);
 }
 
@@ -126,7 +126,7 @@ export async function extendRental(agent: Agent, id: HashId, r: CheckedRental, e
  */
 export async function settleFine(agent: Agent, id: HashId, r: CheckedRental, acts: { handover: Act; ret: Act }) {
   const { request, createEnvelope, verifyDocumentPresentation, documentDigest } = await import('accord-core');
-  const res = await request(new HttpChannel(r.url), agent.keys, createEnvelope(agent.keys, { to: r.owner, type: 'rental.fine', body: { agreement: id } }), 'rental.fine');
+  const res = await request(agent.reach(r.owner, r.url, id), agent.keys, createEnvelope(agent.keys, { to: r.owner, type: 'rental.fine', body: { agreement: id } }), 'rental.fine');
   const v = verifyDocumentPresentation((res.body as { presentation?: unknown }).presentation, r.owner, (await agent.trust()).view);
   if (!v.ok) throw new Error(`fine document: ${v.errors.join('; ')}`);
   if (!v.signers.some(s => s.kind === 'organization' && s.claims.traffic_authority === true)) throw new Error('the fine was not issued by an authority entitled to do so');

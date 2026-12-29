@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import {
   replyTo, AccordError, readJson, writeJson, withFileLock, type Envelope, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, MT_ARBITER_WHERE, MT_ACCREDITOR_ADDRESS, keepTrying, RULING_EVENT, ARBITER_ROLE,
   tariffFee, tariffErrors, arbiterRequestTotal, type DealTotal, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff,
-  RESPONDENT_ROLE, verifyAgreement, partiesOf, principalsOf, offerId, ARBITER_PROFILE, type Agreement, type Quote, type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal, unseal, atTime, reconnectPause, type Sealed,
+  RESPONDENT_ROLE, verifyAgreement, principalsOf, actsByKey, offerId, ARBITER_PROFILE, type Agreement, type Quote, type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal, unseal, isSealed, openParts, openWithKey, revealKey, sealedParts, atTime, reconnectPause, type Sealed,
 } from 'accord-core';
 import { MAX_MOVED_QUOTES, MT_MOVED, CLAIM_PAYOUT, MT_CLAIM, Wallet, checkClaim, isClaim, type Claim, type ClaimTerms, type LineOpening, factBy, seatOf, type DealEvent, type PlanPublic, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 
@@ -54,8 +54,17 @@ const MAX_MOVED = 16;
 /** No tariff — free for any amount. */
 const FREE_TARIFF: ArbiterTariff = { currency: 'RUB', brackets: [{ upto: null, fee: 0 }] };
 
-/** Roles held in the name of this participant by a representative (spec 04 §The principal acts, ADR 0152). */
-const rolesInNameOf = (a: Agreement, who: Did): string[] => Object.entries(principalsOf(a)).filter(([, d]) => d === who).map(([r]) => r);
+/**
+ * The roles this participant may speak for: its own; held in its name by a representative (spec 04 §The principal acts, ADR 0152); those whose key has signed
+ * for it (spec 04 §Acting by the key of the role, ADR 0150).
+ */
+const rolesFor = (a: Agreement, who: Did, acting?: unknown): string[] => {
+  const own = rolesOf(a.offer, who), named = Object.entries(principalsOf(a)).filter(([, d]) => d === who).map(([r]) => r);
+  if (own.length || named.length || acting === undefined) return own.length ? own : named;
+  const deal = offerId(a.offer), keys = (a.offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys ?? {};
+  return Object.keys(a.offer.roles).filter(r => actsByKey(keys[r], acting, { deal, did: who }));
+};
+const actingIn = (env: Envelope): unknown => (env.body as { acting?: unknown } | null)?.acting;
 
 export class Arbiter {
   private listeners = new Set<(c: ArbiterCase) => void>();
@@ -153,10 +162,10 @@ export class Arbiter {
   emit(id: HashId | string) { const c = this.case(id as HashId); if (c) for (const fn of this.listeners) { try { fn(c); } catch { /* */ } } }
 
   /** A concluded deal where we are the arbiter, and the requester's role in it. */
-  private deal(id: HashId, from: Did): { offer: Offer; roles: string[] } {
+  private deal(id: HashId, from: Did, acting?: unknown): { offer: Offer; roles: string[] } {
     const d = this.node.deals().deal(id);
     if (!d || d.status !== 'concluded') throw new AccordError('not_found', 'there is no concluded deal with us as the arbiter');
-    const own = rolesOf(d.agreement.offer, from), roles = own.length ? own : rolesInNameOf(d.agreement, from);
+    const roles = rolesFor(d.agreement, from, acting);
     if (!roles.length) throw new AccordError('forbidden', 'you are not a party to this deal');
     return { offer: d.agreement.offer, roles };
   }
@@ -167,7 +176,7 @@ export class Arbiter {
   async dispute(env: Envelope): Promise<ArbiterCase> {
     const b = env.body as { agreement?: HashId; deal?: Agreement; statement?: string; data?: Json } | null;
     if (typeof b?.agreement !== 'string' || typeof b.statement !== 'string' || !b.statement.trim()) throw new AccordError('bad_request', '{ agreement, deal, statement }');
-    if (!this.node.deals().deal(b.agreement)) await this.take(env.from, b.agreement, b.deal);
+    if (!this.node.deals().deal(b.agreement)) await this.take(env.from, b.agreement, b.deal, actingIn(env));
     return this.add(env, b.agreement, b.statement, b.data, true);
   }
 
@@ -183,11 +192,11 @@ export class Arbiter {
   }
   private taking = new Map<string, Promise<void>>();
   /** Take a case the network has drawn us for: check the agreement, keep it, sit in the arbiter's seat of the deal. */
-  private take(from: Did, id: HashId, deal: Agreement | undefined): Promise<void> {
+  private take(from: Did, id: HashId, deal: Agreement | undefined, acting?: unknown): Promise<void> {
     if (isClaim(deal?.offer)) return this.takeClaim(from, id, deal!);
     const v = verifyAgreement(deal);
     if (!v.ok || !v.complete || offerId(v.offer) !== id) throw new AccordError('bad_request', 'deal: the concluded agreement of this deal');
-    if (!partiesOf(v.offer).includes(from) && !rolesInNameOf(deal!, from).length) throw new AccordError('forbidden', 'you are not a party to this deal');
+    if (!rolesFor(deal!, from, acting).length) throw new AccordError('forbidden', 'you are not a party to this deal');
     const party = this.node.party, { quote, key } = this.promised(v.offer);
     if (!party) throw new AccordError('unavailable', 'the arbiter is not connected to the Accord Network');
     let seat: ReturnType<typeof seatOf>;
@@ -259,12 +268,18 @@ export class Arbiter {
     }
     return known;
   }
-  /** Where another side is now — only for the one our quote was given to: it is a side of the deal itself and knew the old address. */
+  /** Where another side is now — only for the one our quote was given to, or who shows a deal with it and may speak for a side of that deal: they knew the old address. */
   private where(env: Envelope): string | null {
-    const b = env.body as { quote?: unknown; side?: unknown } | null, id = b?.quote;
+    const b = env.body as { quote?: unknown; side?: unknown; deal?: Agreement } | null, id = b?.quote;
     if (typeof id !== 'string' || typeof b!.side !== 'string') throw new AccordError('bad_request', '{ quote, side }');
-    if (this.node.deals().quote(id)?.to !== env.from) throw new AccordError('not_found', 'no such quote for you');
+    const q = this.node.deals().quote(id);
+    if (!q || (q.to !== env.from && !this.shown(q, b!.deal, env))) throw new AccordError('not_found', 'no such quote for you');
     return Object.entries(this.movedTo(id)).find(([did]) => did === b!.side)?.[1].url ?? null;
+  }
+  /** A concluded deal with our quote where the sender may speak for a side. */
+  private shown(q: Quote, deal: Agreement | undefined, env: Envelope): boolean {
+    const v = verifyAgreement(deal);
+    return v.ok && v.complete && ((v.offer.terms as { arbiter_quotes?: Quote[] } | null)?.arbiter_quotes ?? []).some(x => x?.id === q.id && x.sig === q.sig) && rolesFor(deal!, env.from, actingIn(env)).length > 0;
   }
   private wake = new Map<string, () => void>();
   private telling = new Set<string>();
@@ -313,8 +328,22 @@ export class Arbiter {
     return this.add(env, b.agreement, b.text, b.data, false);
   }
 
+  /** The terms of the deal and of its quotes with every part sealed for us or shown to us by the parties. What was shown fits what they have all signed. */
+  async terms(id: HashId): Promise<{ terms: Json; quotes: { issuer: Did; terms: Json }[] }> {
+    const offer = this.node.deals().deal(id)?.agreement.offer;
+    if (!offer) throw new Error('no such deal');
+    const opened: Record<string, string> = {};
+    for (const s of sealedParts([offer.terms, offer.quotes])) { const k = await revealKey(s, this.node.keys).catch(() => null); if (k) opened[s.commit] = k; }
+    for (const e of this.case(id)?.evidence ?? []) {
+      const s = (e.data as { opened?: unknown } | null)?.opened, shown = isSealed(s) ? await unseal(s, this.node.keys).catch(() => null) : null;
+      // a key that does not fit must not hide one that does
+      for (const p of sealedParts([offer.terms, offer.quotes])) { const k = (shown as Record<string, unknown> | null)?.[p.commit]; if (!opened[p.commit] && typeof k === 'string' && await openWithKey(p, k).then(() => true, () => false)) opened[p.commit] = k; }
+    }
+    return { terms: await openParts(offer.terms, opened), quotes: await Promise.all(offer.quotes.map(async q => ({ issuer: q.issuer, terms: await openParts(q.terms, opened) }))) };
+  }
+
   private add(env: Envelope, id: HashId, text: string, data: Json | undefined, opens: boolean): ArbiterCase {
-    this.deal(id, env.from);
+    this.deal(id, env.from, actingIn(env));
     if (Buffer.byteLength(JSON.stringify({ text, data: data ?? null })) > MAX_EVIDENCE_BYTES) throw new AccordError('bad_request', `at most ${MAX_EVIDENCE_BYTES} bytes at a time: large files go to a storage, their digests here`);
     if (!opens && !this.case(id)) throw new AccordError('conflict', 'there is no dispute in this deal: first arbiter.dispute');
     const at = new Date().toISOString();
@@ -447,7 +476,7 @@ export class Arbiter {
     return {
       [MT_ARBITER_WATCH]: (env, send) => {
         const id = String((env.body as { agreement?: unknown } | null)?.agreement ?? '') as HashId;
-        this.deal(id, env.from);
+        this.deal(id, env.from, actingIn(env));
         send(MT_ARBITER_CASE, (this.case(id) ?? this.blank(id)) as unknown as Json);
         return this.onCase(c => { if (c.agreement === id) send(MT_ARBITER_CASE, c as unknown as Json); });
       },

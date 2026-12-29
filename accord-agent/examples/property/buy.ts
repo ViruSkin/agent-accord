@@ -160,7 +160,7 @@ export async function collectTitle(agent: Agent, id: HashId): Promise<HeldDocume
   const digest = registeredDigest(agent, id);
   if (!digest) throw new Error('the transfer has not been recorded yet');
   const s = sale(agent, id);
-  await agent.fetchDocuments(s.registry, s.registryUrl);
+  await agent.fetchDocuments(s.registry, await agent.at(s.registry, s.registryUrl, id));
   const h = agent.documents.list(TITLE_TYPE).find(x => documentDigest(x.document) === digest);
   if (!h) throw new Error('the registry did not hand over the document whose digest is recorded in the network');
   return h;

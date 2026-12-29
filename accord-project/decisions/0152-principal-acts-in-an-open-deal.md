@@ -19,7 +19,7 @@ could cancel the order, confirm that it had come or open a dispute, and the time
 ## Consequences
 - The same goes for the owner of a device: they need not wait for the device to be online.
 - The representative's agent learns of every step from the network, as of its own.
-- The other members of a purse still act only after the deal is over (0150).
+- The other members of a purse still act only after the deal is over (0150). *(Changed by [0154](0154-purse-members-act-in-open-deals.md).)*
 - If the representative has replaced the key of the role, the principal's copy signs nothing any more.
 - A deal the principal was not told about cannot be acted in: they have no key. They see the sum as unexplained and can close the allowance.
 

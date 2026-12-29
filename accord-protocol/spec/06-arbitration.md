@@ -76,8 +76,9 @@ How a dispute under an agreement is resolved if the parties disagree.
 - The payment plan takes the payout amount from the ruling, if there is one (`amount_from` is a list
   of sources, with the arbiter's ruling first). The network returns the remainder to the payer.
 - An arbiter SHOULD NOT rule until its fee is deposited: afterwards there is nothing to take it from.
-- **A capsule that does not open.** If the terms sealed for the arbiter do not open, a party shows the content key; `commit`
-  (section 04 §Private terms) proves that these are the signed terms.
+- **Disclosure to the arbiter** (ADR 0155). The arbiter does not see the sealed parts of the deal. A party shows them with `arbiter.evidence`, `data: { opened }` — sealed for the arbiter alone,
+  `{ <commit>: <content key> }`, for parts of the terms and of the quotes. The arbiter MUST open the part in the signed agreement itself and MUST ignore a key that does not fit its `commit`
+  (section 04 §Private terms): so it sees what all sides have signed. A party SHOULD show only what the dispute is about. The same goes for a capsule sealed for the arbiter that does not open.
 - **Why after the dispute.** The money is locked by then and the number is not known to the parties, so a deal cannot be made anew until a convenient
   arbiter comes up. A party SHOULD keep a list of several arbiters: a lot of one is no draw.
 - A ruling is final: a second ruling in the same case is NOT ALLOWED — the network rejects a second `ruling` fact
@@ -85,6 +86,7 @@ How a dispute under an agreement is resolved if the parties disagree.
 - The network applies the ruling at the moment it is received, and the parties learn of it by subscription.
 
 **The principal of a side** (section 04 §The principal acts, ADR 0152) MAY bring the dispute and give statements in its place: the arbiter MUST accept them if the agreement names them in `principals`.
+The same goes for whoever shows `acting` — the signature by the key of the role (section 04 §Acting by the key of the role, ADR 0154): a field of `arbiter.dispute`, `arbiter.evidence` and `arbiter.watch`.
 
 ## Claim after a deal is closed (v1, ADR 0138)
 A side of a closed deal says that the other one does not keep what outlives the deal: rules of return, a warranty. Profile `claim/v1`.
@@ -114,7 +116,8 @@ A side of a closed deal says that the other one does not keep what outlives the 
   arbiter MUST keep the address only for the sender's did and only under its own quotes, and a message with an earlier `created_at` MUST NOT replace a later one. For a claim the arbiter
   MUST prefer such an address of the respondent to `respondent_url`, and SHOULD deliver at once a claim that could not be delivered before. The address is not published.
 - **Asking for it** (ADR 0144). A side of a deal that does not find another side at the address it knows MAY ask the arbiters of the deal: `arbiter.where { quote, side }`, `quote` — the id of
-  this arbiter's quote in the deal, `side` — the did. The reply is `arbiter.where { url }`, `null` if that side has told nothing. The arbiter MUST answer only the one the quote was given to (`to`),
+  this arbiter's quote in the deal, `side` — the did. The reply is `arbiter.where { url }`, `null` if that side has told nothing. The arbiter MUST answer only the one the
+  quote was given to (`to`), or whoever adds `deal` — the concluded agreement with this quote — and is a side of it, a principal of a side, or shows `acting` by the key of a role (ADR 0153);
   otherwise `not_found`. The one who asks MUST use the address only if the side itself answers at it with its signed card (section 10).
 - **The answer** — `arbiter.evidence`. The respondent MAY make a deposit for payout 1 (the claimed sum and the fee) and SHOULD attach the opening of its line sealed for the arbiter (`data.deposit`): from it the arbiter sees how much is secured.
 - **The ruling** has `amounts.claimant`. If it is above zero, `forfeit` is `["respondent"]`; if it is more than what is secured, also `unpaid: ["respondent"]`. The arbiter SHOULD add the fee to the sum if the claim is justified, and SHOULD refuse a claim about what has already been ruled on when it is shown the earlier closure.
@@ -123,7 +126,6 @@ A side of a closed deal says that the other one does not keep what outlives the 
 ## Deferred
 - Deadlines for the parties' statement and response.
 - Appeal.
-- The arbiter's access to private data of the deal (for example, to a sealed address).
 - Finding arbiters through an indexer instead of trusted lists.
 
 ## Accreditation of arbiters (v0)

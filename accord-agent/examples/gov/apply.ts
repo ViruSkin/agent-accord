@@ -6,7 +6,7 @@ import { seal, selectDisclosures, verifyCredentialBundle, verifyDocumentPresenta
   type Did, type Json, type Quote, type HashId, type HeldDocument, type DocumentPresentation, type Document } from 'accord-core';
 import { documentRevocation, type ChainSource } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
-import { request, createEnvelope, HttpChannel } from 'accord-core';
+import { request, createEnvelope } from 'accord-core';
 import { PROFILE, AGENCY_CLAIM, COURT, govPlan, type CourtQuoteTerms, type AgencyQuoteTerms, type Money, type Requirement } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
@@ -69,7 +69,7 @@ export const issuedDigest = (agent: Agent, id: HashId): string | null =>
 export async function collect(agent: Agent, s: CheckedService, id: HashId): Promise<HeldDocument> {
   const digest = issuedDigest(agent, id);
   if (!digest) throw new Error('the document has not been issued yet');
-  await agent.fetchDocuments(s.agency, s.url);
+  await agent.fetchDocuments(s.agency, await agent.at(s.agency, s.url, id));
   const h = agent.documents.list(s.terms.doc_type).find(x => documentDigest(x.document) === digest);
   if (!h) throw new Error('the agency did not hand over the document whose digest is recorded in the network');
   return h;
@@ -110,6 +110,6 @@ export async function appealRefusal(agent: Agent, id: HashId, s: CheckedService,
   if (!refused) throw new Error('there is no refusal, so there is nothing to appeal');
   const f = await agent.deals.fact(id, 'appealed', { reason });
   if (!f.ok) throw new Error(f.error ?? 'the network did not accept the complaint');
-  const res = await request(new HttpChannel(s.court.url), agent.keys, createEnvelope(agent.keys, { to: s.court.did, type: 'gov.appeal', body: { agreement: id } }), 'gov.appeal');
+  const res = await request(agent.reach(s.court.did, s.court.url, id), agent.keys, createEnvelope(agent.keys, { to: s.court.did, type: 'gov.appeal', body: { agreement: id } }), 'gov.appeal');
   return res.body as { accepted: boolean; decide_within_ms: number };
 }
