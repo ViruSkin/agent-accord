@@ -536,6 +536,7 @@ export class Party {
   async rollKey(escrow: string, o: { leaked?: boolean } = {}): Promise<void> {
     const ref = this.saved.bind[escrow];
     if (!ref) throw new Error('we have no key for this deal');
+    if (ref.startsWith('given:')) throw new Error('the key of this deal is replaced by the representative who made it');
     const k = this.dealKey(ref);
     rotateKeys(k, this.nextSecret(ref, k.gen + 1), { after: this.nextSecret(ref, k.gen + 2), leaked: !!o.leaked });
     // recorded before anything signed by it leaves: a one-time key signs a rotation only once
@@ -560,6 +561,14 @@ export class Party {
   bindKey(did: Did, escrow: string): boolean {
     for (const ref of Object.keys(this.saved.keys)) if ((this.saved.dids?.[ref] ?? this.dealKey(ref).did) === did) { this.bind(ref, escrow); return true; }
     return false;
+  }
+  /** The key of a role held in our name, given to us by our representative (ADR 0152): we sign with it, but cannot replace it — its next secret is theirs. */
+  useKey(escrow: string, s: RoleKeySecret): void {
+    const ref = `given:${escrow}`;
+    if (this.saved.bind[escrow]) return;
+    this.saved.keys[ref] = s.seed;
+    (this.saved.rolled ??= {})[ref] = { seed: s.seed, next: s.next, inception: s.inception, rotations: s.rotations, previous: [] };
+    this.bind(ref, escrow);
   }
   /** The payment terms from the agreement: a deal opened on the network with a different plan or keys is not recognized by the party (spec 05 §Network). */
   expectTerms(escrow: string, payment: { plan: Json; keys: Record<string, Did>; currency?: string }) {
