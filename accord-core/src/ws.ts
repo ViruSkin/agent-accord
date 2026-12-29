@@ -44,7 +44,8 @@ export function closeOnSilence(ws: WebSocket, ms = SILENCE_MS): void {
  * missed). true — from the first success on; 'always' — even if the other side is offline from the start. An explicit
  * refusal or a failed verification ends the subscription.
  */
-export interface KeepOptions { keep?: boolean | 'always'; onDown?: () => void; onUp?: () => void }
+export interface KeepOptions { keep?: boolean | 'always'; onDown?: () => void; onUp?: () => void;
+  /** The other side may have moved: asked for its present address when it cannot be reached — after the 1st, 2nd, 4th, 8th… failure in a row. */ at?: () => Promise<string> }
 /** The longest pause; for one who may be offline for days ("always") it is longer: on coming back they usually say so themselves. */
 const MAX_PAUSE_MS = 5000, MAX_PAUSE_OFFLINE_MS = 60_000;
 /** The pause before the next attempt: at once, then growing. */
@@ -68,10 +69,15 @@ export function keepTrying(attempt: () => Promise<unknown>, o: { hopeless?: (e: 
   return { first: go(0), stop() { stopped = true; off(); } };
 }
 function hold(url: string, o: KeepOptions, h: { open(ws: WebSocket): void; message(data: string): void; broken(e: Error): void; closed(): void }) {
-  let ws: WebSocket, done = false, up = false, ever = false, attempt = 0, timer: ReturnType<typeof setTimeout> | null = null;
+  let ws: WebSocket, done = false, up = false, ever = false, looked = false, attempt = 0, timer: ReturnType<typeof setTimeout> | null = null;
   let ok!: () => void, bad!: (e: Error) => void;
   const ready = new Promise<void>((res, rej) => { ok = res; bad = rej; });
   ready.catch(() => {});
+  const again = () => {
+    if (!o.at || (attempt & (attempt - 1))) return connect();
+    // timer stays set while we look: close() must work meanwhile
+    void o.at().catch(() => url).then(u => { if (!done) { url = u; connect(); } });
+  };
   const connect = () => {
     timer = null;
     const mine = ws = new WebSocket(wsUrl(url));
@@ -81,10 +87,11 @@ function hold(url: string, o: KeepOptions, h: { open(ws: WebSocket): void; messa
     mine.onmessage = ev => { if (!done) try { h.message(String(ev.data)); } catch (e) { h.broken(e as Error); } };
     mine.onclose = () => {
       const was = up; up = false;
+      if (!done && !ever && o.at && !looked) { looked = true; timer = setTimeout(again, 0); return; }
       bad(new Error('connection closed'));
       if (done || !(o.keep === 'always' || (o.keep && ever))) { done = true; h.closed(); return; }
       if (was) { attempt = 0; o.onDown?.(); }
-      timer = setTimeout(connect, reconnectPause(attempt++, o.keep === 'always' ? MAX_PAUSE_OFFLINE_MS : MAX_PAUSE_MS));
+      timer = setTimeout(again, reconnectPause(attempt++, o.keep === 'always' ? MAX_PAUSE_OFFLINE_MS : MAX_PAUSE_MS));
     };
   };
   connect();

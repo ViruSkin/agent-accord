@@ -78,6 +78,19 @@ export async function openWithKey(s: Sealed, key: string): Promise<Json> {
 export const isSealed = (x: unknown): x is Sealed =>
   typeof x === 'object' && x !== null && (x as Sealed).alg === SEALED_ALG && Array.isArray((x as Sealed).recipients);
 
+/** Every sealed part inside a value. */
+export function sealedParts(x: unknown, out: Sealed[] = []): Sealed[] {
+  if (isSealed(x)) out.push(x);
+  else if (x && typeof x === 'object') for (const v of Object.values(x)) sealedParts(v, out);
+  return out;
+}
+/** Open the parts whose content keys we were shown (opened: commitment → key); the others, and those whose key does not fit, stay sealed. */
+export async function openParts(x: Json, opened: Record<string, string>): Promise<Json> {
+  if (isSealed(x)) return opened[x.commit] ? openWithKey(x, opened[x.commit]!).catch(() => x as unknown as Json) : x as unknown as Json;
+  if (Array.isArray(x)) return Promise.all(x.map(v => openParts(v, opened)));
+  return x && typeof x === 'object' ? Object.fromEntries(await Promise.all(Object.entries(x).map(async ([k, v]) => [k, await openParts(v, opened)] as const))) : x;
+}
+
 // ---------- group key (ADR 0017): one ciphertext for many — channel posts, a period key ----------
 
 export const KEYED_ALG = 'aes256gcm';

@@ -20,6 +20,8 @@ export const MT_INDEXER_FORK_ACCEPTED = 'indexer.fork.accepted';
 /** Removal by court decision (spec 03 §Removal by court decision): a warrant with scope.remove → a record of its execution. */
 export const MT_INDEXER_REMOVE = 'indexer.remove';
 export const MT_INDEXER_REMOVED = 'indexer.removed';
+/** Where a participant whose public records the indexer serves is now (spec 03 §Address): { did } → { url }. */
+export const MT_INDEXER_WHERE = 'indexer.where';
 /** Record in the indexer's journal: by which warrant which records of the author are no longer served. */
 export const RT_INDEXER_REMOVED = 'indexer.removed';
 
