@@ -10,7 +10,7 @@ import {
   type LogHead, type Receipt, type CredentialKind, type Channel,
   queryErrors, matchRecord, authorDistance, hitDistance, inZone, hitSortKey, compareHits, queryHash as qHash, MT_INDEXER_QUERY_WATCH, MT_INDEXER_QUERY_MATCH, MT_INDEXER_QUERY_WATCHING, signSearchResponse, queryHash, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, SEARCH_LIMIT_DEFAULT,
   type SearchQuery, type SearchItem, type SearchResultsBody, subscribeLog, type LogSubscription,
-  verifyReview, type TrustedChain, MT_INDEXER_REVIEW, MT_INDEXER_REVIEWS, MT_INDEXER_REVIEWS_WATCH, MT_INDEXER_REVIEWS_PUSH, MT_INDEXER_REVIEW_LIST,
+  verifyReview, type TrustedChain, MT_INDEXER_WHERE, MT_INDEXER_REVIEW, MT_INDEXER_REVIEWS, MT_INDEXER_REVIEWS_WATCH, MT_INDEXER_REVIEWS_PUSH, MT_INDEXER_REVIEW_LIST,
   asForkProof, findFork, MT_INDEXER_FORK, MT_INDEXER_FORK_ACCEPTED, type ForkProof,
   verifyWarrant, MT_INDEXER_REMOVE, MT_INDEXER_REMOVED, RT_INDEXER_REMOVED, RT_REVIEW_HIDDEN, reconnectPause,
   atTime, isRedacted, readJson, writeFileAtomic, writeJson, request, createEnvelope, verifyChain, LOG_PAGE_MAX, MT_LOG_RECORDS,
@@ -819,6 +819,13 @@ export class Indexer {
       },
       [MT_INDEXER_REMOVE]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REMOVED, body: { record: await this.remove((env.body as { warrant?: unknown } | null)?.warrant) as unknown as Json } }),
       [MT_INDEXER_FORK]: async env => { const f = this.acceptFork(env.body); return replyTo(this.keys, env, { type: MT_INDEXER_FORK_ACCEPTED, body: { author: f.author, seq: f.seq } }); },
+      // the address goes with every search result anyway: only for those whose records we serve
+      [MT_INDEXER_WHERE]: async env => {
+        this.gate(env.from);
+        const did = (env.body as { did?: unknown } | null)?.did;
+        if (!isDid(did)) throw new AccordError('bad_request', '{ did }');
+        return replyTo(this.keys, env, { type: MT_INDEXER_WHERE, body: { url: this.current(did).length ? this.participant(did)?.url ?? null : null } });
+      },
       [MT_INDEXER_SEARCH]: async env => { this.gate(env.from); return replyTo(this.keys, env, { type: MT_INDEXER_RESULTS, body: (await this.search(env.body as unknown as SearchQuery)) as unknown as Json }); },
     };
   }
