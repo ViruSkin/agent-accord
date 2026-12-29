@@ -15,6 +15,7 @@ export type ArbiterUrl = (arbiter: Did) => string | null | Promise<string | null
 export const RULING_EVENT = 'ruling';
 export const ARBITER_ROLE = 'arbiter';
 
+import type { SchemaBody } from './schema.ts';
 import { request } from './http.ts';
 import { createEnvelope, type Channel } from './envelope.ts';
 import { isDid, keyPairFromSeed, type Did, type KeyPair } from './identity.ts';
@@ -30,6 +31,8 @@ export interface ArbiterCase {
   opened_at: string | null;
   evidence: { from: Did; text: string; data: Json; at: string }[];
   ruling: Json | null;
+  /** A dispute in an open deal: until when the sides that have not spoken yet may answer (waiting — their roles). Before that there is no ruling without them (§Time for an answer, ADR 0156). */
+  answer?: { until: string; waiting: string[] };
   /** The case is a claim after a closed deal (§Claim): until when the other side may answer, when it was told. Not told yet — answer_until is how long the arbiter tries to reach it. */
   claim?: { about: HashId; answer_until: string; told: string | null };
 }
@@ -232,3 +235,25 @@ export const percentFee = (t: PercentTariff, total: number): number => Math.min(
 export interface ArbiterFeeCap { bp: number; max: number }
 
 export const withinCap = (fee: number, total: number, cap: ArbiterFeeCap): boolean => fee <= cap.max && BigInt(fee) * 10_000n <= BigInt(total) * BigInt(cap.bp);
+
+// ---------- finding arbiters through an indexer (spec 06 §Finding arbiters, ADR 0157) ----------
+
+/** Record type of an arbiter's listing at indexers. */
+export const RT_ARBITER_LISTING = 'arbiter.listing';
+/** The schema of arbiters' listings: the same at every indexer that takes them. A listing is what the arbiter says about itself; that it may judge is said only by an accreditor's journal. */
+export const ARBITER_SCHEMA: SchemaBody = {
+  v: 0, name: 'arbiters', version: '0', description: 'Arbiters: what they judge, at what tariff, in which languages',
+  record_types: { [RT_ARBITER_LISTING]: { key: 'currency', description: 'One listing per currency', fields: {
+    name: { type: 'string', required: true, search: true, max: 200 },
+    about: { type: 'text', search: true, max: 4000 },
+    currency: { type: 'string', required: true, filter: true, max: 20 },
+    brackets: { type: 'array', required: true, max: MAX_BRACKETS, items: { type: 'object', fields: { upto: { type: 'integer', min: 1 }, fee: { type: 'integer', required: true, min: 0 } } } },
+    profiles: { type: 'array', max: 100, items: { type: 'string', max: 100, filter: true } },
+    languages: { type: 'array', max: 50, items: { type: 'string', max: 20, filter: true } },
+    country: { type: 'string', filter: true, max: 2 },
+    answer_hours: { type: 'integer', min: 0 },
+  } } },
+};
+/** upto is absent in the last bracket without an upper bound: a listing has no null. profiles — what it judges, without it — any deals. */
+export interface ArbiterListing { name: string; about?: string; currency: string; brackets: { upto?: number; fee: number }[]; profiles?: string[]; languages?: string[]; country?: string; answer_hours?: number }
+export const listedTariff = (l: ArbiterListing): ArbiterTariff => ({ currency: l.currency, brackets: l.brackets.map(b => ({ upto: b.upto ?? null, fee: b.fee })) });

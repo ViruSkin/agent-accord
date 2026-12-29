@@ -39,13 +39,15 @@ export interface UnsignedDocument {
    * holds it now (a key, not a person).
    */
   transfers: number;
+  /** Under whose courts the document is (the code of a jurisdiction of the network, spec 11): they may annul it as well as the signers (ADR 0160). Absent — only the signers. */
+  jurisdiction?: string;
 }
 /** Signatures in order: each next one signs the document together with all previous ones ("on top"). */
 export interface Document extends UnsignedDocument { sigs: { by: Did; sig: string }[] }
 
 const FIELDS = ['v', 'id', 'type', 'schema', 'holder', 'issued_at', 'expires_at', 'digests', 'uses', 'transfers'] as const;
 const rand16 = () => toB64u(crypto.getRandomValues(new Uint8Array(16)));
-const unsignedOf = (d: UnsignedDocument) => Object.fromEntries(FIELDS.map(k => [k, d[k]])) as unknown as UnsignedDocument;
+const unsignedOf = (d: UnsignedDocument) => ({ ...Object.fromEntries(FIELDS.map(k => [k, d[k]])), ...(d.jurisdiction === undefined ? {} : { jurisdiction: d.jurisdiction }) }) as unknown as UnsignedDocument;
 
 /** Digest of the document without signatures: use marks are bound to it. */
 export const documentDigest = (d: UnsignedDocument): HashId => hashId(unsignedOf(d) as unknown as Json);
@@ -59,6 +61,8 @@ export interface NewDocument {
   schema?: HashId | null; uses?: DocumentUses | null; now?: Date;
   /** How many times it can be transferred (0 by default — not transferable). */
   transfers?: number;
+  /** Whose courts may annul it (absent — nobody but the signers). */
+  jurisdiction?: string;
   /** Decoys: they hide how many fields the document really has. */
   decoys?: number;
 }
@@ -75,7 +79,7 @@ export function draftDocument(input: NewDocument): { document: Document; disclos
   for (let i = 0; i < (input.decoys ?? 0); i++) digests.push(hashId({ decoy: rand16() }));
   digests.sort();
   const document: Document = { v: 0, id: rand16(), type: input.type, schema: input.schema ?? null, holder: input.holder,
-    issued_at: now.toISOString(), expires_at: new Date(now.getTime() + input.ttlMs).toISOString(), digests, uses: input.uses ?? null, transfers: input.transfers ?? 0, sigs: [] };
+    issued_at: now.toISOString(), expires_at: new Date(now.getTime() + input.ttlMs).toISOString(), digests, uses: input.uses ?? null, transfers: input.transfers ?? 0, ...(input.jurisdiction === undefined ? {} : { jurisdiction: input.jurisdiction }), sigs: [] };
   return { document, disclosures };
 }
 
@@ -106,7 +110,7 @@ export function verifyDocument(raw: unknown, opts: { now?: Date } = {}): Documen
   const d = raw as Document;
   if (!d || typeof d !== 'object' || Array.isArray(d)) return { ok: false, errors: ['document: an object'] };
   const errors: string[] = [];
-  for (const k of Object.keys(d)) if (![...FIELDS, 'sigs'].includes(k as never)) errors.push(`extra field ${k}`);
+  for (const k of Object.keys(d)) if (![...FIELDS, 'jurisdiction', 'sigs'].includes(k as never)) errors.push(`extra field ${k}`);
   if (d.v !== 0) errors.push('v');
   if (typeof d.id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(d.id)) errors.push('id');
   if (typeof d.type !== 'string' || !d.type) errors.push('type');
@@ -116,6 +120,7 @@ export function verifyDocument(raw: unknown, opts: { now?: Date } = {}): Documen
   if (!Array.isArray(d.digests) || !d.digests.every(x => typeof x === 'string')) errors.push('digests');
   if (d.uses !== null && !(d.uses && Number.isSafeInteger(d.uses.count) && d.uses.count >= 1 && Number.isSafeInteger(d.uses.interval_ms) && d.uses.interval_ms >= 0)) errors.push('uses');
   if (!Number.isSafeInteger(d.transfers) || d.transfers < 0) errors.push('transfers');
+  if (d.jurisdiction !== undefined && (typeof d.jurisdiction !== 'string' || !d.jurisdiction || d.jurisdiction.length > 20)) errors.push('jurisdiction');
   if (!Array.isArray(d.sigs) || !d.sigs.length) errors.push('sigs: at least one signature');
   if (errors.length) return { ok: false, errors };
   for (let i = 0; i < d.sigs.length; i++) {
