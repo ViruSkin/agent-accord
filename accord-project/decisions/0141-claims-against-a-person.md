@@ -15,6 +15,6 @@ People sell, rent out and work from their own gateway, without a node. After a c
 5. A person can be on either side of the first deal: a claim against a buyer or a renter arrives in the same way.
 
 ## Consequences
-- The gateway must be reachable at the address it had at the time of the deal. The arbiter repeats the message until it gets through.
+- The arbiter repeats the message until it gets through; a new address of the gateway is told to it: [0142](0142-new-address-for-arbiters.md).
 - If the person sold for a principal, the claim goes to the one who signed the deal, the representative; how they settle it is between them.
 - The gateway never answers or pays a deposit by itself.
