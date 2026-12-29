@@ -2,14 +2,15 @@
 // the arbiters of our deals, and to nobody else: they are the ones who will have to find us, and the other side of a deal can ask them (ADR 0144).
 // Nothing is published.
 import { join } from 'node:path';
-import { HttpChannel, atTime, createEnvelope, readJson, reconnectPause, request, rolesOf, writeJson, type Agreement, type Channel, type Did, type Json, type KeyPair, type Quote } from 'accord-core';
+import { HttpChannel, atTime, createEnvelope, readJson, reconnectPause, request, rolesOf, writeJson, type Agreement, type ArbiterUrl, type Channel, type Did, type Json, type KeyPair, type Quote } from 'accord-core';
 
 /** a side of a deal → an arbiter of it: { url, quotes: ids of the arbiter's quotes in our deals }; the reply — { known }: how many of them the arbiter has given. */
 export const MT_MOVED = 'arbiter.moved';
 /** Quotes in one message. */
 export const MAX_MOVED_QUOTES = 500;
 interface Saved { url: string; /** Who has not been told yet. */ tell: Record<Did, { url: string; quotes: string[] }> }
-export interface MovedHost { readonly dir: string; readonly keys: KeyPair; agreements(): Agreement[] }
+export interface MovedHost { readonly dir: string; readonly keys: KeyPair; agreements(): Agreement[];
+  /** An arbiter may have moved too (ADR 0146). */ arbiterUrl: ArbiterUrl }
 
 export class Whereabouts {
   private readonly sending = new Map<Did, { wake(): void; done: Promise<void> }>();
@@ -57,8 +58,9 @@ export class Whereabouts {
       const s = this.saved!, to = s.tell[did];
       if (!to) return;
       try {
+        const at = this.channel(await this.host.arbiterUrl(did) ?? to.url);
         for (let i = 0; i < to.quotes.length; i += MAX_MOVED_QUOTES)
-          await request(this.channel(to.url), this.host.keys, createEnvelope(this.host.keys, { to: did, type: MT_MOVED, body: { url: s.url, quotes: to.quotes.slice(i, i + MAX_MOVED_QUOTES) } as unknown as Json }), MT_MOVED);
+          await request(at, this.host.keys, createEnvelope(this.host.keys, { to: did, type: MT_MOVED, body: { url: s.url, quotes: to.quotes.slice(i, i + MAX_MOVED_QUOTES) } as unknown as Json }), MT_MOVED);
         const now = this.saved!;
         if (now.url !== s.url) { n = -1; continue; }                          // moved once more meanwhile
         const { [did]: _, ...tell } = now.tell;

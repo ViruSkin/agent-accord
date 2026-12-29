@@ -2,7 +2,7 @@
 // a lost case will be paid — with a deposit in the network. Whoever does neither gets a ruling that everybody can see. The same for an organization's node
 // and for a person who sells, rents out or works from their own gateway (ADR 0141).
 import { join } from 'node:path';
-import { AccordError, HttpChannel, atTime, readJson, replyTo, seal, sendEvidence, unseal, writeJson, type Agreement, type ChainClosure, type Channel, type Closure, type Did, type HashId, type Json, type KeyPair, type MessageHandler } from 'accord-core';
+import { AccordError, HttpChannel, atTime, readJson, replyTo, seal, sendEvidence, unseal, writeJson, type Agreement, type ArbiterUrl, type ChainClosure, type Channel, type Closure, type Did, type HashId, type Json, type KeyPair, type MessageHandler } from 'accord-core';
 import { CLAIM_PAYOUT, MT_CLAIM, checkClaim, type ClaimAsk } from './claim.ts';
 import type { Party } from './party.ts';
 
@@ -11,7 +11,8 @@ export interface ClaimHost { readonly dir: string; readonly keys: KeyPair; reado
   /** A deal of ours, whichever side proposed it. */
   deal(id: HashId): Agreement | null;
   /** Keep the claim as a deal: bind our key and expect its terms. */
-  keep(a: Agreement): void }
+  keep(a: Agreement): void;
+  /** Where an arbiter is now (ADR 0146). */ arbiterUrl: ArbiterUrl }
 
 export interface ClaimAgainstUs { id: HashId; /** The closed deal it is about. */ about: HashId; from: Did; ask: ClaimAsk; arbiter: { did: Did; url: string | null }; fee: number; answer_until: string; received: string; answered?: string; deposit?: number }
 /** What is going on with a claim: `late` — we have not answered in time, the arbiter may rule without us; `unpaid` — lost, and everybody sees that we did not pay. */
@@ -91,7 +92,8 @@ export class ClaimsAgainstUs {
     if (!c || !d) throw new Error('there is no such claim');
     if (this.host.closure(id)) throw new Error('the claim is over');
     if (!party) throw new Error('not connected to the Accord Network');
-    if (!c.arbiter.url) throw new Error('the address of the arbiter is not known');
+    const at = await this.host.arbiterUrl(c.arbiter.did) ?? c.arbiter.url;
+    if (!at) throw new Error('the address of the arbiter is not known');
     const pay = (d.offer.terms as unknown as { payment: { currency: string; pay_to: { claimant: never } } }).payment;
     const line = () => party.myLines(id).find(l => l.payout === CLAIM_PAYOUT.claimant)?.opening;
     if (o.deposit && !line()) {
@@ -101,7 +103,7 @@ export class ClaimsAgainstUs {
     }
     // the arbiter sees how much is secured from the opening of the line
     const opening = line() ?? party.openingAt(id, CLAIM_PAYOUT.claimant), data = { ...(o.data === undefined ? {} : { data: o.data }), ...(opening ? { deposit: await seal(opening as unknown as Json, [c.arbiter.did]) } : {}) } as unknown as Json;
-    await sendEvidence(this.channel(c.arbiter.url), this.host.keys, c.arbiter.did, id as HashId, o.text, data);
+    await sendEvidence(this.channel(at), this.host.keys, c.arbiter.did, id as HashId, o.text, data);
     this.put({ ...this.get(id)!, answered: new Date().toISOString() });
   }
 }

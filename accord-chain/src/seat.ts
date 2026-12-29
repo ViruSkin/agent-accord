@@ -1,7 +1,7 @@
 // The arbiter's seat in a deal (spec 06 §The arbiter in the agreement, ADR 0122) with a shielded payout address, and what follows after a dispute:
 // the network draws one of the candidates, the parties hand it the case.
 import { sha256 } from '@noble/hashes/sha2.js';
-import { ARBITER_ROLE, AccordError, HttpChannel, eligibleArbiters, commonArbiters, type ArbiterFeeCap, type DealTotal, buildSeat, concat, offerSeat, openDispute, utf8, verifySeat, type Agreement, type ArbiterCandidate, type ArbiterCase, type ArbiterSeat as Seat, type Channel, type Did, type Json, type KeyPair, type Offer, type Quote, offerId } from 'accord-core';
+import { ARBITER_ROLE, AccordError, HttpChannel, eligibleArbiters, commonArbiters, type ArbiterFeeCap, type DealTotal, buildSeat, concat, offerSeat, openDispute, utf8, verifySeat, type Agreement, type ArbiterCandidate, type ArbiterCase, type ArbiterSeat as Seat, type ArbiterUrl, type Channel, type Did, type Json, type KeyPair, type Offer, type Quote, offerId } from 'accord-core';
 import { fieldOf, hex, ownerOf } from './zk.ts';
 import type { ShieldedAddress } from './wallet.ts';
 import type { Party } from './party.ts';
@@ -51,18 +51,18 @@ export function checkLot(offer: Offer, others: ArbiterRules[], mine: readonly Di
   } catch (e) { throw e instanceof AccordError ? e : no((e as Error).message); }
 }
 
-/** The arbiter the network has drawn for a deal: waits for the lot (the next block after the dispute). */
-export async function drawnArbiter(party: Party, offer: Offer): Promise<ArbiterCandidate> {
+/** The arbiter the network has drawn for a deal: waits for the lot (the next block after the dispute). at — where it is now (ADR 0146). */
+export async function drawnArbiter(party: Party, offer: Offer, at: ArbiterUrl = () => null): Promise<ArbiterCandidate> {
   const seat = seatOf(offer);
   if (!seat) throw new Error('the deal has no arbiter');
   const key = await party.drawn(offerId(offer), ARBITER_ROLE);
   const c = seat.candidates.find(x => x.key === key);
   if (!c) throw new Error('the drawn key is not from the arbiters\' quotes');
-  return c;
+  return { ...c, url: await at(c.did) ?? c.url };
 }
 /** Hand the case to the drawn arbiter: the statement and the agreement. The dispute itself is already on the network as a fact. */
-export async function disputeWithDrawn(party: Party, keys: KeyPair, deal: Agreement, reason: string, data: Json = null, channel: (url: string) => Channel = u => new HttpChannel(u)): Promise<ArbiterCase> {
-  const a = await drawnArbiter(party, deal.offer);
+export async function disputeWithDrawn(party: Party, keys: KeyPair, deal: Agreement, reason: string, data: Json = null, channel: (url: string) => Channel = u => new HttpChannel(u), at?: ArbiterUrl): Promise<ArbiterCase> {
+  const a = await drawnArbiter(party, deal.offer, at);
   if (!a.url) throw new Error('the address of the drawn arbiter is not known');
   return openDispute(channel(a.url), keys, a.did, deal, reason, data);
 }
