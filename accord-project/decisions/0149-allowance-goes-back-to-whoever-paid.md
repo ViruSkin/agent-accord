@@ -18,7 +18,7 @@ address the one from the power of attorney — the personal address of the membe
 - Goods a common device has bought are returned by the member who connected it, and the money is in the purse; the same for claims.
 - One representative may have allowances of the same principal from several sources: each purchase goes back to its own.
 - A principal who has moved to another wallet opens a new allowance, and purchases from it go back to the new address, without a new power of attorney.
-- Only the member who connected the device is told what it has bought; the others see the allowance in the account book.
+- Only the member who connected the device is told what it has bought; the others see the allowance in the account book. *(Changed by [0150](0150-members-act-for-common-purchases.md): all members are told.)*
 - Films and music a device bought by itself named the address of the device; now the owner's, so the owner is told about them too.
 - Purchases made before this change go back to the address written in them.
 
