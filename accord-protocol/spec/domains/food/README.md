@@ -13,8 +13,7 @@ New for the core — a **composite order** with atomicity by confirmation (secti
 | `buyer` | Buyer: a person | Agent |
 | `kitchen_1`…`kitchen_3` | Kitchens: a restaurant, a café, a dark kitchen | The kitchen's node |
 | `courier` | Courier: a person or a service | The courier's node |
-
-There is no arbiter in v0 (see "Deferred").
+| `arbiter` | Optional: the seat of an arbiter common to all sides (section 06), drawn after a dispute | The arbiter's node |
 
 ## Passports
 - **Kitchen** — an organization passport; the **food license** is the claim `food_license`. The buyer's agent MUST
@@ -47,7 +46,17 @@ There is no arbiter in v0 (see "Deferred").
   (from then on the bag is the courier's concern). Cancelled if the bag is not picked up by `ready_ms`.
 - **To the courier** — when at least one bag is delivered; cancelled if nothing is delivered by `deliver_ms`.
 - **Everything back** — if not all have confirmed by `accept_ms`.
+- With an arbiter — see "Dispute".
 - Up to 3 kitchens: the payer locks the payouts in one transaction — up to 4 lines, one of them for the courier.
+
+## Dispute (ADR 0158)
+- Kitchens and couriers MAY give `arbiters`, `arbiter_fee_cap` and `claim_ms` in their quotes: whom they agree to and how long they wait for objections (30 minutes by default). If the buyer and all the others have
+  arbiters in common, the order has the role `arbiter`; `timing.claim_ms` MUST NOT be longer than anybody's `claim_ms`. Otherwise the plan is the one above.
+- **Payment.** Kitchen k and the courier are paid at the buyer's fact `received` (the whole order), `received_k` (one bag) or `carried` (the courier), or `claim_ms` after the delivery if there is no dispute. A bag picked up and not
+  delivered is paid to the kitchen `claim_ms` after the delivery period.
+- **Deposits.** Each side deposits the arbiter's fee; the kitchens and the courier before `accepted`.
+- **The buyer's fact `disputed`** stops the payouts that are still open; then as in section 06. The buyer SHOULD first confirm those they have nothing against: they get their money and are out of the dispute.
+- **The ruling** gives amounts by the fields `kitchen_k`, `courier`, `late_fee`; what is not assigned returns to the one who locked it. `forfeit` — whose deposit pays the arbiter.
 
 ## Late delivery discount
 - The courier MAY give a late delivery discount: the amount `late_fee` in its quote, sealed for the buyer and the courier.
@@ -67,5 +76,5 @@ There is no arbiter in v0 (see "Deferred").
   plan or the lines.
 
 ## Deferred
-- A dispute about quality and missing items (an arbiter, as in commerce), the courier's guarantee for a lost bag.
+- The courier's guarantee for a lost bag: now the courier only loses its own payment.
 - Promo codes, a courier drawn by lot from several on shift, tips to the kitchen.

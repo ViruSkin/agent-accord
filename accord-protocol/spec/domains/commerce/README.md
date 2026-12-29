@@ -285,6 +285,30 @@ is cancelled or not paid by the quote's `pay_by` (section 04), they are in stock
 - **The tax** (section 12 §Tax back, ADR 0136): if the purchase was taxed, the sealed `refund` has `tax: { payout, parts }`: the returned sum by the kinds of the goods (`tax` of an item in the sealed goods of the quote), but no more of a kind than was taxed as this kind. The buyer MUST check that the parts add up to the refund and puts the signature of the return into the agreement (`tax_sig`); the shop MUST NOT accept
   the agreement without it. When the return is over, the shop asks the treasury for the tax.
 
+## Return by courier (`commerce/return-courier/v1`, ADR 0159)
+- **Rules** in the shop's quote: `returns.courier { max, pickup_ms, carry_ms, inspect_ms }` — the most the shop pays for the carriage, when the courier must have come, how long it may carry, how long the shop inspects.
+- **Request for the quote** — as for a return, with `by: "courier"`; the reply also has the parcel, the arbiters of the shop and the rules. The buyer's agent asks the carriers that take the parcel to the shop (`to_shop: true`)
+  and takes one within `max`. The roles are `buyer`, `seller`, `carrier` and an arbiter common to all three (section 06): without one there is no such return.
+- **The plan** — the shop pays:
+
+  | No. | To | When |
+  |---|---|---|
+  | 0 | the buyer | the goods are with the shop, and it has signed `accepted` or not disputed within `inspect_ms`; or they were not carried within `carry_ms`; or by the ruling |
+  | 1 | the carrier | the goods are with the shop, likewise; or by the ruling. Cancelled if not carried in time |
+  | 2 | the arbiter | from deposits, by the ruling |
+
+  Everything goes back to the shop if the goods are not given to the courier by `pickup_ms`.
+- **Handovers** are meetings: the buyer's `handed_back` with the carrier, the carrier's `delivered` with the shop. The buyer MUST NOT give the goods away until the refund is locked for the full amount.
+- Counting of returns, whom the money goes to and the tax are as in a return at the counter.
+
+## Exchange (`commerce/exchange/v1`, ADR 0159)
+- **Rules**: `returns.exchange_ms` — how long the shop may take to give the other goods after it has taken these. Without it there is no exchange.
+- **Request**: `items: [{ sku, quantity, for }]` — `for` for every item: another variant of the same product, at the same price and of the same kind for the tax. The shop MUST refuse anything else and MUST reserve the
+  goods. The sealed `refund` has `swap: [{ sku, quantity, title }]`; its amount is the shop's pledge.
+- **The plan**: the shop locks the pledge. `handed_back` (the buyer, with the shop), then `exchanged` (the shop, with the buyer), both by a meeting: the pledge returns to the shop. Taken back but not given within
+  `exchange_ms` — the pledge goes to the buyer. Not brought by `bring_ms` — it returns to the shop.
+- The other goods take the place of the former ones in the purchase: later returns are counted with them.
+
 ## Customs (profile `customs/v0`)
 - **Invoice.** When selling abroad, the shop issues the buyer an invoice — the document `commerce.invoice` (section 09),
   whose holder is the buyer. Fields: `seller`, `origin`, `order` (the deal), `items [{ code, hs, qty, value }]`, `total`.
@@ -305,4 +329,4 @@ is cancelled or not paid by the quote's `pay_by` (section 04), they are in stock
   `handover_ms` must include customs clearance.
 
 ## Deferred
-- Return by courier, exchange. A defect after the return period is a claim (section 06 §Claim).
+- Exchange by courier, exchange with a price difference. A defect after the return period is a claim (section 06 §Claim).

@@ -11,7 +11,8 @@ of them at once.
 
 ## Auditors
 The network's genesis MAY define auditors by jurisdiction: `audit: { jurisdictions: [{ code, members: [{ did, name,
-keyset, url?, tax? }], k, currencies }] }`; `tax: true` is a tax authority: it sets the rates of tax in deal (section 12
+keyset, url?, tax?, court? }], k, currencies }] }`; `court: true` is a court: its revocation of a document of this
+jurisdiction counts like a signer's (section 09 §Revocation, ADR 0160); `tax: true` is a tax authority: it sets the rates of tax in deal (section 12
 §Tax in deal). Example: jurisdiction `RU` — a court, a tax authority, a central bank, `k = 2`, currency ¤RUB;
 jurisdiction `TH` — its own court and tax authority, ¤THB. The auditors' key sets are in the genesis so that a wallet
 can encrypt to them without requests.
