@@ -2,6 +2,8 @@
 // behalf and within what scope it concludes deals. Signed by the principal (by consent) or by an agency the party
 // trusts to appoint representatives (by law: guardianship, a parent). Verified by every party that is offered a deal;
 // revocation is the network operation document.revoke (spec 09 §Holder documents), everyone learns at the same moment.
+import type { Agreement } from './agreement.ts';
+import type { RoleKeySecret } from './staff.ts';
 import { draftDocument, signDocument, verifyDocumentPresentation, type Document, type DocumentPresentation, type HeldDocument } from './document.ts';
 import { profileName } from './agreement.ts';
 import type { TrustView, PresentationBody } from './credential.ts';
@@ -77,3 +79,8 @@ export async function verifyPower(raw: unknown, o: { representative: Did; princi
   if (o.check.revoked && await o.check.revoked(v.document)) return { ok: false, errors: ['the power of attorney is revoked'] };
   return { ok: true, fields: f as PowerFields, document: v.document };
 }
+
+/** Representative → principal: a deal paid for with the principal's money, `{ sealed }` (spec 04 §What the principal is told, ADR 0148). */
+export const MT_POWER_DEAL = 'power.deal';
+/** opened — the content keys of the sealed parts the representative can open, by their commitments; urls — where the sides are; key — of the principal's role in the deal. */
+export interface PowerDeal { agreement: Agreement; opened: Record<string, string>; urls: Record<Did, string>; key?: RoleKeySecret }
