@@ -1,8 +1,10 @@
 // Example: the "purchase with delivery or pickup" tool (profile commerce/v1) for AI agents through the gateway. Payment is a private escrow on the Accord network.
 import { z } from 'zod';
-import { type Json, type Did, type HashId, type DocumentPresentation } from 'accord-core';
-import { quotePurchase, executePurchase, disputeDeposit, type ArbiterChoice, type ChainRef } from '../../../accord-agent/examples/commerce/buy.ts';
-import type { PlanPolicy } from '../../../accord-agent/examples/commerce/plan.ts';
+import { canonicalString, unseal, type Json, type Did, type HashId, type DocumentPresentation, type ProximityLink } from 'accord-core';
+import { PROFILE, quotePurchase, executePurchase, disputeDeposit, type ArbiterChoice, type ChainRef } from '../../../accord-agent/examples/commerce/buy.ts';
+import { RETURN_PROFILE, type PlanPolicy, type ReturnPolicy } from '../../../accord-agent/examples/commerce/plan.ts';
+import { askReturn, startReturn, handBack, type ReturnItem, type ReturnOffer } from '../../../accord-agent/examples/commerce/returns.ts';
+import { esc } from '../../src/html.ts';
 import type { Gateway } from '../../src/gateway.ts';
 import { askHuman, payeeOf, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
 
@@ -13,6 +15,35 @@ export interface CommerceOptions {
   arbiters: ArbiterChoice;
   schema?: string;
   policy?: PlanPolicy;
+}
+
+/** Returns the shop has locked the money for: the goods are still to be brought. */
+const openReturns = (gw: Gateway) => gw.agent.deals.agreements().filter(d => d.agreement.offer.profile === RETURN_PROFILE).flatMap(d => {
+  const s = gw.agent.party?.deal(d.id), sum = s && !s.closed ? gw.agent.party!.myLines(d.id).find(l => l.payout === 0 && l.state === 'locked')?.opening : null;
+  const t = d.agreement.offer.quotes[0]!.terms as unknown as { at: { name?: string; address?: string }; refund: unknown };
+  return sum ? [{ id: d.id, at: t.at, refund: t.refund, sum: { amount: sum.cap, currency: sum.currency } }] : [];
+});
+const placeOf = (at: { name?: string; address?: string }) => [at.name, at.address].filter(x => typeof x === 'string').join(', ');
+
+/** Section of the person's page: what to bring back and where. */
+export function returnsSection(gw: Gateway): string {
+  const list = openReturns(gw);
+  return list.length ? `<h2>Returns</h2><p>The shop has locked the money. At the counter hold your phone to the terminal and confirm here.</p><ul>${list.map(r => `<li>${r.sum.amount / 100} ${esc(r.sum.currency)} · ${esc(placeOf(r.at))}</li>`).join('')}</ul>` : '';
+}
+
+/**
+ * At the counter: the person holds the phone to the shop's terminal (near channel, ADR 0026), sees what they give back and for how much, and confirms on
+ * their page. The AI sees only that it was asked. Without id — the only open return with this link.
+ */
+export async function bringBack(gw: Gateway, link: ProximityLink, id?: string) {
+  const all = openReturns(gw), list = id ? all.filter(r => r.id === id) : all, r = list[0];
+  if (!r || list.length > 1) throw new Error(r ? 'there are several returns: choose one' : 'there is no return with the money locked');
+  const { items } = await unseal(r.refund as never, gw.agent.keys) as unknown as { items: ReturnItem[] };
+  return new Promise<Awaited<ReturnType<typeof handBack>> | null>((resolve, reject) => {
+    gw.requestConfirmation(`Give the goods back at "${placeOf(r.at)}" for ${r.sum.amount / 100} ${r.sum.currency}`, { agreement: r.id, items, refund: r.sum } as unknown as Json, async () => {
+      try { const x = await handBack(gw.agent, r.id, link); resolve(x); return { accepted: x.ok } as Json; } catch (e) { reject(e as Error); throw e; }
+    }, () => resolve(null));
+  });
 }
 
 export function commerceTools(o: CommerceOptions) {
@@ -50,6 +81,8 @@ export function commerceTools(o: CommerceOptions) {
       const pq = await quotePurchase(gw.agent, { hit, variant, ...(documents ? { documents } : {}), quantity: Number(x.quantity), zone: owner.zone, schema: o.schema ?? 'goods', arbiters: o.arbiters, ...(x.service ? { service: x.service as 'standard' } : {}), ...(pickup ? { fulfillment: 'pickup' as const } : {}) });
       const s = pq.summary;
       const details = { seller: gw.who(hit.author), item: s.title, sku: s.sku, quantity: s.quantity, fulfillment: s.fulfillment, ship_from: s.ship_from, ...(s.pickup_at ? { pickup_at: s.pickup_at, pickup_distance_m: s.pickup_distance_m } : {}), goods_max: s.goods_max, delivery: s.delivery, total_max: s.total_max, eta_hours: s.eta_hours, reserved_until: s.reserved_until,
+        returns: ((pq.seller.quote.terms as { returns?: ReturnPolicy }).returns ?? 'not accepted') as Json,
+        ...(s.arbiters.length ? {} : { no_arbiter: 'if the seller breaks its promises (a return, a warranty), there will be nobody to complain to' }),
         arbiters: s.arbiters, arbiter_fee_if_dispute: s.arbiter_fee,
         // the shop insured the cargo: the buyer does not pay for that; if the cargo is lost, the insurer pays the shop
         cargo_insured_by_seller: s.insured, ...(x.purse ? { from_purse: String(x.purse) } : {}), ...(principal ? { in_the_name_of: gw.who(principal) } : {}) } as unknown as Json;
@@ -61,6 +94,28 @@ export function commerceTools(o: CommerceOptions) {
       }, undefined, x.purse ? undefined : { payee: payeeOf(hit), amount: s.total_max, items: [{ id: s.sku, title: s.title, quantity: s.quantity }] });
       return { confirmation: c.id, status: 'waiting for the person\'s confirmation', summary: details,
         next: 'Tell the person the amount and ask them to confirm in the gateway. Then call accord_next_event: confirmation.confirmed/declined will arrive, then action.done with the agreement id, then payment and delivery events. If the person has granted open AP2 mandates, it can be paid without them: ap2_checkout, then ap2_pay.' } as unknown as Json;
+    },
+  }, {
+    name: 'commerce_return', title: 'Return a purchase or a part of it',
+    description: 'After the deal is closed, by the shop\'s rules of return: asks the shop how much comes back, where to bring the goods and by when; after the person confirms, the shop locks the money. Before the order is handed over there is nothing to return — report "cancel" with accord_report. If the shop refuses against its own rules or does not answer — accord_claim.',
+    input: z.object({ agreement: z.string(), items: z.array(z.object({ sku: z.string(), quantity: z.number().int().positive() })).min(1).optional().describe('what to return; without it — everything that is left of the purchase') }),
+    async run(x) {
+      const id = String(x.agreement) as HashId, items = x.items as ReturnItem[] | undefined, a = gw.agent.deals.agreement(id), did = a?.offer.roles.seller;
+      if (!a || !did || a.offer.profile !== PROFILE) throw new Error('no such purchase');
+      const url = gw.agent.deals.urlOf(id, did);
+      if (!url) throw new Error('the shop\'s address is unknown');
+      gw.agent.backTo(id);                                          // the money comes back to whoever paid: ourselves or our joint purse
+      const goods = (await unseal((a.offer.terms as { goods: unknown }).goods as never, gw.agent.keys) as unknown as { items: { sku: string; title: string; quantity: number }[] }).items;
+      const bought = goods.map(g => ({ sku: g.sku, title: g.title, quantity: g.quantity })), shop = { did, url };
+      const ask = () => askReturn(gw.agent, shop, id, items).catch(e => { throw new Error(`the shop did not arrange the return: ${(e as Error).message}. Bought: ${JSON.stringify(bought)}. If this is against its own rules, the person can make a claim: accord_claim`); });
+      const terms = (o: ReturnOffer) => ({ refund: { amount: o.refund.amount, currency: o.refund.currency }, items: o.refund.items, bring_to: o.at, bring_within_hours: Math.floor(o.bring_ms / 3_600_000) }) as unknown as Json;
+      const o1 = await ask(), names = o1.refund.items.map(i => `${bought.find(b => b.sku === i.sku)?.title ?? i.sku} × ${i.quantity}`).join(', ');
+      return askHuman(gw, `Return ${names}: ${o1.refund.amount / 100} ${o1.refund.currency} back`, { agreement: id, shop: gw.who(did), ...terms(o1) as object, bought } as unknown as Json, async () => {
+        const now = await ask();                                    // the person may think longer than a quote lives
+        if (canonicalString(terms(now)) !== canonicalString(terms(o1))) throw new Error('the shop\'s terms of the return have changed: ask again');
+        const rid = await startReturn(gw.agent, shop, id, now, o.chain);
+        return { return: rid, ...terms(now) as object, next: 'An escrow.opened event for this return means that the shop has locked the money; only then bring the goods. At the counter the person holds their phone to the terminal and confirms on their page; escrow.closed — the money is back.' } as unknown as Json;
+      });
     },
   }, {
     name: 'commerce_dispute', title: 'Open a dispute about a deal',
@@ -103,5 +158,5 @@ export function commerceTools(o: CommerceOptions) {
 
 export const commerceSphere = (o: CommerceOptions): Sphere => ({
   name: 'commerce', title: 'Purchases', schemas: ['goods', 'food'], tools: commerceTools(o),
-  about: 'Goods and food: a purchase with delivery or pickup (including listings sold on a document, for example a prescription), a dispute, a settlement.',
+  about: 'Goods and food: a purchase with delivery or pickup (including listings sold on a document, for example a prescription), a return, a dispute, a settlement.',
 });
