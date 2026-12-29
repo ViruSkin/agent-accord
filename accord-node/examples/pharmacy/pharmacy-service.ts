@@ -24,6 +24,7 @@ if (import.meta.main) {
   // also subscribe to verifiers' journals: a revoked doctor's license is visible at the moment of revocation
   const feed = new TrustFeed(node.keys, accreditors, { verifiers: true });
   await feed.start();
+  node.arbiterUrl = d => feed.view.arbiterUrl(d);
   const arbiters: Did[] = [];
   followAccreditedArbiters(feed, arbiters);
   const s = startServer(node, Number(o.port ?? 7450), o.host ?? '127.0.0.1', { behavior: pharmacyBehavior(node, { chains: [chainDid], arbiters, feed, healthRegistries: o.registry as Did[], log: console.log }) });

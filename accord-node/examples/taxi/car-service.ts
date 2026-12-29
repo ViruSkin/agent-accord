@@ -287,6 +287,7 @@ if (import.meta.main) {
     const { TrustFeed } = await import('accord-core');
     const feed = new TrustFeed(node.keys, Object.fromEntries(o.accreditor.map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)])) as Record<Did, string>);
     await feed.start();
+    node.arbiterUrl = d => feed.view.arbiterUrl(d);
     const sync = () => arbiters.splice(0, arbiters.length, ...feed.arbiters().map(a => a.did));
     sync(); feed.onChange(sync);
   }

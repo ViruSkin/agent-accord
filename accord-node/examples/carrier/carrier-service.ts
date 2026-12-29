@@ -108,6 +108,7 @@ if (import.meta.main) {
   const accreditors = Object.fromEntries(o.accreditor.map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]));
   const feed = new TrustFeed(node.keys, accreditors as Record<Did, string>, { verifiers: true });
   await feed.start();
+  node.arbiterUrl = d => feed.view.arbiterUrl(d);
   const arbiters: Did[] = [];
   followAccreditedArbiters(feed, arbiters);
   const data = JSON.parse(readFileSync(o.file ?? new URL('./carrier.json', import.meta.url).pathname, 'utf8')) as CarrierFile;

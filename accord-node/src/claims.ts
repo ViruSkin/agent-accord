@@ -10,7 +10,7 @@ export const MT_CLAIM_ANSWER = 'node.claim.answer';
 
 export class Claims extends ClaimsAgainstUs {
   constructor(private readonly node: Node, channel?: (url: string) => Channel) {
-    super({ dir: node.dir, keys: node.keys, get party() { return node.party; }, closure: id => node.closure(id), deal: id => node.deals().deal(id)?.agreement ?? null, keep: a => { node.deals().keep(a); } }, channel);
+    super({ dir: node.dir, keys: node.keys, get party() { return node.party; }, closure: id => node.closure(id), deal: id => node.deals().deal(id)?.agreement ?? null, arbiterUrl: d => node.arbiterUrl(d), keep: a => { node.deals().keep(a); } }, channel);
   }
   override handlers(): Record<string, MessageHandler> {
     return { ...super.handlers(), [MT_CLAIM_ANSWER]: async env => {
