@@ -4,7 +4,7 @@
 import { appendFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  replyTo, AccordError, readJson, writeJson, withFileLock, type Envelope, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, RULING_EVENT, ARBITER_ROLE,
+  replyTo, AccordError, readJson, writeJson, withFileLock, type Envelope, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, MT_ARBITER_WHERE, RULING_EVENT, ARBITER_ROLE,
   tariffFee, tariffErrors, arbiterRequestTotal, type DealTotal, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff,
   RESPONDENT_ROLE, verifyAgreement, partiesOf, offerId, ARBITER_PROFILE, type Agreement, type Quote, type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal, unseal, atTime, reconnectPause, type Sealed,
 } from 'accord-core';
@@ -235,6 +235,13 @@ export class Arbiter {
     }
     return known;
   }
+  /** Where another side is now — only for the one our quote was given to: it is a side of the deal itself and knew the old address. */
+  private where(env: Envelope): string | null {
+    const b = env.body as { quote?: unknown; side?: unknown } | null, id = b?.quote;
+    if (typeof id !== 'string' || typeof b!.side !== 'string') throw new AccordError('bad_request', '{ quote, side }');
+    if (this.node.deals().quote(id)?.to !== env.from) throw new AccordError('not_found', 'no such quote for you');
+    return Object.entries(this.movedTo(id)).find(([did]) => did === b!.side)?.[1].url ?? null;
+  }
   private wake = new Map<string, () => void>();
   private telling = new Set<string>();
   /** Tell the other side about a claim; if it cannot be reached — again after a growing pause, until the case is over. */
@@ -403,6 +410,7 @@ export class Arbiter {
     return {
       [MT_ARBITER_DISPUTE]: async env => replyTo(this.node.keys, env, { type: MT_ARBITER_CASE, body: await this.dispute(env) as unknown as Json }),
       [MT_MOVED]: async env => replyTo(this.node.keys, env, { type: MT_MOVED, body: { known: this.moved(env) } }),
+      [MT_ARBITER_WHERE]: async env => replyTo(this.node.keys, env, { type: MT_ARBITER_WHERE, body: { url: this.where(env) } }),
       [MT_ARBITER_EVIDENCE]: async env => replyTo(this.node.keys, env, { type: MT_ARBITER_CASE, body: this.evidence(env) as unknown as Json }),
     };
   }

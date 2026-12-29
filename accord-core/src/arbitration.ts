@@ -5,6 +5,8 @@ export const MT_ARBITER_EVIDENCE = 'arbiter.evidence';
 export const MT_ARBITER_CASE = 'arbiter.case';
 /** Stream: a party follows its case (statements, evidence, ruling). */
 export const MT_ARBITER_WATCH = 'arbiter.watch';
+/** The holder of the arbiter's quote asks where another side of the deal is now: { quote: id, side: did } → { url }, null — it has told no new address (ADR 0144). */
+export const MT_ARBITER_WHERE = 'arbiter.where';
 /** Arbiter's ruling event: data — { <role>: amount, …, reason }. */
 export const RULING_EVENT = 'ruling';
 export const ARBITER_ROLE = 'arbiter';

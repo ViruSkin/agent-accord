@@ -34,6 +34,7 @@ Statuses: ⬜ not started · 🟨 in progress · ✅ done · ⏸ waiting on some
 - ✅ Claims against a person who sells or rents out: their gateway tells them, the AI explains, the person confirms the answer and the deposit (ADR 0141)
 - ✅ Whoever moves tells the arbiters of their deals the new address: a claim finds them there (ADR 0142)
 - ✅ After a move the listings of a person show the new address: the gateway tells the indexers at every start (ADR 0143)
+- ✅ A return reaches a shop that has moved: the buyer learns its address from the arbiter of the deal (ADR 0144)
 - ✅ Claims after a deal is closed: the arbiters of the deal hear them, a ruling that is not paid is seen in the reputation (ADR 0138)
 - ✅ Tax in the deal: jurisdiction rates on the network, withholding at payout by proof, the tax goes to the treasury (ADR 0099), sealed for it by the proof itself (ADR 0134); several kinds with their own rates in one payout, hidden from the network (ADR 0135); the tax of a returned purchase comes back to the seller (ADR 0136)
 - ✅ Secret ballot: one passport — one vote, a vote cannot be linked to a person, the result comes at the deadline (ADR 0100)

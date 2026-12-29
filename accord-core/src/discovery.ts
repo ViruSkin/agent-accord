@@ -36,8 +36,8 @@ export function verifyInfo(raw: unknown): ParticipantInfo {
  * Get to know a participant by link: did, role, name. The card's signature is checked; from then on
  * all communication goes in signed messages from this did, so it cannot be impersonated.
  */
-export async function discover(url: string): Promise<ParticipantInfo> {
-  const res = await fetch(new URL(INFO_PATH, url), { keepalive: false });
+export async function discover(url: string, o: { signal?: AbortSignal } = {}): Promise<ParticipantInfo> {
+  const res = await fetch(new URL(INFO_PATH, url), { keepalive: false, ...o });
   if (!res.ok) throw new Error(`${url}: no Accord participant card (HTTP ${res.status})`);
   return verifyInfo(await res.json());
 }

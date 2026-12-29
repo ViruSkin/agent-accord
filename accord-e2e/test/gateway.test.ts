@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { Gateway, startGateway, ownerRequest } from '../../accord-gateway/src/index.ts';
 import { bringBack, commerceTools, returnsSection } from '../../accord-gateway/examples/commerce/purchase.ts';
 import { acceptReturnAtCounter, handOut } from '../../accord-node/examples/shop/shop-service.ts';
-import { proximityPair } from '../../accord-core/src/index.ts';
+import { createEnvelope, generateKeyPair, HttpChannel, MT_ARBITER_WHERE, proximityPair, request, type Json, type KeyPair } from '../../accord-core/src/index.ts';
 import { startWorld, REPO, CUR, type World } from '../src/world.ts';
 
 const order = JSON.parse(readFileSync(join(REPO('accord-agent'), 'examples/commerce/order.json'), 'utf8'));
@@ -159,8 +159,19 @@ describe('AI agent over MCP', () => {
     await approve((await call('accord_report', { agreement: id, event: 'received' })).confirmation);
     await waitFor(e => e.kind === 'escrow.closed' && e.data.agreement === id);
 
+    // the shop has moved since: the buyer finds it through the arbiter of the purchase
+    const old = w.shop.url, arb = w.arbiters[0]!, q0 = (gw.agent.deals.agreement(id)!.offer.terms as { arbiter_quotes: { id: string; issuer: string }[] }).arbiter_quotes.find(q => q.issuer === arb.a.did)!;
+    await w.shop.move();
+    expect(gw.agent.deals.urlOf(id, w.shop.node.did)).toBe(old + '/');
+    await w.shop.node.whereabouts.at(w.shop.url);
+    const nosy = generateKeyPair(), where = (k: KeyPair, body: Json) => request(new HttpChannel(arb.url), k, createEnvelope(k, { to: arb.a.did, type: MT_ARBITER_WHERE, body }), MT_ARBITER_WHERE);
+    await expect(where(nosy, { quote: q0.id, side: w.shop.node.did })).rejects.toThrow('no such quote');
+    expect((await where(gw.agent.keys, { quote: q0.id, side: nosy.did })).body).toEqual({ url: null });
+    expect(await gw.agent.deals.locate(id, nosy.did)).toBeNull();
+
     await expect(call('commerce_return', { agreement: id, items: [{ sku: 'another', quantity: 1 }] })).rejects.toThrow('accord_claim');
     const ret = await call('commerce_return', { agreement: id, items: [{ sku, quantity: 1 }] });
+    expect(gw.agent.deals.urlOf(id, w.shop.node.did)).toBe(w.shop.url);   // remembered
     expect(ret.summary).toMatchObject({ refund: { amount: price / 2, currency: CUR }, items: [{ sku, quantity: 1 }] });
     const rid = (await approve(ret.confirmation))!.data.result.return;
     if (!gw.agent.party!.myLines(rid).length) await waitFor(e => e.kind === 'escrow.opened' && e.data.agreement === rid);

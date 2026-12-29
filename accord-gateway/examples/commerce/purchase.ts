@@ -102,15 +102,16 @@ export function commerceTools(o: CommerceOptions) {
     async run(x) {
       const id = String(x.agreement) as HashId, items = x.items as ReturnItem[] | undefined, a = gw.agent.deals.agreement(id), did = a?.offer.roles.seller;
       if (!a || !did || a.offer.profile !== PROFILE) throw new Error('no such purchase');
-      const url = gw.agent.deals.urlOf(id, did);
-      if (!url) throw new Error('the shop\'s address is unknown');
+      const at = async () => { const url = await gw.agent.deals.locate(id, did); if (!url) throw new Error('the shop\'s address is unknown'); return { did, url }; };
+      let shop = await at();
       gw.agent.backTo(id);                                          // the money comes back to whoever paid: ourselves or our joint purse
       const goods = (await unseal((a.offer.terms as { goods: unknown }).goods as never, gw.agent.keys) as unknown as { items: { sku: string; title: string; quantity: number }[] }).items;
-      const bought = goods.map(g => ({ sku: g.sku, title: g.title, quantity: g.quantity })), shop = { did, url };
+      const bought = goods.map(g => ({ sku: g.sku, title: g.title, quantity: g.quantity }));
       const ask = () => askReturn(gw.agent, shop, id, items).catch(e => { throw new Error(`the shop did not arrange the return: ${(e as Error).message}. Bought: ${JSON.stringify(bought)}. If this is against its own rules, the person can make a claim: accord_claim`); });
       const terms = (o: ReturnOffer) => ({ refund: { amount: o.refund.amount, currency: o.refund.currency }, items: o.refund.items, bring_to: o.at, bring_within_hours: Math.floor(o.bring_ms / 3_600_000) }) as unknown as Json;
       const o1 = await ask(), names = o1.refund.items.map(i => `${bought.find(b => b.sku === i.sku)?.title ?? i.sku} × ${i.quantity}`).join(', ');
       return askHuman(gw, `Return ${names}: ${o1.refund.amount / 100} ${o1.refund.currency} back`, { agreement: id, shop: gw.who(did), ...terms(o1) as object, bought } as unknown as Json, async () => {
+        shop = await at();
         const now = await ask();                                    // the person may think longer than a quote lives
         if (canonicalString(terms(now)) !== canonicalString(terms(o1))) throw new Error('the shop\'s terms of the return have changed: ask again');
         const rid = await startReturn(gw.agent, shop, id, now, o.chain);
