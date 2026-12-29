@@ -51,7 +51,8 @@ export interface WorldOptions {
   audit?: boolean;
 }
 
-export interface Org { node: Node; url: string; server: Stoppable }
+export interface Org { node: Node; url: string; server: Stoppable;
+  /** The organization moves: nobody answers at the old address any more, the same service starts at a new one. */ move(): Promise<void> }
 
 export interface World {
   dir: string;
@@ -215,14 +216,23 @@ export async function startWorld(o: WorldOptions): Promise<World> {
 
   async function org(name: string, port: number | undefined, claims: Record<string, Json>, behaviorOf: (n: Node) => Parameters<typeof nodeServe>[3]): Promise<Org> {
     const node = await Node.init(d(name));
-    const server = nodeServe(node, port ?? 0, '127.0.0.1', behaviorOf(node)); stops.push(server);
+    const behavior = behaviorOf(node), server = nodeServe(node, port ?? 0, '127.0.0.1', behavior); stops.push(server);
     node.setConfig({ public_url: url(server), chain: { url: chain.url, chain: chain.chain } });
     parties.push(await node.connectChain(chain));
     await node.applyCredential(verifier.did, url(vs), claims);
     const decision = node.awaitCredential();                 // the passport will arrive by itself
     await approveLast();
     await decision;
-    return { node, url: url(server), server };
+    const o: Org = { node, url: url(server), server, async move() {
+      const free = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response() }), next = free.port!;
+      await free.stop(true);
+      this.server.stop(true);
+      node.setConfig({ public_url: `http://127.0.0.1:${next}` });
+      parties.push(await node.connectChain(chain));
+      this.server = nodeServe(node, next, '127.0.0.1', behavior); stops.push(this.server);
+      this.url = url(this.server);
+    } };
+    return o;
   }
 
   // the shop — at all indexers
