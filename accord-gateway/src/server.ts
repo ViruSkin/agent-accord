@@ -151,7 +151,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
   if (o.chain) await gw.connectChain(o.chain);
   base = `http://${srv.hostname}:${srv.port}`;
   gw.url = base;
-  gw.agent.whereabouts.at(base);
+  void gw.agent.whereabouts.at(base);
   void gw.agent.introduce(base);
   const purses = o.chain ? watchPurses(gw) : null, will = o.chain ? watchWill(gw) : null, claims = o.chain ? watchClaims(gw) : null;
   if (o.chain) { gw.agent.purses.online(base); await gw.devices.start(); }
