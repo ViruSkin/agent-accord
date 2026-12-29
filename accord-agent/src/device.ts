@@ -8,13 +8,13 @@ import { AccordError, HttpChannel, createEnvelope, handleLogGet, isSealed, reply
   MT_DEVICE_PAIR, MT_DEVICE_GRANT, MT_DEVICE_WATCH, MT_DEVICE_STATUS, MT_DEVICE_ANSWER, MT_DEVICE_HELLO, MT_DEVICE_PROBLEM,
   type DeviceMoney, type DeviceNeed, type DeviceOffer, type DevicePolicy, type DeviceQuestion, type DeviceSpend, type DeviceStatus, type NeedStatus,
   type Did, type Json, type MeetingToken, type MessageHandler, type ProximityLink, type StreamHandler, atTime, writeJson } from 'accord-core';
-import { factBy } from '../../accord-chain/src/index.ts';
+import { factBy, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { Agent, type PowerKit } from './agent.ts';
 
 /** Where to deliver: the owner's area and exact address (the latter goes only to the carrier, sealed). */
 export interface DevicePlace { zone: { lat_e6: number; lon_e6: number } | null; address: Record<string, Json> | null }
-/** What the owner gives the device; sent sealed. ref — the name of the allowance key the device gave out for it. */
-export interface DeviceGrant { name: string; policy: DevicePolicy; power: PowerKit; allowance: string; ref: string; place: DevicePlace }
+/** What the owner gives the device; sent sealed. ref — the name of the allowance key the device gave out for it; back — where the money comes back to, if it is from a joint purse (ADR 0149). */
+export interface DeviceGrant { name: string; policy: DevicePolicy; power: PowerKit; allowance: string; ref: string; place: DevicePlace; back?: ShieldedAddress }
 export interface OnBehalf { principal: Did; allowance: string }
 
 export interface PreparedOffer extends DeviceOffer {
@@ -318,7 +318,7 @@ export class Device {
         if (power?.power?.disclosures?.find(d => d.name === 'principal')?.value !== env.from) throw new AccordError('forbidden', 'the power of attorney is not from the owner');
         const mine = await this.agent.acceptPower(power).catch(e => { throw new AccordError('forbidden', (e as Error).message); });
         if (!mine) throw new AccordError('bad_request', 'this is not a power of attorney for this device');
-        this.agent.acceptAllowance(g.allowance, g.ref, env.from);
+        this.agent.acceptAllowance(g.allowance, g.ref, env.from, g.back);
         this.s.grant = g; this.save();
         await this.seen(() => this.agent.allowanceLeft(g.allowance) > 0);
         return replyTo(keys, env, { type: MT_DEVICE_GRANT, body: { ok: true } });

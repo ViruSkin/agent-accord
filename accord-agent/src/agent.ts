@@ -414,14 +414,17 @@ export class Agent {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
     return this.party.fact(escrow, 'principal', 'close');
   }
-  /** Representative: accept the allowance (the key is from allowanceKey with the same ref). */
-  acceptAllowance(escrow: string, ref: string, principal?: Did) {
+  /**
+   * Representative: accept the allowance (the key is from allowanceKey with the same ref).
+   * back — where its money comes back to, if not to the address in the principal's kit (their joint purse, ADR 0149).
+   */
+  acceptAllowance(escrow: string, ref: string, principal?: Did, back?: ShieldedAddress) {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
     this.party.bind(`allowance:${ref}`, escrow);
-    const all = this.allowancesHeldRaw(); all[escrow] = { ref, ...(principal ? { principal } : {}) };
+    const all = this.allowancesHeldRaw(); all[escrow] = { ref, ...(principal ? { principal } : {}), ...(back ? { back } : {}) };
     writeJson(join(this.dir, 'allowances-held.json'), all);
   }
-  private allowancesHeldRaw(): Record<string, { ref: string; principal?: Did }> { const f = join(this.dir, 'allowances-held.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; }
+  private allowancesHeldRaw(): Record<string, { ref: string; principal?: Did; back?: ShieldedAddress }> { const f = join(this.dir, 'allowances-held.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; }
   /** Allowances that principals opened to us: how much is left. */
   allowancesHeld(): { escrow: string; principal: Did | null; left: number }[] {
     return Object.entries(this.allowancesHeldRaw()).map(([escrow, a]) => ({ escrow, principal: a.principal ?? null, left: this.allowanceLeft(escrow) }));
@@ -461,13 +464,24 @@ export class Agent {
   /** Who pays in a deal we run: we ourselves, a principal from their allowance, or a joint purse (then refunds go to them too). */
   payer(o?: { principal: Did; allowance: string } | { purse: string; title: string; /** in whose name, under their power of attorney (an enterprise) */ principal?: Did }) {
     if (o && 'purse' in o) return { pay_to: this.purses.address(o.purse), as: (profile: string, role: string) => o.principal ? { principals: this.actingFor(o.principal, profile, role) } : {}, fund: (id: HashId, lines: LineTo[]) => { this.purses.use(o.purse, id, o.title); return this.deals.fund(id, lines); } };
-    const to = o ? this.principalPayTo(o.principal) : this.payTo();
+    const to = o ? this.allowanceBack(o) : this.payTo();
     if (!to) throw new Error('the principal\'s address is not known: a power of attorney kit is needed');
     return {
       pay_to: to,
       as: (profile: string, role: string) => o ? { principals: this.actingFor(o.principal, profile, role) } : {},
       fund: (id: HashId, lines: LineTo[]) => o ? this.payFromAllowance(o.allowance, id, lines.map((l, payout) => ({ ...l, payout }))) : this.deals.fund(id, lines),
     };
+  }
+
+  /**
+   * Where the money of an allowance comes back to: to whoever has put it in, as the network's line says (ADR 0149) — the principal or their joint
+   * purse. The line has a short address; the full one, with the key for the notes, is one we were given by the principal.
+   */
+  private allowanceBack(o: { principal: Did; allowance: string }): ShieldedAddress | null {
+    const held = this.allowancesHeldRaw(), kit = this.principalPayTo(o.principal);
+    const put = this.party?.deal(o.allowance)?.lines.find(l => l?.opening && this.paysUs(l.opening.recipient.owner))?.opening?.payer;
+    if (!put) return kit;
+    return [kit, ...Object.values(held).filter(h => h.principal === o.principal).map(h => h.back)].find(a => a?.owner === put.owner) ?? put;
   }
 
   // ---------- secret ballot (ADR 0100) ----------
