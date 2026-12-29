@@ -2,6 +2,7 @@
 // vote through their agents; the vote is secret, one passport — one vote; the result is a network event at the deadline.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(240_000);
+import { Agent } from '../../accord-agent/src/index.ts';
 import { startMediaWorld, type MediaWorld } from '../src/media-world.ts';
 
 let w: MediaWorld;
@@ -21,5 +22,27 @@ describe('secret ballot', () => {
     expect(await rita.ballot(id)).toMatchObject({ tally: [2, 0, 1], voted: 3, closed: false });
     expect((await closed).tally).toEqual([2, 0, 1]);                 // without new operations — a one-shot trigger of the deadline
     expect((await olga.ballot(id))!.closed).toBe(true);
+  });
+
+  test('a ballot for a circle with hidden votes: the organizer checks the passports, the agents reveal by themselves, also one that was off at the deadline', async () => {
+    const [org, ann, bob, eve] = await Promise.all(['Org', 'Ann', 'Bob', 'Eve'].map(n => w.person(n, 0, { passport: true })));
+    org.addAccreditor(w.accreditor.did, w.accreditorUrl);
+    const cards = await Promise.all([org, ann, bob].map(p => p.voterCard(['name'])));
+    expect(cards[1]!.disclosures.map(d => d.name)).toEqual(['name']);
+    const fits = (c: Record<string, unknown>) => ['Org', 'Ann', 'Bob'].includes(c.name as string), q = { title: 'Close the yard for cars?', options: ['yes', 'no'], revealMs: 60_000 };
+    await expect(org.openBallot({ ...q, closeAt: Date.now() + 40_000, circle: { cards: [...cards, await eve.voterCard(['name'])], fits } })).rejects.toThrow('not of this circle');
+    const id = await org.openBallot({ ...q, closeAt: Date.now() + 40_000, circle: { cards, fits } });
+    for (const [p, c] of [[org, 0], [ann, 1], [bob, 0]] as const) expect((await p.vote(id, c)).error).toBe(null);
+    expect((await ann.vote(id, 0)).error).toContain('already voted');
+    await expect(eve.vote(id, 0)).rejects.toThrow('not in the circle');
+    expect(await eve.ballot(id)).toMatchObject({ tally: [0, 0], voted: 3, hidden: true, unrevealed: 3, circle: 3, closed: false });
+    const over = new Promise<{ tally: number[]; unrevealed: number }>(r => { const off = org.onBallotClosed(e => { if (e.ballot === id) { off(); r(e); } }); });
+    // Bob's agent is off when the revealing begins
+    const revealing = new Promise<void>(r => { const off = org.party!.client.on(e => { if (e.kind === 'ballot' && e.ballot === id && e.state === 'reveal') { off(); r(); } }) as unknown as () => void; });
+    const dir = bob.dir; bob.close();
+    await revealing;
+    const again = await Agent.open(dir); await again.connectChain(w.chain);
+    expect(await over).toMatchObject({ tally: [2, 1], unrevealed: 0 });
+    again.close();
   });
 });

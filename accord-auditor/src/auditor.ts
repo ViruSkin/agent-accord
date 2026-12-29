@@ -4,10 +4,10 @@
 // An auditor is an organisation, so it is built on the node framework (accord-node): journal, passport, server.
 import { join } from 'node:path';
 import {
-  replyTo, AccordError, verifyWarrant, verifyEnvelope, openAuditShare, seal, recordId, MT_AUDIT_DISCLOSE, MT_AUDIT_TAGKEY, auditTagKey, networkSetOf, MT_AUDIT_SHARES, RT_AUDIT_DISCLOSED, readJson, writeJson,
+  replyTo, AccordError, verifyWarrant, verifyEnvelope, openAuditShare, seal, recordId, MT_AUDIT_DISCLOSE, MT_AUDIT_TAGKEY, auditTagKey, networkSetOf, MT_AUDIT_SHARES, RT_AUDIT_DISCLOSED, RT_COURT_ANNULLED, statusTag, verifyDocument, type Document, type HashId, readJson, writeJson,
   type Did, type Json, type MessageHandler, type Warrant,
 } from 'accord-core';
-import { auditCopies, auditContext, ChainClient } from '../../accord-chain/src/index.ts';
+import { auditCopies, auditConfig, auditContext, documentRevokeBody, ChainClient } from '../../accord-chain/src/index.ts';
 import { Node } from '../../accord-node/src/index.ts';
 import { inScope } from './disclose.ts';
 
@@ -77,9 +77,31 @@ export class Auditor {
   /** Tell the network about our rotations it has not recorded yet. A server does it on starting: the keys may have been rotated while it was off. */
   async announceKeys(): Promise<void> {
     if (!this.chainUrl || !this.keys.gen) return;
-    const { chain } = await (await fetch(new URL('/status', this.chainUrl))).json() as { chain: string };
-    const c = await ChainClient.connect(this.chainUrl, this.keys, chain);
+    const c = await this.client();
     try { if (networkSetOf(this.did) < this.keys.gen) await c.must('keys.rotate', {}); } finally { c.close(); }
+  }
+
+  private async client(): Promise<ChainClient> {
+    if (!this.chainUrl) throw new AccordError('unavailable', 'the auditor is not connected to the network');
+    const { chain } = await (await fetch(new URL('/status', this.chainUrl))).json() as { chain: string };
+    return ChainClient.connect(this.chainUrl, this.keys, chain);
+  }
+
+  /**
+   * A court annuls a document (spec 09 §Revocation, ADR 0160): the ruling has come into force, the issuer does not revoke it or no longer exists. Only a document that
+   * is under our jurisdiction by the will of its signers, and only if the network has us as a court there. In our journal — the case and the mark, not the document.
+   */
+  async annul(doc: Document, caseNo: string): Promise<HashId> {
+    const v = verifyDocument(doc, { now: new Date(doc?.issued_at) });   // an expired document can be annulled too
+    if (!v.ok) throw new AccordError('bad_request', `document: ${v.errors.join('; ')}`);
+    if (!caseNo.trim()) throw new AccordError('bad_request', 'the number of the case is required');
+    const c = await this.client();
+    try {
+      const j = (await auditConfig(this.chainUrl!))?.jurisdictions.find(x => x.code === doc.jurisdiction);
+      if (!j?.members.some(m => m.did === this.did && m.court === true)) throw new AccordError('forbidden', 'we are not a court of the jurisdiction of this document');
+      await c.must('document.revoke', documentRevokeBody(doc));
+    } finally { c.close(); }
+    return recordId(await this.node.log.append({ type: RT_COURT_ANNULLED, body: { tag: statusTag(doc), case: caseNo, at: new Date().toISOString() } }));
   }
 
   /** Disclosures recorded in the auditor's journal. */

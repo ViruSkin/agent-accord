@@ -179,7 +179,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   ];
   const arbitersList: World['arbiters'] = [];
   for (const [i, port] of [[1, P.arbiter], [2, P.arbiter2]] as [number, number | undefined][]) {
-    const a = await Arbiter.init(d(`arbiter${i}`), { name: `Arbiter No. ${i}`, tariff: arbiterTariffs[i - 1]! });
+    const a = await Arbiter.init(d(`arbiter${i}`), { dispute_answer_ms: 0, name: `Arbiter No. ${i}`, tariff: arbiterTariffs[i - 1]! });
     const s = arbiterServe(a, port ?? 0); stops.push(s);
     a.node.setConfig({ public_url: url(s) });
     parties.push(await a.node.connectChain(chain));
@@ -258,7 +258,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   // the first shop offers both delivery and pickup; the arbiter rules are shared with the prototype (tests switch require_arbiter)
   let view!: () => import('../../accord-core/src/index.ts').TrustView;
   const trust = () => view();
-  const shopOpts = Object.assign(Object.create(Object.assign(shopArbiterPolicy, { chains: [chain.did], policy })), { ...(o.tax ? { tax: o.tax } : {}), fulfillment: ['delivery', 'pickup'], returns: { days: 14, bring_ms: 8000 }, trust });
+  const shopOpts = Object.assign(Object.create(Object.assign(shopArbiterPolicy, { chains: [chain.did], policy })), { ...(o.tax ? { tax: o.tax } : {}), fulfillment: ['delivery', 'pickup'], returns: { days: 14, bring_ms: 8000, exchange_ms: 20_000, courier: { max: 40_000, pickup_ms: 40_000, carry_ms: 25_000, inspect_ms: 15_000 } }, trust });
   // it also sells abroad (ADR 0048): ships to Thailand and Kazakhstan only with a customs release
   const trustFeed = new TrustFeed(generateKeyPair(), { [accreditor.did]: url(as) }, { verifiers: true }); await trustFeed.start(); feeds.push(trustFeed);
   view = () => trustFeed.view;
@@ -285,7 +285,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
 
   // the delivery service
   const carrierData = json<CarrierFile>(join(REPO('accord-node'), 'examples/carrier/carrier.json'));
-  const carrier = await org('carrier', P.carrier, carrierData.organization_claims, n => ({ behavior: carrierBehavior(n, carrierData, Object.assign(carrierArbiterPolicy, { chains: [chain.did], policy, trust })) }));
+  const carrier = await org('carrier', P.carrier, carrierData.organization_claims, n => ({ behavior: carrierBehavior(n, carrierData, Object.assign(carrierArbiterPolicy, { chains: [chain.did], policy, trust, min_carry_ms: 0 })) }));
   await carrier.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
   await publishCard(carrier.node, indexers[0]!.ix.did, carrierData);
   for (const x of indexers) { await carrier.node.fetchSchemas(x.ix.did, x.url); await carrier.node.register(x.ix.did, carrierData.disclose); }

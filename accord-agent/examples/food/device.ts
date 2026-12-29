@@ -1,17 +1,20 @@
 // Restaurant food for a device agent (ADR 0110): a dish is found near the owner's home, the kitchen and a courier agree to one order
-// (profile food/v0, ADR 0038), and the device at the door receives the bag. The profile has no arbiter: an undelivered order pays back by itself.
+// (profile food/v0, ADR 0038), and the device at the door receives the bag. With arbiters given, the owner can dispute the order (ADR 0158).
 import { matchRecord, type Did, type Filter, type HashId, type Json } from 'accord-core';
 import type { Hit } from '../../src/index.ts';
 import { quoteKitchen, quoteCourier, orderFood, bags, type ChainRef } from './order.ts';
-import { bagHash, kitchenRole, type FoodTiming, type KitchenQuoteTerms } from './profile.ts';
+import { arbiterPayout, bagHash, kitchenRole, kitchensIn, type FoodTiming, type KitchenQuoteTerms } from './profile.ts';
 import type { DeviceService } from '../../src/device.ts';
+import type { TrustedArbiters } from '../../../accord-chain/src/index.ts';
+import { disputeKit } from '../dispute.ts';
 
 /** So many of the cheapest finds are asked for a quote. */
 const QUOTES = 3;
 
 /** want: { filters and/or text, quantity } — which dish and how many portions. */
-export const foodForDevice = (o: { chain: ChainRef; timing: FoodTiming; radius_m?: number }): DeviceService => ({
+export const foodForDevice = (o: { chain: ChainRef; timing: FoodTiming; radius_m?: number; arbiters?: TrustedArbiters }): DeviceService => ({
   name: 'food',
+  ...(o.arbiters ? { dispute: disputeKit('buyer', x => arbiterPayout(kitchensIn(x.roles), (x.terms as unknown as { timing: FoodTiming }).timing)) } : {}),
   async prepare({ agent, place }, want) {
     const { zone, address } = place, quantity = Number(want.quantity ?? 1);
     if (!zone || !address) throw new Error('the owner has not given a delivery address');
@@ -36,7 +39,7 @@ export const foodForDevice = (o: { chain: ChainRef; timing: FoodTiming; radius_m
       details: { kitchen: k.name, dish: dish(h).title, quantity, food: k.price.total, delivery: c.price, total } as unknown as Json,
       valid_until: Math.min(Date.parse(k.quote.expires_at), Date.parse(c.quote.expires_at)),
       matches: filters => !!matchRecord(h.schema.body, { v: 0, schema: h.schema.id, type: 'meals.dish', filters }, h.record),
-      async run(onBehalf) { return { agreement: await orderFood(agent, [k], c, { chain: o.chain, timing: o.timing, drop: { ...zone, note: Object.values(address).filter(x => typeof x === 'string').join(', ') }, onBehalf }) }; },
+      async run(onBehalf) { return { agreement: await orderFood(agent, [k], c, { chain: o.chain, timing: o.timing, ...(o.arbiters ? { arbiters: o.arbiters } : {}), drop: { ...zone, note: Object.values(address).filter(x => typeof x === 'string').join(', ') }, onBehalf }) }; },
     };
   },
   // at the door: a bag of our own kitchen, sealed with what was ordered

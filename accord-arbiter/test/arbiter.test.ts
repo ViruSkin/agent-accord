@@ -10,7 +10,7 @@ const chainKeys = { v: generateKeyPair(), acc: generateKeyPair(), id: generateKe
 const t0 = Date.now();
 const chainNode = new ChainNode({ dir: dir + 'chain', genesis: bindGenesis({ v: 0, chain: 't', ledger: chainKeys.id.did, time: t0, accreditors: [chainKeys.acc.did],
   accreditations: [{ subject: chainKeys.v.did, roles: ['validator'], until: t0 + 86_400_000 }], params: DEFAULT_PARAMS }), keys: chainKeys.v, port: 0 });
-const arb = await Arbiter.init(dir + 'arbiter', { tariff: { currency: 'XTS', brackets: [{ upto: 5000, fee: 100 }, { upto: 50_000, fee: 500 }, { upto: null, fee: 10_000 }] } });
+const arb = await Arbiter.init(dir + 'arbiter', { dispute_answer_ms: 0, tariff: { currency: 'XTS', brackets: [{ upto: 5000, fee: 100 }, { upto: 50_000, fee: 500 }, { upto: null, fee: 10_000 }] } });
 await arb.node.connectChain({ url: chainNode.url, chain: chainNode.state.chain });
 const srv = startServer(arb, 0);
 afterAll(async () => { srv.stop(true); arb.node.stopWatching(); chainNode.stop(); await shutdownZk(); rmSync(dir, { recursive: true, force: true }); });

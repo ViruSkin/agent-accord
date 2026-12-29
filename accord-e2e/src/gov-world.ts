@@ -16,6 +16,7 @@ import { Agency, publishServices, type Compose } from '../../accord-node/example
 import { Court } from '../../accord-node/examples/gov/court-service.ts';
 import type { AppealRules } from '../../accord-node/examples/gov/profile.ts';
 import type { GovService } from '../../accord-node/examples/gov/profile.ts';
+import { Auditor } from '../../accord-auditor/src/index.ts';
 import { Agent } from '../../accord-agent/src/index.ts';
 
 export const CUR = 'THB';
@@ -24,6 +25,7 @@ const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 const REPO = (n: string) => new URL(`../../${n}/`, import.meta.url).pathname;
 
 export interface GovWorld {
+  /** Members of the jurisdiction TH: a court and an authority that is not one (ADR 0160). */ judge: Auditor; authority: Auditor;
   dir: string; chain: { did: Did; url: string; chain: string }; trustedChains: { chain: Did; validators: Did[] }[];
   registry: Verifier; registryUrl: string; accreditor: Accreditor; accreditorUrl: string;
   indexer: { ix: Indexer; url: string };
@@ -53,10 +55,15 @@ export async function startGovWorld(o: { dir: string }): Promise<GovWorld> {
 
   const [validator, chainAccreditor, chainId, issuerKeys, reserveVerifier] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
   const YEAR = 365 * 86_400_000, t0 = Date.now();
-  const genesis = bindGenesis({ v: 0, chain: 'accord-gov', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
+  // the auditors of the jurisdiction TH: a court and an authority that is not one
+  const [judge, authority] = [await Auditor.init(d('judge'), { name: 'Central Administrative Court' }), await Auditor.init(d('authority'), { name: 'Revenue Department' })];
+  const auditUrl = new Map([judge, authority].map(a => { const s = nodeServe(a.node, 0, '127.0.0.1', { extra: a.handlers() }); stops.push(s); return [a.did, url(s)]; }));
+  const genesis = bindGenesis({ v: 0, chain: 'accord-gov',
+    audit: { jurisdictions: [{ code: 'TH', k: 2, currencies: [CUR], members: [judge, authority].map(a => ({ did: a.did, name: a.node.config().name ?? '', keyset: a.keys.keyset, url: auditUrl.get(a.did)!, ...(a === judge ? { court: true } : {}) })) }] }, ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
     accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier', 'reserve'], until: t0 + YEAR }],
     params: DEFAULT_PARAMS });
   const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
+  for (const a of [judge, authority]) a.useChain(chainNode.url);
   const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
   const trustedChains = [{ chain: chainId.did, validators: [validator.did] }];
   const rv = await ChainClient.connect(chain.url, reserveVerifier, chain.chain);
@@ -75,12 +82,12 @@ export async function startGovWorld(o: { dir: string }): Promise<GovWorld> {
 
   return {
     dir: o.dir, chain, trustedChains, registry, registryUrl: url(rs), accreditor, accreditorUrl: url(as), indexer: { ix, url: url(is) },
-    mint,
+    mint, judge, authority,
     async addAgency(name, c) {
       const node = await Node.init(d(name));
       await node.applyCredential(registry.did, url(rs), { legal_name: name, agency: c.kind }, 'organization');
       await node.awaitCredential();
-      const ag = new Agency(node, { chains: [chain.did], kind: c.kind, services: c.services, trust: feed, compose: c.compose, ...(c.auto ? { auto: true } : {}),
+      const ag = new Agency(node, { chains: [chain.did], kind: c.kind, services: c.services, trust: feed, compose: c.compose, jurisdiction: 'TH', ...(c.auto ? { auto: true } : {}),
         ...(c.court ? { court: { did: c.court.did, url: c.court.node.config().public_url as string } } : {}) });
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: ag.behavior(), extra: ag.handlers() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });

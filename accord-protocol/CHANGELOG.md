@@ -40,6 +40,12 @@
 - `arbiter.where` with `deal` and `acting`: also for the other sides, a principal and a member of a purse; `indexer.where` (spec 03, spec 06, ADR 0153).
 - Members of a joint purse act in an open deal: when they get the key of the role, `acting` for the arbiter (spec 01, 04, 06, ADR 0154).
 - A party shows the arbiter sealed parts of the deal: `data.opened` in `arbiter.evidence` (spec 06 §Disclosure to the arbiter, ADR 0155).
+- The time for an answer in a dispute: `answer` in the case (spec 06 §Dispute, ADR 0156).
+- Finding arbiters through an indexer: schema `arbiters`, record `arbiter.listing` (spec 06 §Finding arbiters, ADR 0157).
+- food/v0: an optional arbiter — `arbiters`, `arbiter_fee_cap`, `claim_ms` in the quotes, facts `received`, `received_k`, `carried`, `disputed` (ADR 0158).
+- Profiles `commerce/return-courier/v1` and `commerce/exchange/v1`: `returns.courier`, `returns.exchange_ms`, `by` and `items[].for` in the request for a return (ADR 0159).
+- A court annuls a document: the document field `jurisdiction`, `court` of a member in the genesis, record `court.annulled` (spec 09 §Revocation, spec 11, ADR 0160).
+- **Breaking:** ballots (spec 12 §Secret ballot, ADR 0161, 0162): `hidden`, `voters` in `vote.open`, `commit` in `vote.cast`, the operation `vote.reveal`; the event `ballot` has `state` and `unrevealed`; the state has a leaf `circle`.
 - One-time blind tokens (ADR 0114): spec 09 §One-time tokens.
 - hire/v0: a job board (ADR 0126) — anonymous candidate cards, invitations; record `jobs.rules`, messages `jobs.*`; the application field `card`. **Breaking:** schema `jobs` 0.2 —
   `requires` of a vacancy is a list `{ type, fields, match }`, a required `status`, new `employment` and `text`.

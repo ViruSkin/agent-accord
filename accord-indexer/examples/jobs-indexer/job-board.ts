@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, answerTokens, isDid, isSealed, readJson, replyTo, statusTag, tokenKey, tokenValid, verifyCredentialBundle, writeJson, type Did, type Envelope, type Json, type MessageHandler, type Sealed, type StreamHandler, type TokenAnswer } from 'accord-core';
-import { documentRevocation, type Party } from '../../../accord-chain/src/index.ts';
+import { documentRevocation, revokes, type Party } from '../../../accord-chain/src/index.ts';
 import type { Indexer } from '../../src/index.ts';
 import { MT_JOBS as MT, RT_JOB_RULES, RT_VACANCY, cardChallenge, cardMatches, checkShown, signedCardErrors, type CardQuery, type JobRules, type SignedCard } from '../../../accord-agent/examples/hire/profile.ts';
 
@@ -36,7 +36,7 @@ export class JobBoard {
       if (e.kind !== 'document' || e.state !== 'revoked') return;
       for (const [did, p] of Object.entries(this.cards) as [Did, Placed][]) for (const d of p.card.documents) {
         const doc = d.presentation.document;
-        if (!p.down && statusTag(doc) === e.tag && doc.sigs.some(s => s.by === e.by)) this.takeDown(did, `${doc.type} is revoked`);
+        void revokes(this.party.client, e, doc).then(yes => { if (yes && this.cards[did] === p && !p.down) this.takeDown(did, `${doc.type} is revoked`); });
       }
     });
   }

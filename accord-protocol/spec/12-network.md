@@ -78,8 +78,9 @@ code — is part of executing the block.
 | `shield.escrow.move` | a role key in the destination deal | line move (§Line move) |
 | `shield.escrow.spend` | a role key in the destination deal | spending by power of attorney (§Spending by power of attorney) |
 | `tax.rate` `{ currency, rates, treasury }` | the tax authority of the currency's jurisdiction | the rates of tax in a deal (§Tax in deal) |
-| `vote.open` `{ ballot, title, options, close_at }` | anyone (the organizer) | open a ballot (§Secret ballot) |
-| `vote.cast` `{ ballot, choice, proof, inputs }` | a one-time key | a secret vote (§Secret ballot) |
+| `vote.open` `{ ballot, title, options, close_at, hidden?, voters? }` | anyone (the organizer) | open a ballot (§Secret ballot) |
+| `vote.cast` `{ ballot, choice \| commit, proof, inputs }` | a one-time key | a secret vote (§Secret ballot) |
+| `vote.reveal` `{ ballot, nf, choice, salt }` | a one-time key | open a hidden vote after the deadline (§Secret ballot) |
 | `shield.move.out` | a one-time key (into a deal — a role key of the destination) | hidden move, back to oneself after the deadline (§Hidden move) |
 | `review.ticket` `{ escrow, role, subject_role, subject, link, secret_hash }` | a role key | a ticket for a hidden review (§Review tickets) |
 | `group.open` `{ group, min, max, decide_at, target?, currency? }` | organizer (passport) | open a threshold group (§Groups) |
@@ -666,9 +667,19 @@ vote, and nobody sees who voted how, including the network and the organizer.
   SHA-256(`"accord/vote/v1\n"` ‖ id), `msg` = the field of SHA-256(`"accord/vote/v1\n"` ‖ id ‖ `"\n"` ‖ choice) — a vote
   cannot be switched to another option; `root` is a valid root of the list. The network MUST reject a repeated tag `nf` in the
   same ballot and a vote after the deadline. The key's limit is not spent on a vote: the tag limits it.
-- At the deadline (a one-shot trigger) the ballot closes: the `ballot` event with the result goes to all subscribers.
-- Deferred: votes hidden until the deadline (commitment and reveal), a circle of voters narrower than all passports of the
-  network (residents of a district, owners of securities), voting by power of attorney.
+- At the deadline (a one-shot trigger) the ballot closes: the `ballot` event with the result (`state: "closed"`) goes to all subscribers.
+- **Hidden votes** (ADR 0161): `hidden: { reveal_ms }` in `vote.open`, up to 30 days.
+  - `vote.cast` has `commit` instead of `choice`: the field of SHA-256(`"accord/vote-commit/v1\n"` ‖ id ‖ `"\n"` ‖ choice ‖ `"\n"` ‖ salt), where the salt is a random field element;
+    `msg` = the field of SHA-256(`"accord/vote-hidden/v1\n"` ‖ id ‖ `"\n"` ‖ commit). An open choice in such a ballot MUST be rejected, and the other way round.
+  - After `close_at` no more votes are taken and the `ballot` event with `state: "reveal"` goes to all; `reveal_until` is the time of that block + `reveal_ms`.
+  - `vote.reveal { ballot, nf, choice, salt }` is taken only then, once per vote and only if it fits the commitment. Any key may sign it and no limit is spent. The voter's wallet MUST write the opening down before it sends the
+    vote and SHOULD reveal at the event, from a new one-time key, also after a restart.
+  - The ballot closes when all votes are revealed or at `reveal_until`. `unrevealed` in the event is how many votes are not counted.
+- **A ballot for a circle** (ADR 0162): `voters` in `vote.open` — from 3 to 5000 different leaves of the network's anonymous list. The network MUST reject a leaf that is not in the list now. It makes a tree of the same depth over them in
+  the given order; `root` of a vote MUST be the root of this tree, everything else is as usual.
+  - The organizer finds the leaf of a person by their passport: `["enrolled", "<verifier>#<passport id>"]`, then `["member", index]`. It MUST check the passports shown to it (section 09) and SHOULD sort the leaves.
+  - The list is visible to everyone while the ballot is open (`["circle", id]`), its root and size remain. Who has voted is not visible.
+- Deferred: a circle larger than 5000, a circle by securities, voting by power of attorney.
 
 ## Common facts (ADR 0112)
 One event may matter to many deals while the one who knows it is a party to none of them. Such a participant posts it on
@@ -862,7 +873,8 @@ how an implementation stores data, and it makes it possible to prove a single le
 | `["holding", issuing party#tag]` | `{ holder, hops, max, issuer, at }` |
 | `["doc_revoked", tag, who]` | the time a document was revoked (by the network's clock) |
 | `["pool"]` | `{ size, frontier, root, supply }` — the note tree |
-| `["ballot", id]` | a ballot: `{ organizer, title, options, opened_at, close_at, tally, nfs, closed }` |
+| `["ballot", id]` | a ballot: `{ organizer, title, options, opened_at, close_at, tally, nfs, closed, hidden?: { reveal_ms, reveal_until, sealed, left }, circle?: { root, size } }` |
+| `["circle", id]` | the leaves of the voters of an open ballot for a circle |
 | `["tax"]` | the rates of tax in a deal `[{ currency, rates, owner, key_cm, key, treasury, by, at }]`; while there are no rates there is no leaf |
 | `["pool_root", root]` | `true` — a root the note tree has had |
 | `["nullifier", nullifier]` | `true` |

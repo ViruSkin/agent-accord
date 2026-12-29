@@ -102,6 +102,24 @@ describe('3. revocation', () => {
   });
 });
 
+describe('3b. a court annuls a document (ADR 0160)', () => {
+  test('the agency does not revoke the act — the court of its jurisdiction does: everybody learns at once, the permit issued by it falls too; another authority cannot', async () => {
+    await quiet();
+    const act = await obtain(fire, fireAct), fresh = await obtain(health, permit);
+    expect(act.doc.document.jurisdiction).toBe('TH');
+    const show = () => checkPresented(bank, me.documents.present(act.doc.document.id, ['result']), me.did, { type: 'gov.act.fire', agency: 'fire', chain: w.chain });
+    expect((await show()).fields.result).toBe('passed');
+    await expect(w.authority.annul(act.doc.document, 'A-1')).rejects.toThrow('not a court');
+    const { jurisdiction: _, ...without } = act.doc.document;
+    await expect(w.judge.annul(without as Document, 'A-1')).rejects.toThrow('signature');       // the jurisdiction is signed
+    const heard = new Promise<string[]>(r => { const got: string[] = []; onRevoked(bank, () => [act.doc.document, fresh.doc.document], (d, by) => { got.push(`${d.type} ${by === w.judge.did ? 'court' : by === health.did ? 'health' : by}`); if (got.length === 2) r(got.sort()); }); });
+    await w.judge.annul(act.doc.document, 'A-1');
+    expect(await heard).toEqual(['gov.act.fire court', 'gov.permit.food health']);
+    await expect(show()).rejects.toThrow('revoked');
+    expect((await w.judge.node.log.list()).filter(r => r.type === 'court.annulled').map(r => (r.body as { case: string }).case)).toEqual(['A-1']);
+  });
+});
+
 describe('4. deadlines and refusal', () => {
   test('the agency missed the statutory deadline — the fee came back by itself, there is no document', async () => {
     await quiet();

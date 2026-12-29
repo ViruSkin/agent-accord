@@ -89,7 +89,7 @@ export async function startTaxiWorld(o: { dir: string; policy: TaxiPolicy }): Pr
 
   // the arbiter: a stake in the network in favor of the accreditor, accreditation
   accreditor.setConfig({ chain, arbiter_min_stake: { amount: 100_000, currency: CUR } });
-  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Taxi Arbitration Court', tariff: TAXI_ARBITER_TARIFF });
+  const arbiter = await Arbiter.init(d('arbiter'), { dispute_answer_ms: 0, name: 'Taxi Arbitration Court', tariff: TAXI_ARBITER_TARIFF });
   const ars = arbiterServe(arbiter, 0); stops.push(ars);
   arbiter.node.setConfig({ public_url: url(ars) });
   parties.push(await arbiter.node.connectChain(chain));

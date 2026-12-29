@@ -29,7 +29,7 @@ export type TxType =
   | 'will.open' | 'will.change' | 'will.alive' | 'will.due' | 'will.hand' | 'will.take'   // inheritance (ADR 0133)
   | 'purse.open' | 'purse.change'                     // joint purse: members, rules and their change by votes (ADR 0127)
   | 'tax.rate'    // a jurisdiction's tax rate for a currency (ADR 0099)
-  | 'vote.open' | 'vote.cast';   // secret ballot (ADR 0100)   // shielded wallets
+  | 'vote.open' | 'vote.cast' | 'vote.reveal';   // secret ballot (ADR 0100)   // shielded wallets
 
 export interface UnsignedTx {
   v: 0;

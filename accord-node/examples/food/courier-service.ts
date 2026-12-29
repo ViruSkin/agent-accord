@@ -3,17 +3,19 @@
 // the near channel under this bag (delivered_k). Only the courier sees the address.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, unseal, AccordError, replyTo, request, createEnvelope, type Did, type Json, type HashId, type MessageHandler, type ProximityLink, type TrustView, writeJson } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
+import { seal, unseal, AccordError, replyTo, request, createEnvelope, type Did, type Json, type HashId, type MessageHandler, type ProximityLink, type TrustView, type ArbiterFeeCap, writeJson, withoutSeat } from 'accord-core';
+import { seatOf, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, MAX_KITCHENS, latePayout, foodPlan, samePlan, myRole, kitchensIn, kitchenRole, bagHash, ev,
+import { PROFILE, MAX_KITCHENS, latePayout, foodPlan, samePlan, checkArbiter, arbiterPayout, DEFAULT_CLAIM_MS, DEFAULT_FEE_CAP, myRole, kitchensIn, kitchenRole, bagHash, ev,
   type Bag, type Geo, type Money, type CourierQuoteTerms, type FoodPayment, type FoodTiming } from './profile.ts';
 
 export interface CourierOptions {
   chains: Did[];
   /** Accept orders by power of attorney (ADR 0096): whose passports we trust. */
   trust?: () => TrustView;
+  /** Arbiters we trust with a dispute (ADR 0158); without them the order goes without one. claim_ms — how long we wait for the buyer's objections. */
+  arbiters?: Did[]; arbiter_fee_cap?: ArbiterFeeCap; claim_ms?: number;
   location: Geo; radius_m: number;
   /** Price: per ride and per kitchen on the way. */
   base: Money; per_pickup: Money;
@@ -42,7 +44,8 @@ export class Courier {
         const n = Number(((req.body ?? {}) as { pickups?: unknown }).pickups);
         if (!Number.isSafeInteger(n) || n < 1 || n > MAX_KITCHENS) throw new AccordError('bad_request', `{ pickups 1..${MAX_KITCHENS} }`);
         const terms: CourierQuoteTerms = { pickups: n, price: await seal(this.price(n) as unknown as Json, [req.from, this.did]) as unknown as Json,
-          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(), ride_ms: this.opts.ride_ms,
+          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(),
+          ...(this.opts.arbiters?.length ? { arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, claim_ms: this.opts.claim_ms ?? DEFAULT_CLAIM_MS } : {}), ride_ms: this.opts.ride_ms,
           ...(this.opts.late_fee ? { late_fee: await seal(this.opts.late_fee as unknown as Json, [req.from, this.did]) as unknown as Json } : {}) };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
@@ -61,7 +64,9 @@ export class Courier {
         if (timing.promise_ms !== undefined && (!this.opts.late_fee || timing.promise_ms - timing.ready_ms < this.opts.ride_ms || timing.promise_ms > timing.deliver_ms)) throw new AccordError('forbidden', 'we do not promise this time');
         const price = await unseal(qt.price as never, this.node.keys) as unknown as Money;
         if (p.currency !== price.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
-        if (!samePlan(p.plan, foodPlan(k, timing))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        let seat;
+        try { seat = checkArbiter(offer, this.opts.arbiters ?? [], this.opts.claim_ms ?? DEFAULT_CLAIM_MS); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
+        if (!samePlan(seat ? withoutSeat(p.plan) : p.plan, foodPlan(k, timing, !!seat))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.courier !== qt.deal_key || JSON.stringify(p.pay_to?.courier) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
         const urls = t.kitchen_urls as Record<string, string> | undefined;
         if (!urls || Array.from({ length: k }, (_, i) => kitchenRole(i)).some(r => typeof urls[r] !== 'string')) throw new AccordError('forbidden', 'addresses of all kitchens are required');
@@ -82,6 +87,11 @@ export class Courier {
             const p = (offer.terms as unknown as { payment: FoodPayment }).payment;
             const r = await this.node.deposit(e.escrow as HashId, 'courier', p.currency, [{ payout: latePayout(k), cap: this.opts.late_fee.amount, to: p.pay_to.buyer! }]).catch(err => ({ ok: false, error: (err as Error).message }));
             if (!r.ok) { this.opts.log?.(`order ${e.escrow}: discount deposit not made — not confirming`); return; }
+          }
+          const seat = seatOf(offer), fee = arbiterPayout(kitchensIn(offer.roles), (offer.terms as unknown as { timing: FoodTiming }).timing);
+          if (seat && !this.node.hasFact(e.escrow, 'accepted', 'courier') && !this.node.hasLine(e.escrow, fee, 'courier')) {   // the loser of a dispute pays the arbiter
+            const r = await this.node.deposit(e.escrow as HashId, 'courier', seat.fee.currency, [{ payout: fee, cap: seat.fee.amount, to: seat.pay_to }]).catch(err => ({ ok: false, error: (err as Error).message }));
+            if (!r.ok) { this.opts.log?.(`order ${e.escrow}: the arbiter's fee is not deposited — not confirming`); return; }
           }
           if (this.node.hasFact(e.escrow, 'accepted', 'courier')) return;
           if (!this.online) { this.opts.log?.(`order ${e.escrow}: off duty — not confirming`); return; }

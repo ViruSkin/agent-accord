@@ -1,5 +1,5 @@
 // The world of the "food delivery" sphere (ADR 0038): an accreditor, a registry of kitchens and couriers, an Accord network, a food indexer, kitchens with
-// menus, couriers, buyers. There is no arbiter in v0.
+// menus, couriers, buyers; with arbiter: true — an arbiter everybody trusts (ADR 0158).
 import { rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, generateKeyPair, TrustFeed, type Did, type Json } from '../../accord-core/src/index.ts';
@@ -16,6 +16,7 @@ import { Kitchen, publishMenu, type Dish } from '../../accord-node/examples/food
 import { Courier, publishCourier } from '../../accord-node/examples/food/courier-service.ts';
 import type { Cuisine, Geo, Money } from '../../accord-node/examples/food/profile.ts';
 import { Agent } from '../../accord-agent/src/index.ts';
+import { Arbiter, startServer as arbiterServe } from '../../accord-arbiter/src/index.ts';
 
 export const CUR = 'THB';
 type Stoppable = { stop(force?: boolean): void; port: number | undefined };
@@ -23,6 +24,7 @@ const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 const REPO = (n: string) => new URL(`../../${n}/`, import.meta.url).pathname;
 
 export interface FoodWorld {
+  arbiter: Arbiter | null; arbiters: { trusted: { did: Did; url: string }[] };
   dir: string; chain: { did: Did; url: string; chain: string }; trustedChains: { chain: Did; validators: Did[] }[];
   registry: Verifier; registryUrl: string; accreditor: Accreditor; accreditorUrl: string;
   indexer: { ix: Indexer; url: string };
@@ -33,7 +35,7 @@ export interface FoodWorld {
   stop(): void;
 }
 
-export async function startFoodWorld(o: { dir: string }): Promise<FoodWorld> {
+export async function startFoodWorld(o: { dir: string; arbiter?: boolean; claim_ms?: number }): Promise<FoodWorld> {
   rmSync(o.dir, { recursive: true, force: true });
   mkdirSync(o.dir, { recursive: true });
   const stops: Stoppable[] = [], parties: Party[] = [], agents: Agent[] = [], feeds: TrustFeed[] = [];
@@ -66,23 +68,39 @@ export async function startFoodWorld(o: { dir: string }): Promise<FoodWorld> {
   const feed = new TrustFeed(generateKeyPair(), { [accreditor.did]: url(as) }, { verifiers: true });
   await feed.start(); feeds.push(feed);
 
+  let arbiter: Arbiter | null = null;
+  if (o.arbiter) {
+    accreditor.setConfig({ chain, arbiter_min_stake: { amount: 100_000, currency: CUR } });
+    arbiter = await Arbiter.init(d('arbiter'), { dispute_answer_ms: 0, name: 'Food Disputes', tariff: { currency: CUR, brackets: [{ upto: 1_000_00, fee: 10_00 }, { upto: null, fee: 100_00 }] } });
+    const s = arbiterServe(arbiter, 0); stops.push(s);
+    arbiter.node.setConfig({ public_url: url(s) });
+    parties.push(await arbiter.node.connectChain(chain));
+    await issuer.client.must('issue', { to: arbiter.did, currency: CUR, amount: 100_000 });
+    await arbiter.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake: 100_000, currency: CUR, name: 'Food Disputes' });
+    const decided = arbiter.awaitAccreditation();
+    await accreditor.approve(accreditor.applications().find(p => p.verifier === arbiter!.did)!.id);
+    await decided;
+  }
+  const rules = arbiter ? { arbiters: [arbiter.did], ...(o.claim_ms ? { claim_ms: o.claim_ms } : {}) } : {};
+
   const schema = JSON.parse(readFileSync(join(REPO('accord-indexer'), 'examples/meals-indexer/schema.json'), 'utf8')) as Json;
   const ix = await Indexer.init(d('indexer'), [schema as never], { accreditors: { [accreditor.did]: url(as) }, required_claims: [], require_credential: ['organization', 'person'], chains: trustedChains });
   const is = await ixServe(ix, 0); stops.push(is);
 
   return {
     dir: o.dir, chain, trustedChains, registry, registryUrl: url(rs), accreditor, accreditorUrl: url(as), indexer: { ix, url: url(is) },
-    mint,
+    mint, arbiter, arbiters: { get trusted() { return feed.arbiters(); } },
     async addKitchen(name, c) {
       const node = await Node.init(d(name));
       await node.applyCredential(registry.did, url(rs), { legal_name: name, food_license: c.license }, 'organization');
       await node.awaitCredential();
-      const k = new Kitchen(node, { chains: [chain.did], trust: () => feed.view, menu: c.menu, location: c.location, cook_ms: c.cook_ms });
+      const k = new Kitchen(node, { chains: [chain.did], trust: () => feed.view, ...rules, menu: c.menu, location: c.location, cook_ms: c.cook_ms });
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: k.behavior(), extra: k.handlers() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));
       await node.fetchSchemas(ix.did, url(is));
       await publishMenu(k, ix.did, { name, cuisine: c.cuisine });
+      if (arbiter) { await mint(node.payTo(), 1_000_00); await node.party!.wallet.waitBalance(CUR, 1_000_00); }   // for the arbiter's fee
       await node.register(ix.did, ['organization', 'legal_name']);
       return k;
     },
@@ -90,14 +108,14 @@ export async function startFoodWorld(o: { dir: string }): Promise<FoodWorld> {
       const node = await Node.init(d(name));
       await node.applyCredential(registry.did, url(rs), { name, document: { country: 'TH', number: `courier-${name}` } }, 'person');
       await node.awaitCredential();
-      const cr = new Courier(node, { chains: [chain.did], trust: () => feed.view, location: c.location, radius_m: 10_000, base: c.base, per_pickup: c.per_pickup, ride_ms: c.ride_ms, ...(c.late_fee ? { late_fee: c.late_fee } : {}) });
+      const cr = new Courier(node, { chains: [chain.did], trust: () => feed.view, ...rules, location: c.location, radius_m: 10_000, base: c.base, per_pickup: c.per_pickup, ride_ms: c.ride_ms, ...(c.late_fee ? { late_fee: c.late_fee } : {}) });
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: cr.behavior(), extra: cr.handlers() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));
       await node.fetchSchemas(ix.did, url(is));
       await publishCourier(cr, ix.did, name);
       // the deposit for the late delivery discount comes from the courier's own money
-      if (c.late_fee) { await mint(node.payTo(), 1_000_00); await node.party!.wallet.waitBalance(CUR, 1_000_00); }
+      if (c.late_fee || arbiter) { await mint(node.payTo(), 1_000_00); await node.party!.wallet.waitBalance(CUR, 1_000_00); }
       await node.register(ix.did, ['human']);
       return cr;
     },

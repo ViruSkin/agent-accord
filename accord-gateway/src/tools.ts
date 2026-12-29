@@ -184,6 +184,12 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
       },
     },
     {
+      name: 'accord_find_arbiters', title: 'Find arbiters',
+      description: 'Arbiters listed at the person\'s indexers that their accreditors have accredited: fees, what they judge, languages. For choosing whom to trust with a dispute; an indexer cannot add an arbiter nobody has accredited.',
+      input: z.object({ currency: z.string(), amount: z.number().int().positive().optional().describe('deal amount in minor units: the fee for it'), profile: z.string().optional().describe('profile of the deal, e.g. commerce/v1'), language: z.string().optional(), country: z.string().optional(), text: z.string().optional() }),
+      async run(x) { return await a.findArbiters(x as unknown as Parameters<typeof a.findArbiters>[0]) as unknown as Json; },
+    },
+    {
       name: 'accord_show_arbiter', title: 'Show the arbiter sealed parts of a deal',
       description: 'In an open dispute: the arbiter does not see the sealed terms of the deal (goods, prices, an address…) until a party shows them. parts — their names in the terms (accord_deals) or in the quotes; only what the dispute is about. Nobody else sees them, and the arbiter can check that this is what everybody has signed. The person confirms it.',
       input: z.object({ agreement: z.string(), parts: z.array(z.string()).min(1).max(20), text: z.string().describe('what this shows, in the person\'s words') }),
@@ -365,15 +371,27 @@ function voteTools(gw: Gateway): Tool[] {
   const a = gw.agent;
   return [{
     name: 'accord_ballot_open', title: 'Open a ballot',
-    description: 'Open a secret ballot on the network: a question, 2–20 options, a duration in hours. Every person with a passport in the network\'s membership list can vote, one vote each; nobody can see who voted how. The person confirms it. The result is the ballot id: send it to the voters.',
-    input: z.object({ title: z.string(), options: z.array(z.string()).min(2).max(20), hours: z.number().positive().max(24 * 90) }),
+    description: 'Open a secret ballot on the network: a question, 2–20 options, a duration in hours. Every person with a passport in the network\'s membership list can vote, one vote each; nobody can see who voted how. hidden_hours — the votes are hidden until the end and then revealed by the voters\' agents during these hours (an agent that is off all that time loses its vote). circle — only these people vote: their cards (accord_voter_card) and what a passport claim must say; who may vote is visible to everyone, who has voted is not. The person confirms it. The result is the ballot id: send it to the voters.',
+    input: z.object({ title: z.string(), options: z.array(z.string()).min(2).max(20), hours: z.number().positive().max(24 * 90), hidden_hours: z.number().positive().max(24 * 30).optional(),
+      circle: z.object({ cards: z.array(z.record(z.string(), z.any())).min(3).max(5000), claim: z.string(), value: z.union([z.string(), z.number(), z.boolean()]) }).optional() }),
     async run(x) {
-      const o = { title: String(x.title), options: x.options as string[], closeAt: Date.now() + Number(x.hours) * 3_600_000 };
-      return askHuman(gw, `Ballot "${o.title}": ${o.options.join(' / ')}, until ${new Date(o.closeAt).toISOString().slice(0, 16)}`, o as unknown as Json, async () => ({ ballot: await a.openBallot(o) }) as unknown as Json);
+      const o = { title: String(x.title), options: x.options as string[], closeAt: Date.now() + Number(x.hours) * 3_600_000, ...(x.hidden_hours ? { revealMs: Math.round(Number(x.hidden_hours) * 3_600_000) } : {}) };
+      const c = x.circle as { cards: never[]; claim: string; value: Json } | undefined;
+      return askHuman(gw, `Ballot "${o.title}": ${o.options.join(' / ')}, until ${new Date(o.closeAt).toISOString().slice(0, 16)}${o.revealMs ? ', votes hidden until then' : ''}${c ? `, only for ${c.cards.length} people whose passport says ${c.claim}: ${c.value}` : ''}`,
+        { ...o, ...(c ? { circle: { people: c.cards.length, claim: c.claim, value: c.value } } : {}) } as unknown as Json,
+        async () => ({ ballot: await a.openBallot({ ...o, ...(c ? { circle: { cards: c.cards, fits: claims => claims[c.claim] === c.value } } : {}) }) }) as unknown as Json);
+    },
+  }, {
+    name: 'accord_voter_card', title: 'Card for a ballot',
+    description: 'For a ballot that is only for a circle of people (residents of a district, members of a club): the person\'s passport with only the claims the organizer asks for. Send the result to the organizer. The person confirms it.',
+    input: z.object({ claims: z.array(z.string()).min(1).max(5) }),
+    async run(x) {
+      const claims = x.claims as string[];
+      return askHuman(gw, `Show the organizer of a ballot from your passport: ${claims.join(', ')}`, { claims } as unknown as Json, async () => ({ card: await a.voterCard(claims) }) as unknown as Json);
     },
   }, {
     name: 'accord_ballot', title: 'Ballot',
-    description: 'The question, the options, how many people have voted and the votes for each option; whether it is closed (the result is final).',
+    description: 'The question, the options, how many people have voted and the votes for each option; whether it is closed (the result is final). hidden — the votes are not visible until the end; unrevealed — how many hidden votes are not known. circle — how many people may vote, null — anyone with a passport.',
     input: z.object({ ballot: z.string() }),
     async run(x) { const b = await a.ballot(String(x.ballot)); if (!b) throw new Error('no such ballot'); return b as unknown as Json; },
   }, {

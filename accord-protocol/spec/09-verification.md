@@ -208,12 +208,14 @@ holder. The core does not know the kind of document: the kind and fields are set
 (section 03).
 
 ```
-{ v: 0, id, type, schema, holder, issued_at, expires_at, digests, uses, transfers, sigs: [{ by, sig }] }
+{ v: 0, id, type, schema, holder, issued_at, expires_at, digests, uses, transfers, jurisdiction?, sigs: [{ by, sig }] }
 ```
 
 - `type` — the document kind from the issuer's schema; `schema` — the schema id or null.
 - `digests` — salted hashes of the fields, as in a passport: `H({ salt, name, value })`, sorted, and there MAY be
   decoys.
+- `jurisdiction` — the code of a jurisdiction of the network (section 11) whose courts may annul the document (§Revocation); absent — only the signers
+  revoke it. It is signed like the other fields.
 - `uses` — `{ count, interval_ms }` or null: how many times the document can be used and the minimum interval between
   uses.
 - **Signatures in order.** Signature i is over
@@ -269,8 +271,10 @@ holder. The core does not know the kind of document: the kind and fields are set
 - **Revocation (ADR 0039).** The status tag is `H({ document: H(<fields without sigs>), status: true })`. A signer of
   the document revokes it with the network transaction `document.revoke { tag }` (section 12). The network stores who
   revoked it; without the document the tag cannot be linked to it.
-  - A document is revoked if the network has a revocation under its tag **from one of the signers**. Someone else's
-    revocation under the same tag means nothing.
+  - A document is revoked if the network has a revocation under its tag **from one of the signers or from a court of the
+    document's `jurisdiction`** (a member with `court: true` in the network's genesis, section 11, ADR 0160). Someone else's
+    revocation under the same tag means nothing. The network accepts them all: it does not know the document.
+  - A court annuls a document by a ruling that is in force and SHOULD append `court.annulled { tag, case, at }` to its journal. It MUST NOT put the document there.
   - The verifying party MUST check for a revocation in the network at the moment of presentation (`/revocations`) if the
     rules of the sphere or its own require it. Whoever relies on the document for longer (issued its own document on it,
     keeps an account open) MUST learn of a revocation from the `document` event in its network subscription, not by
@@ -283,7 +287,7 @@ holder. The core does not know the kind of document: the kind and fields are set
 - **Collection by the holder.** The message `accord.document.fetch` from the holder to the issuer. The response
   `accord.documents` is the holder's documents, sealed for the holder.
 - **Tags are not secret.** Anyone who has seen a document can compute its use, revocation and holding tags. So a revocation counts
-  only if made by one of the signers, a registration of the holder only if made by the issuing party, and a use is recorded with
+  only if made by one of the signers or a court of its jurisdiction, a registration of the holder only if made by the issuing party, and a use is recorded with
   who made it: a use by someone other than the party the document is shown to is a matter for the issuer, not a used document.
 - **A holder proof MUST name whom it is for** (`for`); one without it, or for another party, MUST be rejected. In person it is made
   for a fresh challenge.
@@ -335,4 +339,3 @@ them and cannot tell whom it gave it to. A VOPRF, RFC 9497, suite `ristretto255-
 - One person — several passports from different verifiers.
 - A "certificate of validity" that the holder attaches itself (without a request to the network at the moment of
   presentation).
-- Revocation of a document by an authority that did not sign it (a court cancels a permit) — by warrant (section 11).

@@ -8,16 +8,16 @@ import {
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, MT_INDEXER_FREE, MT_INDEXER_PASS_ISSUED, verifySearchPass, toHex, requestMeeting, answerMeeting, askMirror, keepMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
-  issuePower, presentPower, powerCovers, hashId, statusTag, type PowerCheck, POWER_TYPE, type PowerScope, type PowerFields, type DocumentPresentation, type Offer,
+  ARBITER_SCHEMA, RT_ARBITER_LISTING, listedTariff, tariffErrors, tariffFee, schemaId, type ArbiterListing, issuePower, presentPower, powerCovers, hashId, statusTag, type PowerCheck, POWER_TYPE, type PowerScope, type PowerFields, type DocumentPresentation, type Offer,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument, verifyDocument, holdingTag, documentDigest, signHolderProof, holderProofToQr,
-  ProviderDeals, handleLogGet, verifyReceipt, subscribeStream, recordId, MT_INDEXER_WATCH, validateBySchema, selectDisclosures, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
+  ProviderDeals, handleLogGet, verifyReceipt, subscribeStream, recordId, MT_INDEXER_WATCH, validateBySchema, selectDisclosures, verifyCredentialBundle, type PresentationBody, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
   type DealBehavior, type MessageHandler, type Receipt, type Visibility, writeJson, canonicalString, verifyPower,
   drawnQuote, RESPONDENT_ROLE, type ArbiterCandidate, type ArbiterCase, type Agreement,
 } from 'accord-core';
 
 import { payFromAccount, cashOut, fundFromAccount, type IssuerRef } from '../../accord-issuer/src/index.ts';
 import { DealsOnBehalf } from './on-behalf.ts';
-import { Whereabouts, ClaimsAgainstUs, isClaim, type ClaimTerms, Party, seatOf, drawnArbiter, disputeWithDrawn, showArbiter, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { Whereabouts, ClaimsAgainstUs, isClaim, type ClaimTerms, Party, seatOf, drawnArbiter, disputeWithDrawn, showArbiter, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, revokes, passportLeaf, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
 import { DocumentWallet } from './documents.ts';
@@ -396,8 +396,9 @@ export class Agent {
   private async closeOnRevoke(tag: string, by: Did) {
     const all = this.allowances();
     for (const [escrow, a] of Object.entries(all)) {
-      if (a.closed || !a.tag || a.tag !== tag || !a.signers?.includes(by)) continue;
-      all[escrow] = { ...a, closed: true }; this.saveAllowances(all);
+      if (a.closed || !a.tag || a.tag !== tag) continue;
+      if (!a.signers?.includes(by) && !(a.power && this.party && await revokes(this.party.client, { kind: 'document', state: 'revoked', tag, by }, a.power).catch(() => { this.unchecked.add(escrow); return false; }))) continue;
+      this.saveAllowances({ ...this.allowances(), [escrow]: { ...a, closed: true } });
       const r = await this.closeAllowance(escrow).catch(e => ({ ok: false, error: (e as Error).message }));
       if (!r.ok && !/closed|ruled/.test(r.error ?? '')) { const x = this.allowances(); x[escrow] = { ...a, closed: false }; this.saveAllowances(x); this.unchecked.add(escrow); }
     }
@@ -505,30 +506,56 @@ export class Agent {
     const r = await this.party.wallet.enroll({ credential: c.credential, disclosures: c.disclosures ?? [] });
     if (!r.ok) throw new Error(`the passport was not added to the network list: ${r.error}`);
   }
-  /** Open a ballot: question, options, deadline. Returns the id, which is sent out to the voters. */
-  async openBallot(o: { title: string; options: string[]; closeAt: number }): Promise<string> {
+  /**
+   * What we show to take part in a ballot for a circle (ADR 0162): our passport with only these claims, enrolled in the network's list. We hand it to the
+   * organizer in any way: it lets nobody else vote.
+   */
+  async voterCard(claims: string[]): Promise<PresentationBody> {
+    await this.enrollPassport();
+    const c = this.credentialState()!, disclosures = selectDisclosures(c.disclosures ?? [], claims);
+    const missing = claims.filter(n => !disclosures.some(d => d.name === n));
+    if (missing.length) throw new Error(`the passport does not say: ${missing.join(', ')}`);
+    return { credential: c.credential!, disclosures };
+  }
+  /**
+   * Open a ballot: question, options, deadline. Returns the id, which is sent out to the voters. revealMs — the votes are hidden until the deadline and are
+   * revealed for that long (ADR 0161). circle — only these passports vote (ADR 0162): we check each against our trust and by fits (what the claims must say).
+   */
+  async openBallot(o: { title: string; options: string[]; closeAt: number; revealMs?: number; circle?: { cards: PresentationBody[]; fits: (claims: Record<string, Json>) => boolean } }): Promise<string> {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
+    let voters: string[] | undefined;
+    if (o.circle) {
+      const view = (await this.trust()).view, client = this.party.client;
+      voters = [...new Set(await Promise.all(o.circle.cards.map(async (card, i) => {
+        const v = verifyCredentialBundle(card, card?.credential?.subject, view);
+        if (!v.ok) throw new Error(`voter ${i + 1}: ${v.errors.join('; ')}`);
+        if (v.credential.kind !== 'person' || !o.circle!.fits(v.claims)) throw new Error(`voter ${i + 1} is not of this circle`);
+        const leaf = await passportLeaf(client, v.credential);
+        if (!leaf) throw new Error(`voter ${i + 1}: the passport is not in the network's list`);
+        return leaf;
+      })))].sort();          // the order says nothing about who came first
+    }
     const ballot = hashId({ ballot: crypto.randomUUID() } as unknown as Json);
-    const r = await this.party.client.send('vote.open', { ballot, title: o.title, options: o.options, close_at: o.closeAt });
+    const r = await this.party.client.send('vote.open', { ballot, title: o.title, options: o.options, close_at: o.closeAt, ...(o.revealMs ? { hidden: { reveal_ms: o.revealMs } } : {}), ...(voters ? { voters } : {}) });
     if (!r.ok) throw new Error(`the ballot was not opened: ${r.error}`);
     return ballot;
   }
-  /** Vote: the vote comes from a one-time key with a passport tag — who voted is not visible; voting twice is impossible. */
+  /** Vote: the vote comes from a one-time key with a passport tag — who voted is not visible; voting twice is impossible. A hidden vote is revealed by the agent itself at the deadline. */
   async vote(ballot: string, choice: number) {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
     await this.enrollPassport();
     return this.party.vote(ballot, choice);
   }
-  /** The ballot: question, options, votes, whether it is closed (a single request). */
-  async ballot(ballot: string): Promise<{ title: string; options: string[]; tally: number[]; closed: boolean; close_at: number; voted: number } | null> {
+  /** The ballot: question, options, votes, whether it is closed (a single request). unrevealed — how many hidden votes are not known yet (or, when closed, never will be). circle — how many may vote. */
+  async ballot(ballot: string): Promise<{ title: string; options: string[]; tally: number[]; closed: boolean; close_at: number; voted: number; hidden: boolean; unrevealed: number; circle: number | null } | null> {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
-    const b = await this.party.client.proven(['ballot', ballot]) as { title: string; options: string[]; tally: number[]; closed: boolean; close_at: number; nfs: Record<string, true> } | null;
-    return b && { title: b.title, options: b.options, tally: b.tally, closed: b.closed, close_at: b.close_at, voted: Object.keys(b.nfs).length };
+    const b = await this.party.ballot(ballot);
+    return b && { title: b.title, options: b.options, tally: b.tally, closed: b.closed, close_at: b.close_at, voted: Object.keys(b.nfs).length, hidden: !!b.hidden, unrevealed: b.hidden?.left ?? 0, circle: b.circle?.size ?? null };
   }
-  /** Ballot result — at the moment of the deadline, by a network event. */
-  onBallotClosed(fn: (e: { ballot: string; title: string; options: string[]; tally: number[] }) => void): () => void {
+  /** Ballot result — at the moment it is final, by a network event. */
+  onBallotClosed(fn: (e: { ballot: string; title: string; options: string[]; tally: number[]; unrevealed: number }) => void): () => void {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
-    return this.party.client.on(e => { if (e.kind === 'ballot') fn(e as never); }) as unknown as () => void;
+    return this.party.client.on(e => { if (e.kind === 'ballot' && e.state === 'closed') fn(e as never); }) as unknown as () => void;
   }
 
   // ---------- trust and the own node list ----------
@@ -573,6 +600,24 @@ export class Agent {
 
   /** Deals: quotes, agreements, payment through the network. */
   get deals(): AgentDeals { return Object.assign(new AgentDeals(this.dir, this.keys, this.channel, this.party), { forUs: (id: HashId) => this.onBehalf.mine(id) }); }
+
+  /**
+   * Arbiters found through our indexers (spec 06 §Finding arbiters, ADR 0157). An indexer only helps to choose: we take those whom our accreditors have accredited now, at the
+   * address from the accreditor's journal. fee — for a deal of this amount; without a listing for it the arbiter is left out.
+   */
+  async findArbiters(o: { currency: string; amount?: number; profile?: string; language?: string; country?: string; text?: string }): Promise<{ did: Did; url: string; name: string; fee: number | null; listing: ArbiterListing }[]> {
+    const eq = (path: string, value: string | undefined) => value === undefined ? [] : [{ path, op: 'eq' as const, value }];
+    const [{ hits }, trust] = await Promise.all([this.searchEverywhere({ schema: ARBITER_SCHEMA.name, type: RT_ARBITER_LISTING, filters: [...eq('currency', o.currency), ...eq('languages', o.language), ...eq('country', o.country)], ...(o.text ? { text: o.text } : {}) }), this.trust()]);
+    const out = new Map<Did, { did: Did; url: string; name: string; fee: number | null; listing: ArbiterListing }>();
+    for (const h of hits) {
+      const listing = h.record.body as unknown as ArbiterListing, now = trust.view.arbiterAccreditation(h.author), tariff = listedTariff(listing);
+      if (!now || h.record.schema !== schemaId(ARBITER_SCHEMA) || tariffErrors(tariff).length || (o.profile !== undefined && listing.profiles && !listing.profiles.includes(o.profile))) continue;
+      const fee = o.amount === undefined ? null : tariffFee(tariff, o.amount);
+      if (o.amount !== undefined && fee === null) continue;
+      out.set(h.author, { did: h.author, url: now.url, name: now.name, fee, listing });
+    }
+    return [...out.values()].sort((a, b) => (a.fee ?? 0) - (b.fee ?? 0) || (a.did < b.did ? -1 : 1));
+  }
 
   // ---------- dispute (spec 06 §Dispute, ADR 0122) ----------
   /** A deal of ours, whichever side proposed it, or one a representative has made for us. */
@@ -710,7 +755,7 @@ export class Agent {
     // allowances close the moment the power of attorney is revoked, by a network event; what was revoked while we were away — by a one-time check
     p.client.on(e => {
       if (e.kind === 'document' && e.state === 'revoked') {
-        this.powerGone(this.documents.list(POWER_TYPE).filter(h => statusTag(h.document) === e.tag && h.document.sigs.some(s => s.by === e.by)).map(h => h.document.id));
+        for (const h of this.documents.list(POWER_TYPE)) void revokes(p.client, e, h.document).then(yes => { if (yes) this.powerGone([h.document.id]); }, () => this.recoverPowers(p)).catch(() => {});
         void this.closeOnRevoke(e.tag as string, e.by as Did);
       }
       else if (this.unchecked.size) void this.recoverRevoked([...this.unchecked]);

@@ -6,7 +6,7 @@ import { makeAuditTag, networkSetOf, type TagKey, MT_AUDIT_TAGKEY, request, crea
 import { MemberTree } from './members.ts';
 import type { PoolOutput } from './state.ts';
 import { openTax, sealTax, taxPair, type TaxPair } from './taxseal.ts';
-import { TAX_PARTS, kindField, taxTerms, taxTermsCm, taxTermsFit, type TaxTerms, FR, PURSE_MOVE, baseOf, viewKeyOf, authOf, addressField, lineBlind, purseRho, purseSeen, purseValue, lineRho, lineSeen, lineValue, assetField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs, purseOwner, purseLockPublic, pursePayPublic, limitCommitment, PURSE_MERGE } from './zk.ts';
+import { TAX_PARTS, kindField, taxTerms, taxTermsCm, taxTermsFit, type TaxTerms, FR, PURSE_MOVE, baseOf, viewKeyOf, authOf, addressField, lineBlind, purseRho, purseSeen, purseValue, lineRho, lineSeen, lineValue, assetField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteCommit, hiddenVoteMessage, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs, purseOwner, purseLockPublic, pursePayPublic, limitCommitment, PURSE_MERGE } from './zk.ts';
 import { purseAct, type PurseVote } from './purse.ts';
 import { proofBinding, signTx, rateMessage, type Tx } from './tx.ts';
 import { DEFAULT_PARAMS, type TaxRate } from './state.ts';
@@ -206,16 +206,20 @@ export class Wallet {
   }
   /**
    * A vote (ADR 0100): the passport's tag in the ballot's scope, attached to the choice. The vote is signed with a one-time key —
-   * neither the wallet nor the passport is named in the operation.
+   * neither the wallet nor the passport is named in the operation. salt — the votes are hidden until the deadline (ADR 0161): only a commitment goes out.
+   * circle — the leaves of those who may vote (ADR 0162): the proof is against their tree, not the whole list.
    */
-  async voteTx(ballot: string, choice: number): Promise<Tx> {
+  async voteTx(ballot: string, choice: number, o: { salt?: string; circle?: string[] } = {}): Promise<Tx> {
     if (!this.client || !this.anonymous) throw new Error('the passport is not enrolled in the network list (enroll)');
-    const scope = voteScope(ballot), index = this.myLeaf();
-    const { path, root } = this.members.path(index);
-    const inputs: PersonInputs = { root: hex(root), scope, nf: hex(personNullifier(this.secret, scope)), msg: voteMessage(ballot, choice) };
+    const own = memberLeaf(secretHashOf(this.secret), this.quota), leaves = o.circle?.map(unhex);
+    const scope = voteScope(ballot), index = leaves ? leaves.findIndex(x => x === own) : this.myLeaf();
+    if (index < 0) throw new Error('the passport is not in the circle of this ballot');
+    const { path, root } = (leaves ? MemberTree.of(leaves) : this.members).path(index);
+    const vote = o.salt === undefined ? { choice } : { commit: voteCommit(ballot, choice, o.salt) };
+    const inputs: PersonInputs = { root: hex(root), scope, nf: hex(personNullifier(this.secret, scope)), msg: vote.commit === undefined ? voteMessage(ballot, choice) : hiddenVoteMessage(ballot, vote.commit) };
     const proof = await proveWith('person', { secret: hex(this.secret), quota: String(this.quota), index: String(index), path: path.map(hex),
       root: inputs.root, scope: String(scope), nf: inputs.nf, msg: inputs.msg }, personPublic(inputs));
-    return signTx(generateKeyPair(), { chain: this.client.chain, type: 'vote.cast', body: { ballot, choice, proof, inputs } as unknown as Json });
+    return signTx(generateKeyPair(), { chain: this.client.chain, type: 'vote.cast', body: { ballot, ...vote, proof, inputs } as unknown as Json });
   }
   get address(): ShieldedAddress { return { did: this.keys.did, owner: hex(this.owner), ...(this.view ? { view: this.view.pub } : {}) }; }
   /** An address inside an opening: whoever claims encrypts for the owner's did if it does not know the view. */

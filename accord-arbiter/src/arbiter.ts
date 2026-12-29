@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import {
   replyTo, AccordError, readJson, writeJson, withFileLock, type Envelope, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, MT_ARBITER_WHERE, MT_ACCREDITOR_ADDRESS, keepTrying, RULING_EVENT, ARBITER_ROLE,
   tariffFee, tariffErrors, arbiterRequestTotal, type DealTotal, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff,
-  RESPONDENT_ROLE, verifyAgreement, principalsOf, actsByKey, offerId, ARBITER_PROFILE, type Agreement, type Quote, type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal, unseal, isSealed, openParts, openWithKey, revealKey, sealedParts, atTime, reconnectPause, type Sealed,
+  ARBITER_SCHEMA, RT_ARBITER_LISTING, schemaId, type ArbiterListing, RESPONDENT_ROLE, verifyAgreement, principalsOf, actsByKey, offerId, ARBITER_PROFILE, type Agreement, type Quote, type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal, unseal, isSealed, openParts, openWithKey, revealKey, sealedParts, atTime, reconnectPause, type Sealed,
 } from 'accord-core';
 import { MAX_MOVED_QUOTES, MT_MOVED, CLAIM_PAYOUT, MT_CLAIM, Wallet, checkClaim, isClaim, type Claim, type ClaimTerms, type LineOpening, factBy, seatOf, type DealEvent, type PlanPublic, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 
@@ -38,7 +38,24 @@ export interface Ruling {
 /** Statements and evidence in one case: how many from one party, and the size of one (text and data, bytes of JSON). */
 const MAX_EVIDENCE = 100, MAX_EVIDENCE_BYTES = 256 * 1024;
 
-export interface ArbiterConfig { tariff: ArbiterTariff; /** How long the other side of a claim may think over its answer, from when the claim has reached it. */ answer_ms?: number; /** How long a claim may stay undelivered before we rule without the other side. */ reach_ms?: number }
+export interface ArbiterConfig { tariff: ArbiterTariff; /** How long the sides of a dispute in an open deal may think over their answer (ADR 0156). */ dispute_answer_ms?: number; /** How long the other side of a claim may think over its answer, from when the claim has reached it. */ answer_ms?: number; /** How long a claim may stay undelivered before we rule without the other side. */ reach_ms?: number }
+/**
+ * Until when the sides of a dispute may answer: at most half of what is left until the last deadline of the plan — after it the network
+ * settles the deal without us.
+ */
+export const disputeUntil = (now: number, answer_ms: number, last: number | null): number => now + Math.max(0, Math.min(answer_ms, last !== null && last > now ? (last - now) / 2 : answer_ms));
+/** The last deadline of a plan, from the opening of the deal; null — there are none. */
+const lastDeadline = (x: unknown): number | null => {
+  if (!x || typeof x !== 'object') return null;
+  const own = (x as { deadline?: { ms?: unknown } }).deadline?.ms, all = Object.values(x).map(lastDeadline).filter((n): n is number => n !== null);
+  if (typeof own === 'number') all.push(own);
+  return all.length ? Math.max(...all) : null;
+};
+/** Who has money at stake in a plan: the payer, the recipients, those whose deposits back a payout. */
+const atStake = (offer: Offer): string[] => {
+  const p = paymentOf(offer)?.plan;
+  return p ? [...new Set([p.payer, ...p.payouts.flatMap(x => [x.to, x.from_deposit ?? p.payer])])].filter(r => r !== ARBITER_ROLE && r in offer.roles) : [];
+};
 /** At least this long: the other side did not know about the claim. */
 const ANSWER_MS = 3 * 86_400_000;
 const REACH_MS = 14 * 86_400_000;
@@ -70,12 +87,12 @@ export class Arbiter {
   private listeners = new Set<(c: ArbiterCase) => void>();
   private constructor(readonly node: Node) {}
 
-  static async init(dir: string, config: { public_url?: string | null; name?: string; tariff?: ArbiterTariff; answer_ms?: number } = {}): Promise<Arbiter> {
+  static async init(dir: string, config: { public_url?: string | null; name?: string; tariff?: ArbiterTariff; answer_ms?: number; dispute_answer_ms?: number } = {}): Promise<Arbiter> {
     const tariff = config.tariff ?? FREE_TARIFF;
     const bad = tariffErrors(tariff);
     if (bad.length) throw new Error(`tariff: ${bad.join('; ')}`);
     await Node.init(dir, { public_url: config.public_url ?? null, ...(config.name ? { name: config.name } : {}) });
-    writeJson(join(dir, 'arbiter.json'), { tariff, ...(config.answer_ms ? { answer_ms: config.answer_ms } : {}) });
+    writeJson(join(dir, 'arbiter.json'), { tariff, ...(config.answer_ms ? { answer_ms: config.answer_ms } : {}), ...(config.dispute_answer_ms !== undefined ? { dispute_answer_ms: config.dispute_answer_ms } : {}) });
     return Arbiter.open(dir);
   }
 
@@ -139,6 +156,18 @@ export class Arbiter {
     if (a?.status !== 'approved' || !url) return () => {};
     return keepTrying(() => request(new HttpChannel(a.url), this.node.keys, createEnvelope(this.node.keys, { to: a.accreditor, type: MT_ACCREDITOR_ADDRESS, body: { url } }), MT_ACCREDITOR_ADDRESS),
       { hopeless: e => e instanceof AccordError && e.code === 'forbidden', onError: e => console.error(`accreditor ${a.accreditor}: ${e.message}`) }).stop;
+  }
+
+  /**
+   * Put our listing at an indexer that takes arbiters (spec 06 §Finding arbiters, ADR 0157): what we judge and at what tariff. The tariff and the time for
+   * an answer are the ones we work by. disclose — claims of our passport, if the indexer requires one.
+   */
+  async list(indexer: Did, url: string, o: Omit<ArbiterListing, 'currency' | 'brackets' | 'name' | 'answer_hours'> & { name?: string }, disclose: string[] = []): Promise<void> {
+    const c = this.config(), brackets = c.tariff.brackets.map(b => ({ ...(b.upto === null ? {} : { upto: b.upto }), fee: b.fee }));
+    const listing: ArbiterListing = { ...o, name: o.name ?? this.node.config().name ?? 'Arbiter', currency: c.tariff.currency, brackets, answer_hours: Math.ceil((c.dispute_answer_ms ?? ANSWER_MS) / 3_600_000) };
+    await this.node.fetchSchemas(indexer, url);
+    await this.node.publish(indexer, schemaId(ARBITER_SCHEMA), RT_ARBITER_LISTING, listing as unknown as Json);
+    await this.node.register(indexer, disclose);
   }
 
   // ---------- cases ----------
@@ -343,15 +372,20 @@ export class Arbiter {
   }
 
   private add(env: Envelope, id: HashId, text: string, data: Json | undefined, opens: boolean): ArbiterCase {
-    this.deal(id, env.from, actingIn(env));
+    const { offer, roles } = this.deal(id, env.from, actingIn(env));
     if (Buffer.byteLength(JSON.stringify({ text, data: data ?? null })) > MAX_EVIDENCE_BYTES) throw new AccordError('bad_request', `at most ${MAX_EVIDENCE_BYTES} bytes at a time: large files go to a storage, their digests here`);
     if (!opens && !this.case(id)) throw new AccordError('conflict', 'there is no dispute in this deal: first arbiter.dispute');
     const at = new Date().toISOString();
     return this.change(id, c => {
       if (c.status === 'ruled') throw new AccordError('conflict', 'the case has already been ruled on');
       if (c.evidence.filter(e => e.from === env.from).length >= MAX_EVIDENCE) throw new AccordError('limit', `at most ${MAX_EVIDENCE} statements from one party`);
-      if (opens && !c.opened_by) Object.assign(c, { opened_by: env.from, statement: text, opened_at: at });
+      if (opens && !c.opened_by) {
+        Object.assign(c, { opened_by: env.from, statement: text, opened_at: at });
+        const last = lastDeadline(paymentOf(offer)?.plan), from = this.node.party?.deal(id)?.funded_at;
+        if (!isClaim(offer)) c.answer = { waiting: atStake(offer), until: new Date(disputeUntil(Date.parse(at), this.config().dispute_answer_ms ?? ANSWER_MS, last !== null && from !== undefined ? from + last : null)).toISOString() };
+      }
       else c.evidence.push({ from: env.from, text, data: data ?? null, at });
+      if (c.answer) c.answer = { ...c.answer, waiting: c.answer.waiting.filter(r => !roles.includes(r)) };
       appendFileSync(this.envelopesPath(id), JSON.stringify(env) + '\n', { mode: 0o600 });
       return c;
     });
@@ -392,6 +426,10 @@ export class Arbiter {
     if (this.case(id)?.status === 'ruled') throw new Error('the case has already been ruled on — the ruling is final');
     const offer = d.agreement.offer, plan = paymentOf(offer)?.plan, payTo = (offer.terms as { payment?: { pay_to?: Record<string, { did?: Did }> } } | null)?.payment?.pay_to ?? {};
     let unpaid: string[] = [];
+    // whoever has nothing open in the deal any more has nothing to answer for
+    const answer = this.case(id)?.answer, open = (this.node.party?.deal(id)?.lines ?? []).filter(l => l.state === 'locked' && plan?.payouts[l.payout]?.to !== ARBITER_ROLE);
+    const waiting = (answer?.waiting ?? []).filter(role => open.some(l => l.funder === role || plan?.payouts[l.payout]?.to === role));
+    if (waiting.length && Date.now() < Date.parse(answer!.until)) throw new Error(`${waiting.join(', ')} may answer until ${answer!.until}`);
     if (isClaim(offer)) {
       const c = checkClaim(d.agreement), k = this.case(id), award = r.amounts.claimant ?? 0;
       if (!k?.evidence.some(e => e.from === c.respondent) && Date.now() < Date.parse(k?.claim?.answer_until ?? '')) throw new Error(`the other side may answer until ${k!.claim!.answer_until}`);

@@ -1,14 +1,15 @@
 // Example: a carrier — profile, quotes by distance, acceptance with an address check, payment through the network.
 // The carrier seals the delivery price for the buyer; it does not see the contents and prices of the goods.
-import { AccordError, distanceM, unseal, isSealed, type Json, type Offer, type Quote, type Did, type HashId, type TrustView } from 'accord-core';
+import { AccordError, distanceM, unseal, isSealed, type Json, type Offer, type Quote, type Did, type HashId, type ProximityLink, type TrustView } from 'accord-core';
 import { seatOf, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
-import { PROFILE, PAYOUT, money, same, checkArbiter, checkInsurance, checkParcel, checkPayment, openPart, sealFor, type Parcel, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy, type ChainPayment } from '../commerce.ts';
+import { PROFILE, RETURN_COURIER_PROFILE, checkCourierReturn, type CourierReturnRules, PAYOUT, money, same, checkArbiter, checkInsurance, checkParcel, checkPayment, openPart, sealFor, type Parcel, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy, type ChainPayment } from '../commerce.ts';
 import type { ArbiterFeeCap } from 'accord-core';
 
 export interface CarrierOptions {
   /** Carry for representatives by power of attorney (ADR 0096): whose passports we trust. */
-  trust?: () => TrustView; chains: Did[]; arbiters: Did[]; require_arbiter?: boolean; arbiter_fee_cap?: ArbiterFeeCap; policy?: PlanPolicy; log?: (s: string) => void }
+  trust?: () => TrustView; chains: Did[]; arbiters: Did[]; require_arbiter?: boolean; arbiter_fee_cap?: ArbiterFeeCap; policy?: PlanPolicy;
+  /** Returns to a shop (ADR 0159): the least time we need for the carriage; by default — the time from our quote. */ min_carry_ms?: number; log?: (s: string) => void }
 
 export interface CarrierFile { organization_claims: Record<string, Json>; disclose: string[]; card: Body; address_required: string[] }
 type Geo = { lat_e6: number; lon_e6: number };
@@ -24,10 +25,17 @@ export async function publishCard(node: Node, indexer: Did, data: CarrierFile, s
 export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOptions): DealBehavior {
   const card = data.card as unknown as { zone: { center: Geo; radius_m: number }; base_price: Money; per_km: Money; per_kg?: Money; speed_kmh: number; services: string[];
     storage?: string[]; max_weight_g: number; max_side_mm: number; fragile?: boolean };
+  const checkAddress = async (t: Body) => {
+    if (!isSealed(t.address)) throw new AccordError('forbidden', 'the address must be sealed for the carrier');
+    let addr: Body;
+    try { addr = await unseal(t.address, node.keys) as Body; } catch { throw new AccordError('forbidden', 'the address does not open with our key'); }
+    const missing = data.address_required.filter(k => !(k in addr));
+    if (missing.length) throw new AccordError('forbidden', `missing in the address: ${missing.join(', ')}`);
+  };
   return {
     ...(opts.trust ? { powers: node.powerCheck(opts.trust) } : {}),
     async quote(req) {
-      const b = req.body as { from?: Geo; to?: Geo; service?: string; parcel?: Parcel };
+      const b = req.body as { from?: Geo; to?: Geo; service?: string; parcel?: Parcel; to_shop?: boolean };
       if (!b?.from || !b?.to || !b.parcel) throw new AccordError('bad_request', '{ from: geo, to: geo, parcel, service? } — the shop calculates the parcel in its quote');
       const p = b.parcel;
       if (![p.weight_g, p.volume_cm3, p.max_side_mm].every(n => Number.isSafeInteger(n) && n > 0)) throw new AccordError('bad_request', 'parcel: weight, volume, side — integers > 0');
@@ -48,7 +56,7 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
       if (p.max_hours && eta > p.max_hours) throw new AccordError('cannot_carry', `cannot make it in ${p.max_hours} h (${eta} h needed)`);
       // the price is only for the buyer (and us)
       const sealedPrice = await sealFor({ price: money(price, card.base_price.currency) } as unknown as Json, [req.from, node.did]);
-      return { profile: PROFILE, ttlMs: 10 * 60_000, terms: { from: b.from, to: b.to, distance_m: d, service, price: sealedPrice, eta_hours: eta, parcel: p as unknown as Json, address_required: data.address_required,
+      return { profile: b.to_shop === true ? RETURN_COURIER_PROFILE : PROFILE, ttlMs: 10 * 60_000, terms: { from: b.from, to: b.to, distance_m: d, service, price: sealedPrice, eta_hours: eta, parcel: p as unknown as Json, address_required: data.address_required,
         deal_key: node.dealKey(`quote:${req.id}`), pay_to: node.payTo() as unknown as Json,
         arbiters: opts.arbiters as unknown as Json, require_arbiter: opts.require_arbiter ?? false, arbiter_fee_cap: (opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as Json } };
     },
@@ -79,18 +87,36 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
       if (!mine || !theirs || !same(theirs.price, mine.price) || !same((del?.from as Body)?.geo, qt.from)) throw new AccordError('forbidden', 'the delivery terms do not match the quote');
       // the price was for this point and this service: the agreement promises the buyer no other
       if (!same(del.to_zone, qt.to) || del.service !== qt.service || del.eta_hours !== qt.eta_hours) throw new AccordError('forbidden', 'the destination, service or time are not the ones in our quote');
+      if (offer.profile === RETURN_COURIER_PROFILE) {
+        const p = checkCourierReturn(offer, { role: 'carrier', quote: q, chains: opts.chains, arbiters: opts.arbiters }), rules = (offer.quotes.find(x => x.id === t.seller_quote)!.terms as Body);
+        if (!same((rules.at as Body).geo, qt.to)) throw new AccordError('forbidden', 'the goods go to another place than in our quote');
+        if ((rules.courier as unknown as CourierReturnRules).carry_ms < (opts.min_carry_ms ?? (qt.eta_hours as number) * 3_600_000)) throw new AccordError('forbidden', 'we cannot carry it in time');
+        if (p.currency !== mine.price.currency || !same(p.pay_to.carrier, qt.pay_to)) throw new AccordError('forbidden', 'the currency and the address must be from our quote');
+        await checkAddress(t);
+        return;
+      }
+      if (offer.profile !== PROFILE) throw new AccordError('forbidden', `profile: ${PROFILE} or ${RETURN_COURIER_PROFILE}`);
       const seat = checkArbiter(offer, { arbiters: opts.arbiters, require_arbiter: opts.require_arbiter ?? false });
       // the courier checks insurance only by its participants: its terms are not open to the courier and not needed
       await checkInsurance(offer, !!seat, null, null);
       const p = checkPayment(offer, { role: 'carrier', quote: q, chains: opts.chains, policy: opts.policy ?? DEFAULT_POLICY, arbiter: !!seat, insurance: !!offer.roles.insurer });
       if (p.currency !== mine.price.currency) throw new AccordError('forbidden', 'wrong payment currency');
-      if (!isSealed(t.address)) throw new AccordError('forbidden', 'the address must be sealed for the carrier');
-      let addr: Body;
-      try { addr = await unseal(t.address, node.keys) as Body; } catch { throw new AccordError('forbidden', 'the address does not open with our key'); }
-      const missing = data.address_required.filter(k => !(k in addr));
-      if (missing.length) throw new AccordError('forbidden', `missing in the address: ${missing.join(', ')}`);
+      await checkAddress(t);
     },
   };
+}
+
+// ---------- a return to the shop (commerce/return-courier/v1, ADR 0159) ----------
+
+/** At the buyer's door: the buyer's phone calls the meeting, we sign that the goods are with us. Not before the carriage is locked for us. looked — we have looked at the parcel. */
+export function collectReturn(node: Node, id: HashId, link: ProximityLink, looked: () => boolean = () => true) {
+  if (!node.party?.myLines(id).some(l => l.payout === PAYOUT.carrier && l.state === 'locked' && l.opening && node.paysUs(l.opening.recipient.owner))) throw new Error('the carriage is not locked for us');
+  return node.answerMeeting(link, r => r.escrow === id && r.peerRole === 'buyer' && looked());
+}
+/** At the shop: its terminal signs that the goods are there. */
+export async function deliverReturn(node: Node, id: HashId, link: ProximityLink) {
+  const cosign = await node.meet(id, link, { with: 'seller', role: 'carrier' }) as unknown as Json;
+  return node.fact(id, 'delivered', { cosign }, 'carrier');
 }
 
 if (import.meta.main) {

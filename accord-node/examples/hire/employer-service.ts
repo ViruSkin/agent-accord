@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hashId, offerId, isDid, seal, AccordError, replyTo, verifyCredentialBundle, statusTag, unseal,
   type Did, type Json, type MessageHandler, type TrustFeed, type Document, writeJson } from 'accord-core';
-import { documentRevocation } from '../../../accord-chain/src/index.ts';
+import { documentRevocation, revokes } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { Issuer } from './issuer-service.ts';
@@ -55,7 +55,7 @@ export class Employer {
     this.node.party!.client.on(e => {
       if (e.kind !== 'document' || e.state !== 'revoked') return;
       for (const a of this.applications()) for (const d of a.documents)
-        if (statusTag(d) === e.tag && d.sigs.some(s => s.by === e.by)) for (const fn of this.revokedListeners) fn(a, d);
+        void revokes(this.node.party!.client, e, d).then(yes => { if (yes) for (const fn of this.revokedListeners) fn(a, d); });
     });
   }
 

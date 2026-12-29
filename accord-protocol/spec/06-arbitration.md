@@ -60,6 +60,9 @@ How a dispute under an agreement is resolved if the parties disagree.
    and keeps the signed envelopes.
 5. The arbiter receives all signed facts of the deal from the ledger by subscription, like any party,
    from the moment it has taken the case.
+   **The time for an answer** (ADR 0156). The case MUST say `answer: { until, waiting }`: until when the sides may answer and which roles have not spoken. The time is the arbiter's (3 days by default) and
+   MUST NOT exceed half of what is left until the last deadline of the payment plan. Until then the arbiter MUST NOT rule while a side with money still locked in the deal is in `waiting`; when all of them have
+   spoken or the time is over, it may. A side that learns of `disputed` from the network MAY bring the case to the arbiter itself.
 6. A party can follow the case with the stream `arbiter.watch` `{ agreement }`.
 
 ## Ruling (v0)
@@ -124,9 +127,14 @@ A side of a closed deal says that the other one does not keep what outlives the 
 - What the ruling means for reputation — section 07 §Lost claims.
 
 ## Deferred
-- Deadlines for the parties' statement and response.
 - Appeal.
-- Finding arbiters through an indexer instead of trusted lists.
+
+## Finding arbiters (ADR 0157)
+- An arbiter MAY publish `arbiter.listing` at indexers, one per currency, by the common schema `arbiters` (version 0): `{ name, about?, currency, brackets: [{ upto?, fee }], profiles?, languages?, country?, answer_hours? }`.
+  `brackets` is its tariff, the last one without `upto`; `profiles` — the profiles it judges, absent — any.
+- A listing is what the arbiter says about itself. That it may judge is said only by an accreditor: the agent MUST leave only those whose accreditation by the person's own trusted accreditors is in force, and MUST take
+  the address from the accreditor's journal (§Accreditation of arbiters), not from the indexer.
+- The search narrows the person's list. A party SHOULD NOT narrow it to a single arbiter: a lot of one is no draw. The arbiter's quote for the deal MUST still be checked as usual: a listing binds nobody.
 
 ## Accreditation of arbiters (v0)
 - An arbiter locks a **stake in favor of the accreditor** in the network (`stake.lock`, section 12) and gets

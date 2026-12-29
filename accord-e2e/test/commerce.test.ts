@@ -480,7 +480,7 @@ describe('3e. accreditation of arbiters', () => {
 
   test('the stake in the network is below the minimum — the application is not accepted', async () => {
     const { Arbiter } = await import('../../accord-arbiter/src/index.ts');
-    const cheap = await Arbiter.init(new URL('../.test-data/commerce/cheap-arbiter/', import.meta.url).pathname, { public_url: 'http://127.0.0.1:1', tariff: { currency: CUR, brackets: [{ upto: 100_000, fee: 0 }, { upto: null, fee: 1000 }] } });
+    const cheap = await Arbiter.init(new URL('../.test-data/commerce/cheap-arbiter/', import.meta.url).pathname, { dispute_answer_ms: 0, public_url: 'http://127.0.0.1:1', tariff: { currency: CUR, brackets: [{ upto: 100_000, fee: 0 }, { upto: null, fee: 1000 }] } });
     await cheap.node.connectChain(w.chain);
     try {
       await w.issue(cheap.did, 1000);
@@ -790,7 +790,7 @@ describe('8b. cancellation and return', () => {
     const closed = closedEv(shop(), bought);
     await w.agent.deals.fact(bought, 'received');
     await closed;
-    await expect(askReturn(w.agent, shopAt(), 'sha256:' + '0'.repeat(64) as HashId)).rejects.toThrow('no such purchase');
+    await expect(askReturn(w.agent, shopAt(), 'sha256:' + '0'.repeat(64) as HashId)).rejects.toThrow('no such deal');
     const price = (r.summary.goods_max_total as Money).amount;
     expect((await askReturn(w.agent, shopAt(), bought)).refund.amount).toBe(price);
     await expect(askReturn(w.agent, shopAt(), bought, [{ sku: 'another', quantity: 1 }])).rejects.toThrow('not in this purchase');

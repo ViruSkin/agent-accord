@@ -145,6 +145,8 @@ export const MT_AUDIT_DISCLOSE = 'audit.disclose';
 export const MT_AUDIT_SHARES = 'audit.shares';
 /** The auditor's record of a disclosure in its journal: by which warrant, to whom, how many copies. The data itself is not in the record. */
 export const RT_AUDIT_DISCLOSED = 'audit.disclosed';
+/** The court's record of a document it has annulled (ADR 0160): the status mark and the number of the case, not the document. */
+export const RT_COURT_ANNULLED = 'court.annulled';
 
 export function signWarrant(keys: KeyPair, input: { to: Did; scope: WarrantScope; reason: string; ttlMs: number; now?: Date }): Warrant {
   const now = input.now ?? new Date();

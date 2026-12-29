@@ -50,6 +50,9 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Kind of tax | A name with a rate in the network's table (ordinary, reduced, zero, wages): the sides of a deal agree which parts of a payout are of which kind, the network sees only a hash (ADR 0135). | ✅ |
 | Tax back | The treasury returns the withheld tax to the seller when the money for the purchase has gone back to the buyer; it checks this against the network and the buyer's signature (ADR 0136). | ✅ |
 | Secret ballot | Voting on the network: a vote from a one-time key with a passport tag — one passport, one vote, and nobody sees who voted how; the result comes at the deadline (ADR 0100). | ✅ |
+| Hidden votes | A secret ballot whose running result nobody sees: until the deadline the network holds only commitments, then the voters' agents reveal them (ADR 0161). | ✅ |
+| Circle (of a ballot) | The people who may vote in a ballot, if not everybody: the organizer checks their passports, the network makes a list of them; who has voted is not visible (ADR 0162). | ✅ |
+| Annulment | A revocation of a document by a court of the jurisdiction the document names, not by its signer (ADR 0160). | ✅ |
 | Turnover report | A signed report by a recipient of payouts for a period: the deal, line, amount and randomness of each payout note; the tax authority checks it against the network, buyers are not disclosed (ADR 0049). | ✅ |
 | Audit tag | A random tag on a shielded transaction: with a person's tag keys from k authorities, obtained by warrant, that person's transactions are found without opening anyone else's copies (ADR 0051). | ✅ |
 | Jurisdiction | A state on the network: its own auditors, threshold and issuers' currencies; copies of transactions made for it are opened only by its authorities (ADR 0052). | ✅ |
