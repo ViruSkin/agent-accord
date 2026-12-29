@@ -7,8 +7,9 @@ import type { RoleKeySecret } from './staff.ts';
 import { draftDocument, signDocument, verifyDocumentPresentation, type Document, type DocumentPresentation, type HeldDocument } from './document.ts';
 import { profileName } from './agreement.ts';
 import type { TrustView, PresentationBody } from './credential.ts';
-import type { Did, KeyPair } from './identity.ts';
-import type { Json } from './canonical.ts';
+import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
+import { signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
+import { canonicalBytes, type Json } from './canonical.ts';
 
 /** Kind of the power of attorney document — common to all spheres: the core knows it. */
 export const POWER_TYPE = 'accord.power';
@@ -84,3 +85,10 @@ export async function verifyPower(raw: unknown, o: { representative: Did; princi
 export const MT_POWER_DEAL = 'power.deal';
 /** opened — the content keys of the sealed parts the representative can open, by their commitments; urls — where the sides are; key — of the principal's role in the deal. */
 export interface PowerDeal { agreement: Agreement; opened: Record<string, string>; urls: Record<Did, string>; key?: RoleKeySecret }
+
+/** Whoever holds the key of a role in a deal acts for that role after the deal, under their own did (spec 04 §Acting by the key of the role, ADR 0150). */
+const actingBytes = (o: { deal: string; did: Did }) => concat(utf8('accord/acting/v1\n'), canonicalBytes({ deal: o.deal, did: o.did } as unknown as Json));
+export const signActing = (key: KeyPair, o: { deal: string; did: Did }): string => toB64u(signBytes(key, actingBytes(o)));
+export function actsByKey(key: Did | undefined, sig: unknown, o: { deal: string; did: Did }): boolean {
+  try { return !!key && typeof sig === 'string' && verifyBytes(key, fromB64u(sig), actingBytes(o), { live: true }); } catch { return false; }
+}
