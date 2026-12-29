@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createEnvelope, generateKeyPair, HttpChannel, request, verifyReview, writeJson, type HashId, type Json } from '../../accord-core/src/index.ts';
 import { MT_CLAIM, checkClaim, type Party } from '../../accord-chain/src/index.ts';
 import { fileClaim, pursueClaim } from '../../accord-agent/src/index.ts';
+import { answerThrough } from '../../accord-node/src/index.ts';
 import { buy } from '../../accord-agent/examples/commerce/buy.ts';
 import { startWorld, CUR, REPO, type World } from '../src/world.ts';
 
@@ -23,6 +24,7 @@ const purchase = async () => {
   return { id: r.agreementId as HashId, price: (r.summary.goods_max_total as { amount: number }).amount };
 };
 const receive = async (id: HashId) => { await w.shop.node.fact(id, 'handed_over'); await w.agent.deals.fact(id, 'received'); await Promise.all([closed(me(), id), closed(shop(), id)]); };
+const until = (ok: () => boolean) => new Promise<void>(r => { const off = shop().on(() => queueMicrotask(() => { if (ok()) { off(); r(); } })); if (ok()) { off(); r(); } });
 const told = () => new Promise<ReturnType<typeof w.shop.node.claims.list>[number]>(r => { const off = w.shop.node.claims.on(c => { queueMicrotask(() => off()); r(c); }); });
 
 describe('a claim after a closed deal', () => {
@@ -42,7 +44,15 @@ describe('a claim after a closed deal', () => {
     expect(w.shop.node.claims.list()).toHaveLength(1);
     expect(() => checkClaim({ ...deal, offer: { ...deal.offer, terms: { ...deal.offer.terms as object, arbiter_quotes: [] } } })).toThrow();
 
-    await w.shop.node.claims.answer(c.id, { text: 'the can was opened', deposit: true });
+    // the shop's operator works from the command line; the running service makes the deposit
+    const cli = async (...a: string[]) => { const p = Bun.spawn([process.execPath, join(REPO('accord-node'), 'src/cli.ts'), ...a, '--data', w.shop.node.dir], { stdout: 'pipe', stderr: 'pipe' }); const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]); return { ok: await p.exited === 0, out, err }; };
+    const list = await cli('claims');
+    expect(list.out).toContain(`${c.id}  to_answer before ${got.answer_until}  ${price} ${CUR}`);
+    expect(list.out).toContain('14 days');
+    await expect(answerThrough({ keys: liar, did: w.shop.node.did } as never, w.shop.url, { claim: c.id, text: 'we give up' })).rejects.toThrow('only the node itself');
+    const answered = await cli('claim-answer', c.id, '--text', 'the can was opened', '--deposit', '--node', w.shop.url);
+    expect(answered).toMatchObject({ ok: true, out: expect.stringContaining(`deposit ${price + got.fee}`) });
+    expect(w.shop.node.claims.state(w.shop.node.claims.get(c.id)!)).toBe('answered');
     const before = me().wallet.balance(CUR), had = shop().wallet.balance(CUR);
     await arb.rule(c.id, { amounts: { claimant: price - 100 }, reason: 'the rules of the shop do not speak of opened cans' });
     await Promise.all([closed(me(), c.id), closed(shop(), c.id)]);
@@ -51,6 +61,8 @@ describe('a claim after a closed deal', () => {
     const cert = (await me().closureCert(c.id)).closure;
     expect(cert.forfeit).toEqual(['respondent']);
     expect(cert.unpaid).toBeUndefined();
+    await until(() => w.shop.node.claims.state(w.shop.node.claims.get(c.id)!) === 'lost');
+    expect((await cli('claim-answer', c.id, '--text', 'one more thing', '--node', w.shop.url)).err).toContain('the claim is over');
   });
 
   test('the shop keeps silent: the ruling comes without it, the unpaid claim is in its reputation', async () => {
