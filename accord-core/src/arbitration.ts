@@ -26,7 +26,7 @@ export interface ArbiterCase {
   opened_at: string | null;
   evidence: { from: Did; text: string; data: Json; at: string }[];
   ruling: Json | null;
-  /** The case is a claim after a closed deal (§Claim): until when the other side may answer, whether it has been told. */
+  /** The case is a claim after a closed deal (§Claim): until when the other side may answer, when it was told. Not told yet — answer_until is how long the arbiter tries to reach it. */
   claim?: { about: HashId; answer_until: string; told: string | null };
 }
 
