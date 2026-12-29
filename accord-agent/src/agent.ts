@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { join } from 'node:path';
 import {
   keepTrying, refusedByIndexer, readJson, createKeyFile, loadKeyFile, rotateParticipantKeys, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, RT_REVIEW_HIDDEN, dealKeyBinding, generateKeyPair,
-  requestCredentialCopies, requestUserCredential, createPresentation, keyPairFromSeed, fromB64u, toB64u as b64u, type Envelope as CopyEnvelope, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, rolesOf,
+  requestCredentialCopies, requestUserCredential, createPresentation, keyPairFromSeed, fromB64u, toB64u as b64u, type Envelope as CopyEnvelope, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, principalsOf, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, nextPageQuery, seamErrors, hitSortKey, compareHits, type SortValue,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, MT_INDEXER_FREE, MT_INDEXER_PASS_ISSUED, verifySearchPass, toHex, requestMeeting, answerMeeting, askMirror, keepMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
@@ -16,6 +16,7 @@ import {
 } from 'accord-core';
 
 import { payFromAccount, cashOut, fundFromAccount, type IssuerRef } from '../../accord-issuer/src/index.ts';
+import { DealsOnBehalf } from './on-behalf.ts';
 import { Whereabouts, ClaimsAgainstUs, isClaim, type ClaimTerms, Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
@@ -68,9 +69,11 @@ export class Agent {
   readonly will: Will;
   /** Claims against the person after closed deals (ADR 0141). */
   readonly claims: ClaimsAgainstUs;
+  /** Deals made with a principal's money: we tell them, or we are told (ADR 0148). */
+  readonly onBehalf: DealsOnBehalf;
   /** Our address, for the arbiters of our deals (ADR 0142). */
   readonly whereabouts: Whereabouts;
-  private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) { this.purses = new Purses(this, channel); this.will = new Will(this, channel);
+  private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) { this.purses = new Purses(this, channel); this.will = new Will(this, channel); this.onBehalf = new DealsOnBehalf(this, channel);
     const me = this;
     this.whereabouts = new Whereabouts({ dir, keys, agreements: () => [...me.deals.agreements(), ...me.provided().deals()].map(d => d.agreement), arbiterUrl: d => me.arbiterUrl(d) }, channel);
     this.claims = new ClaimsAgainstUs({ dir, keys, get party() { return me.party; }, closure: id => me.closure(id),
@@ -262,7 +265,7 @@ export class Agent {
     if (!this.party) throw new Error('the agent is not connected to the network');
     const power = this.grantPower(representative, scope, o);
     const holders = Array.from({ length: o.holders ?? 5 }, (_, i) => this.holderKey(`power:${power.document.id}:${i}`));
-    return { power, pay_to: this.payTo(), holders };
+    return { power, pay_to: this.payTo(), holders, ...(this.onBehalf.address ? { url: this.onBehalf.address } : {}) };
   }
   /**
    * Accept a power of attorney (we are the representative): false — it is not a power of attorney issued to us; one that does not
@@ -290,15 +293,19 @@ export class Agent {
     this.documents.add([h]);
     if (!this.documents.get(h.document.id)) throw new Error('the fields are not from this power of attorney');
     if ('power' in x) {
-      all[principal] = { pay_to: x.pay_to, holders: [...new Set([...(k?.holders ?? []), ...x.holders])] };
+      const url = x.url ?? k?.url;
+      all[principal] = { pay_to: x.pay_to, holders: [...new Set([...(k?.holders ?? []), ...x.holders])], ...(url ? { url } : {}) };
       writeJson(this.kitsFile(), all);
+      this.onBehalf.known(principal);
     }
     return true;
   }
   private kitsFile() { return join(this.dir, 'power-kits.json'); }
-  private kits(): Record<string, { pay_to: ShieldedAddress; holders: Did[] }> { return existsSync(this.kitsFile()) ? JSON.parse(readFileSync(this.kitsFile(), 'utf8')) : {}; }
+  private kits(): Record<string, { pay_to: ShieldedAddress; holders: Did[]; url?: string }> { return existsSync(this.kitsFile()) ? JSON.parse(readFileSync(this.kitsFile(), 'utf8')) : {}; }
   /** The principal's payout address (from their kit) or null. */
   principalPayTo(principal: Did): ShieldedAddress | null { return this.kits()[principal]?.pay_to ?? null; }
+  /** Where to tell the principal about deals made for them. */
+  principalUrl(principal: Did): string | null { return this.kits()[principal]?.url ?? null; }
   /** Take one of the principal's holder keys for a purchase on their behalf; none left — an error (ask for a new kit). */
   takeHolderFor(principal: Did): Did {
     const all = this.kits(), k = all[principal];
@@ -444,9 +451,12 @@ export class Agent {
     if (p.currency !== undefined && p.currency !== d!.lines[idx]!.opening!.currency) throw new Error(`the allowance is in ${d!.lines[idx]!.opening!.currency}, the deal is in ${p.currency}`);
     const left = d!.lines[idx]!.opening!.cap, need = lines.reduce((s, l) => s + l.cap, 0);
     if (need > left) throw new Error(`left in the allowance: ${left}, needed: ${need}`);
+    this.onBehalf.prepare(deal, this.allowancesHeldRaw()[escrow]?.principal ?? null);
     const f = await this.party.fact(escrow, 'representative', 'spend', { moves: [{ escrow: deal, terms: hashId({ plan: p.plan, keys: p.keys } as unknown as Json) }] });
-    if (!f.ok) throw new Error(`the spend fact was not accepted: ${f.error}`);
-    return this.party.spend({ escrow, line: idx }, { escrow: deal, ...(role ? { role } : { plan: p.plan, keys: p.keys }) }, lines);
+    if (!f.ok) { this.onBehalf.paid(deal, false); throw new Error(`the spend fact was not accepted: ${f.error}`); }
+    const r = await this.party.spend({ escrow, line: idx }, { escrow: deal, ...(role ? { role } : { plan: p.plan, keys: p.keys }) }, lines);
+    this.onBehalf.paid(deal, r.ok);
+    return r;
   }
   /** Who pays in a deal we run: we ourselves, a principal from their allowance, or a joint purse (then refunds go to them too). */
   payer(o?: { principal: Did; allowance: string } | { purse: string; title: string; /** in whose name, under their power of attorney (an enterprise) */ principal?: Did }) {
@@ -541,9 +551,9 @@ export class Agent {
   get deals(): AgentDeals { return Object.assign(new AgentDeals(this.dir, this.keys, this.channel, this.party), { arbiterUrl: (d: Did) => this.arbiterUrl(d) }); }
 
   // ---------- dispute (spec 06 §Dispute, ADR 0122) ----------
-  /** A deal of ours, whichever side proposed it. */
+  /** A deal of ours, whichever side proposed it, or one a representative has made for us. */
   agreementOf(id: string): Agreement {
-    const a = this.deals.agreement(id as HashId) ?? this.provided().deal(id as HashId)?.agreement;
+    const a = this.deals.agreement(id as HashId) ?? this.provided().deal(id as HashId)?.agreement ?? this.onBehalf.get(id)?.agreement;
     if (!a) throw new Error('no such deal');
     return a;
   }
@@ -656,14 +666,14 @@ export class Agent {
     this.party = p;
     const bank = this.bankAccount();
     if (bank) payFromAccount(p, bank);
-    this.purses.attach(p);
+    this.purses.attach(p); this.onBehalf.attach(p);
     p.on(e => {
       if (e.kind === 'closed' && e.change.closure) this.saveClosure(e.change.closure as unknown as Closure);
       for (const fn of this.dealListeners.keys()) this.deliver(fn, e);
     });
     for (const d of this.provided().deals()) if (d.status === 'accepted' && p.deal(d.id)) this.concludeOpened(d.id);
     // the outcome of deals that closed while we were away
-    for (const d of [...this.deals.agreements(), ...this.provided().deals()]) { const c = p.missedClosure(d.id); if (c) this.saveClosure(c as unknown as Closure); }
+    for (const d of [...this.deals.agreements(), ...this.provided().deals(), ...this.onBehalf.list()]) { const c = p.missedClosure(d.id); if (c) this.saveClosure(c as unknown as Closure); }
     // what was missed goes to those that tolerate a replay
     for (const [fn, o] of this.dealListeners) if (o.replay) p.replay(e => this.deliver(fn, e));
     // allowances close the moment the power of attorney is revoked, by a network event; what was revoked while we were away — by a one-time check
@@ -706,14 +716,19 @@ export class Agent {
   payTo(): ShieldedAddress { if (!this.party) throw new Error('the agent is not connected to the Accord Network'); return this.party.address; }
   /** Where the money for a deal of ours comes back to later (a return, a claim): to whoever paid — ourselves, our joint purse, a principal from their allowance (ADR 0147). */
   backTo(deal: HashId): ShieldedAddress {
-    const offer = this.agreementOf(deal).offer, to = (offer.terms as { payment?: { pay_to?: Record<string, ShieldedAddress> } } | null)?.payment?.pay_to ?? {};
-    return rolesOf(offer, this.did).map(r => to[r]).find(Boolean) ?? this.payTo();
+    const a = this.agreementOf(deal), offer = a.offer, own = rolesOf(offer, this.did), to = (offer.terms as { payment?: { pay_to?: Record<string, ShieldedAddress> } } | null)?.payment?.pay_to ?? {};
+    // made for us by a representative: our role is the one they hold in our name
+    return (own.length ? own : Object.entries(principalsOf(a)).filter(([, d]) => d === this.did).map(([r]) => r)).map(r => to[r]).find(Boolean) ?? this.payTo();
   }
+  /** Where a side of a deal is now; for a deal made for us — where the representative knew it. */
+  async locate(deal: HashId, side: Did): Promise<string | null> { return this.deals.agreement(deal) ? this.deals.locate(deal, side) : this.onBehalf.get(deal)?.urls[side] ?? null; }
+  /** Whether a deal is over, also after a restart. */
+  isOver(deal: string): boolean { return !!this.party?.deal(deal)?.closed || !!this.closure(deal); }
   /** Whether a line's recipient is us: our payout address, or the former one of a deal opened before the wallet moved. */
   paysUs(owner: string | undefined): boolean { return !!this.party?.owns(owner); }
   /** One-time deal key by reference. */
   dealKey(ref: string): Did { if (!this.party) throw new Error('the agent is not connected to the Accord Network'); return this.party.dealKey(ref).did; }
-  disconnectChain() { this.purses.stop(); this.party?.close(); this.party = null; }
+  disconnectChain() { this.purses.stop(); this.onBehalf.stop(); this.party?.close(); this.party = null; }
   /**
    * Call a meeting over the near channel (ADR 0026) from own side: this is how a person acting as provider (a seller on a
    * classifieds board) gets the other party's confirmation for their fact. with — the role whose confirmation is needed;
@@ -1154,4 +1169,5 @@ export type { SchemaBody };
 /** Handler of events of own deals in the network. */
 export type DealListener = Parameters<Party['on']>[0];
 /** A power of attorney with what the representative needs: the principal's payout address and one-time holder keys for purchases on their behalf. */
-export interface PowerKit { power: HeldDocument; pay_to: ShieldedAddress; holders: Did[] }
+/** url — where to tell them about deals made for them (ADR 0148). */
+export interface PowerKit { power: HeldDocument; pay_to: ShieldedAddress; holders: Did[]; url?: string }

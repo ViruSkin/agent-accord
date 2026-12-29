@@ -11,8 +11,8 @@ export interface ClaimInput { deal: HashId; role: string; amount: number; statem
 
 /** Make a claim: the arbiter's fee is locked, the network draws the arbiter, the arbiter gets the case and tells the other side. */
 export async function fileClaim(agent: Agent, o: ClaimInput): Promise<{ id: HashId; case: ArbiterCase }> {
-  const deal = agent.deals.agreement(o.deal), party = agent.party;
-  if (!deal || isClaim(deal.offer)) throw new Error('no such deal');
+  const deal = agent.agreementOf(o.deal), party = agent.party;
+  if (isClaim(deal.offer)) throw new Error('no such deal');
   if (!party) throw new Error('the agent is not connected to the Accord Network');
   const to = deal.offer.roles[o.role];
   if (!to || to === agent.did) throw new Error(`the deal has no other side "${o.role}"`);
@@ -26,6 +26,7 @@ export async function fileClaim(agent: Agent, o: ClaimInput): Promise<{ id: Hash
   checkClaim(claim);
   party.bind(ref, id);
   agent.deals.keep(claim);
+  if (!agent.paysUs(agent.backTo(o.deal).owner)) agent.onBehalf.prepare(id, o.from?.principal ?? null);
   return { id, case: await pursueClaim(agent, id, o.data, o.from) };
 }
 
@@ -38,6 +39,7 @@ export async function pursueClaim(agent: Agent, id: HashId, data: Json = null, f
     const r = await agent.payer(from).fund(id, [{ cap: c.seat.fee.amount, to: c.seat.pay_to }]);
     if (!r.ok) throw new Error(`the arbiter's fee is not locked: ${r.error}`);
   }
+  agent.onBehalf.paid(id, true);                                   // a claim about a purchase for a principal: they are told of it too
   if (!net?.facts.some(f => f.fact.event === 'disputed')) {
     const r = await agent.deals.fact(id, 'disputed', {}, 'claimant');
     if (!r.ok) throw new Error(`the claim is not on the network: ${r.error}`);
