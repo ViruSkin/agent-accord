@@ -30,11 +30,14 @@ async function household(dir: string, chain: Chain, passport: (gw: Gateway) => P
   return { gw, d };
 }
 
+/** The owner is told what the device has bought (ADR 0148). */
+const told = (gw: Gateway, id: HashId) => new Promise<void>(r => { const off = gw.agent.onBehalf.on(t); function t() { if (gw.agent.onBehalf.get(id)) { queueMicrotask(() => off()); r(); } } t(); });
+
 test('food: the panel orders a dish, the kitchen and the courier agree to the power of attorney, the bag is checked at the door', async () => {
   const w = await startFoodWorld({ dir: new URL('../.test-data/device-food/', import.meta.url).pathname }); stops.push(() => w.stop());
   const thai = await w.addKitchen('Krua Thai', { cuisine: 'thai', license: true, location: here, cook_ms: 1_000, menu: [{ code: 'pad-thai', title: 'Pad Thai with shrimp', cuisine: 'thai', price: m(120_00), veg: false }] });
   const niran = await w.addCourier('Niran', { location: here, base: m(40_00), per_pickup: m(20_00), ride_ms: 1_000 });
-  const { d } = await household(w.dir, w.chain, async gw => { await gw.agent.applyCredential(w.registry.did, w.registryUrl, { name: 'Anna', document: { country: 'TH', number: 'anna' } }); await gw.agent.awaitCredential(); },
+  const { gw, d } = await household(w.dir, w.chain, async gw => { await gw.agent.applyCredential(w.registry.did, w.registryUrl, { name: 'Anna', document: { country: 'TH', number: 'anna' } }); await gw.agent.awaitCredential(); },
     gw => w.mint(gw.agent.payTo(), 1_000_00), foodForDevice({ chain: w.chain, timing: { accept_ms: 15_000, ready_ms: 40_000, deliver_ms: 60_000 } }));
   d.agent.addAccreditor(w.accreditor.did, w.accreditorUrl);
   await d.agent.addIndexer(w.indexer.ix.did, w.indexer.url);
@@ -50,13 +53,16 @@ test('food: the panel orders a dish, the kitchen and the courier agree to the po
   const [door, near] = proximityPair();
   expect((await Promise.all([niran.deliver(id, 0, door), d.answerMeeting(near)]))[0].ok).toBe(true);
   expect(d.allowanceLeft()).toBe(420_00);
+  await told(gw, id);
 });
 
 test('media: the player buys a track with its owner\'s money and plays it itself', async () => {
   const w = await startMediaWorld({ dir: new URL('../.test-data/device-media/', import.meta.url).pathname }); stops.push(() => w.stop());
-  const { d } = await household(w.dir, w.chain, async gw => { await gw.agent.applyCredential(w.verifier.did, w.verifierUrl, { name: 'Anna', birth_date: '1985-03-08' }); const p = gw.agent.awaitCredential(); await w.approveLast(); await p; },
+  const { gw, d } = await household(w.dir, w.chain, async gw => { await gw.agent.applyCredential(w.verifier.did, w.verifierUrl, { name: 'Anna', birth_date: '1985-03-08' }); const p = gw.agent.awaitCredential(); await w.approveLast(); await p; },
     gw => w.mint(gw.agent.payTo(), 1_000_00), mediaForDevice({ chain: w.chain, services: [w.svc.music.ref] }), CUR);
   d.need({ id: 'song', service: 'media', want: { item: 't-morning' } });
-  expect(await d.until('song')).toMatchObject({ state: 'done' });
+  const done = await d.until('song');
+  expect(done).toMatchObject({ state: 'done' });
+  await told(gw, done.agreement as HashId);
   expect((await play(d.agent, w.svc.music.ref, 't-morning')).content.length).toBeGreaterThan(0);
 });

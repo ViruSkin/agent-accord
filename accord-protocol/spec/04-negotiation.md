@@ -153,6 +153,8 @@ son for his mother at her request.
 - **The principal's money.** The representative pays with its own money or from an allowance: an amount that the
   principal has placed in the network in the representative's name and that the representative spends only by moving it
   into deals (section 12 §Spending by power of attorney, ADR 0097); refunds and the remainder go to the principal.
+  `pay_to` of the representative's role MUST be the address of the payer in the line of the allowance (ADR 0149): the principal's own or that of their joint purse. The line has no `view`: the
+  representative takes the full address with the same `did` and `owner` from the power of attorney or the permission.
 - **On the responding side** (ADR 0098) — in the acceptance: `principal: { principal, power }`, for all roles of that
   party in the offer; the document MUST be issued to it. The acceptance signature covers it. Before `agreement.complete`
   the author MUST check the power of attorney in the same way (for each role of the party); an author that does not
@@ -167,7 +169,7 @@ son for his mother at her request.
   `{ agreement, opened, urls, key }`. `opened` — the content keys of the sealed parts the representative can open, by their `commit`; `urls` — the addresses of the sides; `key` — the present secret and the
   history of the key of the principal's role in the deal, in the form given to staff (section 01 §Organization staff). It repeats with growing pauses until it gets through. The reply is `power.deal { ok }`.
 - The principal's address comes with the power of attorney, outside the document.
-- The principal MUST check: the agreement is signed by all; a role held by the sender names the principal; `pay_to` of this role is the principal's address; the key is the one of this role;
+- The principal MUST check: the agreement is signed by all; a role held by the sender names the principal; `pay_to` of this role is an address of the principal or of their joint purse; the key is the one of this role;
   the power of attorney is one the principal has given, or the principal's money is in the deal. It opens a sealed part only if it fits its `commit`.
 - A claim (section 06 §Claim) that the representative makes about such a deal is told in the same way, without `key`.
 - The principal's agent SHOULD show the deals an allowance was spent into (`moves` of the `spend` facts) that nobody has told about.

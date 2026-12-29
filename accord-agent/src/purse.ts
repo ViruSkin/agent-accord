@@ -311,6 +311,8 @@ export class Purses {
   ids(): string[] { return Object.entries(this.s.purses).filter(([, p]) => !p.left && !p.successor).map(([id]) => id); }
   charter(id: string): PurseCharter { return structuredClone(this.get(id).charter); }
   balance(id: string, currency: string): number { return this.net().purseWallet(id).balances()[currency] ?? 0; }
+  /** The name of our purse with this address, also of one that has been replaced. */
+  byOwner(owner: string): string | null { return Object.entries(this.s.purses).find(([id, p]) => !p.left && this.net().purseWallet(id).address.owner === owner)?.[1].charter.name ?? null; }
   address(id: string): ShieldedAddress { this.get(id); return this.net().purseWallet(id).address; }
   /** Contributions that have really come to the purse (or to the one it replaces), each note once. */
   private verified(id: string): PurseEntry[] {

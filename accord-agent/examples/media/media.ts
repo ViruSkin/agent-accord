@@ -5,6 +5,7 @@ import { factBy } from '../../../accord-chain/src/index.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { unseal, request, createEnvelope, HttpChannel, fetchLog, holderProofFromQr, decryptWithKey, isKeyed, type Did, type Json, type HashId, type HeldDocument, type Quote, writeJson } from 'accord-core';
+import type { OnBehalf } from '../../src/device.ts';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, ACCESS_TYPE, MT_PLAY, MT_KEY, mediaPlan, type MediaQuoteTerms, type AccessFields, type Money } from './profile.ts';
 
@@ -38,7 +39,7 @@ export async function purchase(agent: Agent, svc: Service, what: { plan: string 
 /** allowance — pay from the principal's allowance (ADR 0097) instead of own money. */
 export async function purchaseFor(agent: Agent, svc: Service, what: { plan: string } | { item: string }, o: { chain: ChainRef; principal: Did; holder: Did; maxPrice?: number; allowance?: string; quoted?: { quote: Quote; price: Money } }): Promise<{ id: HashId; price: Money }> {
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
-  return buy(agent, svc, what, { ...o, principals: agent.actingFor(o.principal, PROFILE, 'buyer') });
+  return buy(agent, svc, what, { ...o, principals: agent.actingFor(o.principal, PROFILE, 'buyer'), ...(o.allowance ? { from: { principal: o.principal, allowance: o.allowance } } : {}) });
 }
 
 /** The price of access for this holder key; the quote is good for the purchase until it expires. */
@@ -49,17 +50,17 @@ export async function quoteMedia(agent: Agent, svc: Service, what: { plan: strin
   return { quote, price: (await unseal(t.price as never, agent.keys) as unknown as { price: Money }).price };
 }
 
-async function buy(agent: Agent, svc: Service, what: { plan: string } | { item: string }, o: { chain: ChainRef; holder: Did; after?: string; maxPrice?: number; principals?: Parameters<Agent['deals']['propose']>[0]['principals']; allowance?: string; quoted?: { quote: Quote; price: Money } }): Promise<{ id: HashId; price: Money }> {
+async function buy(agent: Agent, svc: Service, what: { plan: string } | { item: string }, o: { chain: ChainRef; holder: Did; after?: string; maxPrice?: number; principals?: Parameters<Agent['deals']['propose']>[0]['principals']; from?: OnBehalf; quoted?: { quote: Quote; price: Money } }): Promise<{ id: HashId; price: Money }> {
   const { quote, price } = o.quoted ?? await quoteMedia(agent, svc, what, o), t = quote.terms as unknown as MediaQuoteTerms;
   if (o.maxPrice !== undefined && price.amount > o.maxPrice) throw Object.assign(new Error(`price ${price.amount / 100} is above the approved ${o.maxPrice / 100}`), { price });
-  const ref = `media:${quote.id}`;
+  const ref = `media:${quote.id}`, payer = agent.payer(o.from);
   const terms = { what: t.what as unknown as Json, service_url: svc.url, payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: price.currency, plan: mediaPlan({ issue_ms: 10 * 60_000 }),
-    keys: { buyer: agent.dealKey(ref), provider: t.deal_key }, pay_to: { buyer: agent.payTo(), provider: t.pay_to } } } as unknown as Json;
+    keys: { buyer: agent.dealKey(ref), provider: t.deal_key }, pay_to: { buyer: payer.pay_to, provider: t.pay_to } } } as unknown as Json;
   const res = await agent.deals.propose({ profile: PROFILE, roles: { buyer: agent.did, provider: svc.did }, terms, quotes: [quote], urls: { [svc.did]: svc.url }, ...(o.principals ? { principals: o.principals } : {}) });
   if (!res.ok) throw new Error(`the service did not accept: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   const issued = new Promise<void>(r => { const off = agent.party!.on(e => { if (e.escrow === res.id && factBy(e, 'issued', 'provider')) { off(); r(); } }); });
-  const f = o.allowance ? await agent.payFromAllowance(o.allowance, res.id, [{ payout: 0, cap: price.amount, to: t.pay_to }]) : await agent.deals.fund(res.id, [{ cap: price.amount, to: t.pay_to }]);
+  const f = await payer.fund(res.id, [{ cap: price.amount, to: t.pay_to }]);
   if (!f.ok) throw new Error(`the payment was not locked: ${f.error}`);
   await issued;
   return { id: res.id, price };

@@ -33,6 +33,7 @@
 - An arbiter that has moved (spec 06 §Accreditation of arbiters, ADR 0146): `accreditor.address`, record `accord.accreditation.arbiter.address`.
 - **Breaking:** a line has one more reader (spec 12, ADR 0147): `copies` in `shield.escrow.open` and `shield.escrow.deposit`; in `shield.escrow.spend` `copies`, `rem_copy` instead of `payer_openings`, `rem_payer_opening`, `copy` in the line. Returns and claims for a purchase paid by somebody else (spec 06, commerce).
 - The principal is told of deals made with their money (spec 04 §What the principal is told, ADR 0148): `power.deal`; the principal may make a claim and return a purchase; the address of the money is checked by the shop and in every claim.
+- A deal paid from an allowance names the address of the allowance's payer (spec 04 §Deal by power of attorney, ADR 0149): `back` in `device.grant` (spec 01).
 - One-time blind tokens (ADR 0114): spec 09 §One-time tokens.
 - hire/v0: a job board (ADR 0126) — anonymous candidate cards, invitations; record `jobs.rules`, messages `jobs.*`; the application field `card`. **Breaking:** schema `jobs` 0.2 —
   `requires` of a vacancy is a list `{ type, fields, match }`, a required `status`, new `employment` and `text`.

@@ -155,8 +155,8 @@ nothing new. The owner's agent takes part only in the messages below; purchases 
 - **Pairing.** `device.pair { code?, url }` → `device.pair { ref, key, pay_to, services }`. `code` comes with the device; a
   device without an owner MUST refuse a wrong code, and a device with an owner — anyone but the owner. `url` is the
   owner's address; `key` and `pay_to` are for a new allowance named `ref`.
-- **Permission.** `device.grant { sealed }`: `{ name, policy, power, allowance, ref, place }` — the rules, the power of
-  attorney with the owner's address, the allowance id and where to deliver. A new permission replaces the previous one.
+- **Permission.** `device.grant { sealed }`: `{ name, policy, power, allowance, ref, place, back? }` — the rules, the power of
+  attorney with the owner's address, the allowance id and where to deliver; `back` — the address of the joint purse, if the allowance is from it (ADR 0149). A new permission replaces the previous one.
 - **Rules** (`policy`): an ordered list `{ name, service, filters?, sellers?, mode, max?, limits? }`, where `service` is a
   sphere profile without a version, `filters` are conditions of section 03 on the offer found, and `mode` is `auto`, `ask` or
   `refuse`; the first rule that fits applies. Also overall `limits`, `otherwise` (`ask` or `refuse`) and the term `until`.

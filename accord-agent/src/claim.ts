@@ -1,6 +1,6 @@
 // A claim after a deal is closed (spec 06 §Claim, ADR 0138): the money is with the other side, but it does not keep what it promised in the deal —
 // does not take the goods back, does not repair under the warranty. The arbiters are those of the deal; the other side cannot refuse them any more.
-import { createOffer, offerId, seal, unseal, type ArbiterCase, type HashId, type Json } from 'accord-core';
+import { createOffer, offerId, principalsOf, seal, unseal, type ArbiterCase, type HashId, type Json } from 'accord-core';
 import { checkClaim, claimTerms, isClaim, type ClaimAsk } from '../../accord-chain/src/index.ts';
 import type { Agent } from './agent.ts';
 import type { OnBehalf } from './device.ts';
@@ -17,7 +17,7 @@ export async function fileClaim(agent: Agent, o: ClaimInput): Promise<{ id: Hash
   const to = deal.offer.roles[o.role];
   if (!to || to === agent.did) throw new Error(`the deal has no other side "${o.role}"`);
   if (!Number.isSafeInteger(o.amount) || o.amount <= 0) throw new Error('amount: an integer > 0');
-  if (o.from && agent.principalPayTo(o.from.principal)?.owner !== agent.backTo(o.deal).owner) throw new Error('the allowance can pay only for a claim about a purchase of the same principal');
+  if (o.from && !Object.entries(principalsOf(deal)).some(([r, d]) => d === o.from!.principal && deal.offer.roles[r] === agent.did)) throw new Error('the allowance can pay only for a claim about a purchase of the same principal');
   const ref = `claim:${crypto.randomUUID()}`, currency = (deal.offer.terms as { payment?: { currency?: string } }).payment?.currency ?? '';
   const quotes = (deal.offer.terms as { arbiter_quotes?: { issuer: typeof to }[] }).arbiter_quotes ?? [];
   const ask: ClaimAsk = { amount: o.amount, currency, statement: o.statement };

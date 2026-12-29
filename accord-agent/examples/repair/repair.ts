@@ -24,9 +24,8 @@ async function withArbiter(agent: Agent, workshop: { did: Did; url: string }, qu
 }
 async function conclude(agent: Agent, c: Checked, chain: ChainRef, cap: number, currency: string, extra: Record<string, Json>, onBehalf?: OnBehalf): Promise<HashId> {
   // the value of a lost item goes to whoever owns it
-  const mine = onBehalf ? agent.principalPayTo(onBehalf.principal) : agent.payTo();
-  if (!mine) throw new Error('the principal\'s address is not known: a power of attorney kit is needed');
   await agent.connectChain({ url: chain.url, chain: chain.chain });
+  const mine = agent.payer(onBehalf).pay_to;
   const ref = `repair:${c.quote.id}`, seat = seatParts(c.arbiter);
   const terms = { ...extra, workshop_url: c.url, ...c.lot,
     payment: { mode: 'chain-escrow', chain: chain.did, chain_url: chain.url, currency, plan: withSeat(repairPlan(c.terms.plan), c.arbiter),
