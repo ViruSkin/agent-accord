@@ -173,3 +173,10 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0153. Whoever acts in a deal finds a side that has moved](0153-everybody-finds-a-side-that-moved.md) — accepted
 - [0154. Members of a purse act in an open deal made with its money](0154-purse-members-act-in-open-deals.md) — accepted
 - [0155. A party shows the arbiter what is sealed](0155-party-shows-the-arbiter.md) — accepted
+- [0156. Each side of a dispute has time to answer](0156-time-to-answer-in-a-dispute.md) — accepted
+- [0157. Arbiters are found through an indexer](0157-arbiters-through-an-indexer.md) — accepted
+- [0158. A dispute about a food order](0158-food-dispute.md) — accepted
+- [0159. Return by courier and exchange](0159-return-by-courier-and-exchange.md) — accepted
+- [0160. A court annuls a document](0160-court-annuls-a-document.md) — accepted
+- [0161. Votes hidden until the deadline](0161-hidden-votes.md) — accepted
+- [0162. A ballot for a circle](0162-ballot-for-a-circle.md) — accepted
