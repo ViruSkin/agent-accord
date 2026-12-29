@@ -37,6 +37,9 @@
 - Acting by the key of the role after a deal (spec 04, ADR 0150): `acting` in the request for a return (commerce) and in the terms of a claim (spec 06); `bought` among the messages of a joint purse (spec 01).
 - A joint purse pays the fee for a claim about its purchase (spec 01, spec 06, ADR 0151).
 - The principal acts in an open deal made for them (spec 04 §The principal acts, spec 06, ADR 0152).
+- `arbiter.where` with `deal` and `acting`: also for the other sides, a principal and a member of a purse; `indexer.where` (spec 03, spec 06, ADR 0153).
+- Members of a joint purse act in an open deal: when they get the key of the role, `acting` for the arbiter (spec 01, 04, 06, ADR 0154).
+- A party shows the arbiter sealed parts of the deal: `data.opened` in `arbiter.evidence` (spec 06 §Disclosure to the arbiter, ADR 0155).
 - One-time blind tokens (ADR 0114): spec 09 §One-time tokens.
 - hire/v0: a job board (ADR 0126) — anonymous candidate cards, invitations; record `jobs.rules`, messages `jobs.*`; the application field `card`. **Breaking:** schema `jobs` 0.2 —
   `requires` of a vacancy is a list `{ type, fields, match }`, a required `status`, new `employment` and `text`.

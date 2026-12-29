@@ -83,6 +83,11 @@ a size — the agent sees models and patterns, and the size is chosen later.
    does not exclude the participant. When the author returns, it introduces itself again (item 7), and the indexer
    resubscribes to the author itself. There are no retries on a timer.
 
+### Address (ADR 0153)
+Whoever has a deal with a participant and does not find it at the address they know MAY ask an indexer: `indexer.where { did }` → `indexer.where { url }`. `url` is the address from the
+registration; the indexer MUST answer `null` if it serves no public records of this participant. The access rules are those of search. The one who asks MUST use the address only if the participant
+itself answers at it with its signed card (section 10), and SHOULD ask the arbiters of the deal first (section 06).
+
 ### Receipt (v0)
 A separate signed document:
 `{ v: 0, indexer, author, seq, head, accepted: [id…], rejected: [{ id, errors }…], accepted_at, sig }`.

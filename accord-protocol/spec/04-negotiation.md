@@ -105,7 +105,7 @@ particular sphere is set by the sphere profile.
 - **Disclosure to the arbiter.** In a dispute a party gives the arbiter the content key of the relevant
   sealed part. The arbiter decrypts the ciphertext that lies under the agreement's
   signature, so what is disclosed cannot be forged. Only what relates to the dispute is
-  disclosed.
+  disclosed. How — section 06 §Disclosure to the arbiter.
 
 ## Composite order (v0, ADR 0038)
 An order from several performers at once (two kitchens and a courier, a shop and delivery) is **one agreement** with all
@@ -181,10 +181,11 @@ son for his mother at her request.
 - The principal MUST NOT replace the key of the role (section 12, `keys.rotate`): the next secret is the representative's.
 
 ### Acting by the key of the role (ADR 0150)
-- Whoever is not named in a deal but holds the key of a role in it MAY act for this role after the deal is over, under their own did, by showing
+- Whoever is not named in a deal but holds the key of a role in it MAY act for this role after the deal is over, and before the arbiter of an open one, under their own did, by showing
   `acting` — a signature by that key over `"accord/acting/v1\n" ‖ JCS({ deal, did })`, `did` — the one who acts. Whoever serves a side after the deal MUST accept them like the side itself, if the
   signature is by the key named in `payment.keys` and `did` is the sender. The money still goes only to the address in the deal.
-- The key of a role MUST NOT be handed to other members of a joint purse while the deal is open.
+- In an open deal the holder of the key MAY sign everything the role can, as in §The principal acts, and MUST NOT replace it. While the deal is open, the key MUST NOT be handed to a member of a joint
+  purse unless they decide in it and could have paid the sum alone by its rules (section 01, ADR 0154).
 
 ## Where it is stored
 In v0 agreements are stored by each party separately (`data/agreements`). A party MAY refer to an agreement

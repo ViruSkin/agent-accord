@@ -195,7 +195,7 @@ them has accepted. Counterparties need nothing new.
 - **A claim paid by the purse** (ADR 0151). The purse MAY pay the arbiter's fee only for a claim about a deal whose address is the purse's. `agreement` in `ask` and `entry` is then the claim: it has only its
   author's signature, and an agent MUST check it as in section 06 §Claim and MUST show the person which deal it is about and whether the ruled money comes to the purse. A rule with `only` does not cover it.
 - **What was bought for the purse** (ADR 0150). `bought { purse, deal }`, `deal` as in `power.deal` (section 04): a member who is told of a deal paid with the purse's money MUST pass it on to the others at once
-  without `key`; when the deal is over, also with `key` to those in `change.of`. A claim about such a purchase is told in the same way. The receiver MUST check that the deal is signed by all, names the sender
+  without `key`; with `key` — when the deal is over, to those in `change.of`, and at once to those of them for whom a rule with one vote and without `only` allows the sum (ADR 0154). A claim about such a purchase is told in the same way. The receiver MUST check that the deal is signed by all, names the sender
   as the principal (for a claim — as the claimant), that its address is the purse's and that the key is the one of the role.
 - **In someone's name.** If the money belongs to an organization, its people buy with a power of attorney from it (section 04 §Deal by power of attorney); the
   organization itself is not a member. The purse decides about the money, the power of attorney about the name.
