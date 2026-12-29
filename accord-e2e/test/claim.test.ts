@@ -4,9 +4,9 @@ import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from '
 setDefaultTimeout(110_000);
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createEnvelope, generateKeyPair, HttpChannel, request, verifyReview, writeJson, type HashId, type Json } from '../../accord-core/src/index.ts';
+import { createEnvelope, generateKeyPair, HttpChannel, request, verifyReview, writeJson, type Did, type HashId, type Json } from '../../accord-core/src/index.ts';
 import { MT_CLAIM, checkClaim, type Party } from '../../accord-chain/src/index.ts';
-import { fileClaim, pursueClaim } from '../../accord-agent/src/index.ts';
+import { Agent, fileClaim, pursueClaim } from '../../accord-agent/src/index.ts';
 import { answerThrough } from '../../accord-node/src/index.ts';
 import { buy } from '../../accord-agent/examples/commerce/buy.ts';
 import { startWorld, CUR, REPO, type World } from '../src/world.ts';
@@ -18,8 +18,22 @@ beforeAll(async () => { w = await startWorld({ dir: new URL('../.test-data/claim
 afterAll(() => w?.stop());
 const closed = (p: Party, id: string) => new Promise<void>(r => { const t = () => !!p.deal(id)?.closed; const off = p.on(() => { if (t()) { off(); r(); } }); if (t()) { off(); r(); } });
 const me = () => w.agent.party!, shop = () => w.shop.node.party!;
-const purchase = async () => {
-  const r = await buy(w.agent, { query: json('examples/queries/paint-large.json'), quantity: 1, zone: order.zone, address: order.address, chain: w.chain, arbiters: w.buyerArbiters, policy });
+/** A principal who has given our agent a power of attorney and an allowance. */
+const principal = async () => {
+  const mum = await Agent.init(join(w.dir, `mum-${crypto.randomUUID().slice(0, 8)}`));
+  await mum.applyCredential(w.verifier.did, w.verifierUrl, { name: 'Malee', birth_date: '1950-03-08' });
+  const passport = mum.awaitCredential(); await w.approveLast(); await passport;
+  await mum.connectChain(w.chain);
+  await w.mint(mum.payTo(), 1_000_000); await mum.party!.wallet.waitBalance(CUR, 1_000_000);
+  const kit = mum.grantPowerKit(w.agent.did, { profiles: ['commerce'], roles: ['buyer'] }, { ttlMs: 86_400_000 });
+  expect(await w.agent.acceptPower(kit)).toBe(true);
+  const allowance = await mum.openAllowance(w.agent.allowanceKey('mum') as never, { amount: 900_000, currency: CUR, power: kit.power });
+  w.agent.acceptAllowance(allowance, 'mum', mum.did);
+  await new Promise<void>(r => { const t = () => w.agent.allowanceLeft(allowance) === 900_000; const off = me().on(() => { if (t()) { off(); r(); } }); if (t()) { off(); r(); } });
+  return { mum, allowance };
+};
+const purchase = async (onBehalf?: { principal: Did; allowance: string }) => {
+  const r = await buy(w.agent, { query: json('examples/queries/paint-large.json'), quantity: 1, zone: order.zone, address: order.address, chain: w.chain, arbiters: w.buyerArbiters, policy, ...(onBehalf ? { onBehalf } : {}) });
   if (!r.ok) throw new Error(JSON.stringify(r.refusals));
   return { id: r.agreementId as HashId, price: (r.summary.goods_max_total as { amount: number }).amount };
 };
@@ -63,6 +77,26 @@ describe('a claim after a closed deal', () => {
     expect(cert.unpaid).toBeUndefined();
     await until(() => w.shop.node.claims.state(w.shop.node.claims.get(c.id)!) === 'lost');
     expect((await cli('claim-answer', c.id, '--text', 'one more thing', '--node', w.shop.url)).err).toContain('the claim is over');
+  });
+
+  test('bought from an allowance: the principal gets the ruled sum, the fee is from the allowance too, the representative gets nothing (ADR 0147)', async () => {
+    const { mum, allowance } = await principal(), mine = me().wallet.balance(CUR);
+    const { id, price } = await purchase({ principal: mum.did, allowance });
+    await receive(id);
+    const from = { principal: mum.did, allowance }, claim = { deal: id, role: 'seller', amount: price, statement: 'no return', url: w.shop.url }, own = await purchase();
+    await receive(own.id);
+    const paid = me().wallet.balance(CUR);
+    expect(paid).toBeLessThan(mine);
+    await expect(fileClaim(w.agent, { ...claim, deal: own.id, from })).rejects.toThrow('the same principal');
+    const news = told(), before = w.agent.allowanceLeft(allowance), c = await fileClaim(w.agent, { ...claim, from }), got = await news;
+    expect(before - w.agent.allowanceLeft(allowance)).toBe(got.fee);
+    await w.shop.node.claims.answer(c.id, { text: 'the can was opened', deposit: true });
+    const had = mum.party!.wallet.balance(CUR);
+    await w.arbiters[0]!.a.rule(c.id, { amounts: { claimant: price - 100 }, reason: 'the rules of the shop do not speak of opened cans' });
+    await Promise.all([closed(me(), c.id), closed(shop(), c.id)]);
+    await mum.party!.wallet.waitUntil(() => mum.party!.wallet.balance(CUR) === had + price - 100);
+    expect(me().wallet.balance(CUR)).toBe(paid);
+    mum.close();
   });
 
   test('the arbiter has moved: both sides find it by the journal of the accreditor', async () => {
