@@ -15,6 +15,10 @@ import { SCHEMA, LISTING } from '../../accord-agent/examples/board/profile.ts';
 import { HitBook, coreTools } from '../../accord-gateway/src/tools.ts';
 import { claimsSection } from '../../accord-gateway/src/claims.ts';
 import { boardTools } from '../../accord-gateway/examples/board/board.ts';
+import { createEnvelope, generateKeyPair, HttpChannel, request } from '../../accord-core/src/index.ts';
+import { MT_MOVED } from '../../accord-chain/src/index.ts';
+import { Gateway, startGateway } from '../../accord-gateway/src/index.ts';
+import { boardSphere } from '../../accord-gateway/examples/board/board.ts';
 import { startBoardWorld, type BoardWorld, type Person } from '../src/board-world.ts';
 
 let w: BoardWorld;
@@ -219,6 +223,34 @@ describe('classifieds board', () => {
     await seller.gw.agent.party!.wallet.waitUntil(() => w.bal(seller.gw.agent.party) === s0 + 150_000 - 40_000);
     expect((await run('accord_claims_received', {}))[0]).toMatchObject({ claim: c.id, state: 'lost' });     // lost and paid
     await expect(run('accord_claim_answer', { claim: c.id, text: 'more', deposit: false })).rejects.toThrow('the claim is over');
+  });
+
+  test('the seller has moved: the claim finds them at the new address, and nobody can move them instead', async () => {
+    const seller = await w.person('Nina', 'D-1570', 100_000), buyer = await w.person('Egor', 'D-1580', 500_000);
+    const l = await post(seller, 'Record player'), peer = { did: seller.gw.agent.did, url: seller.url }, old = seller.url;
+    const { id } = await buyListing(buyer.gw.agent, peer, await quoteListing(buyer.gw.agent, peer, l.code, 'safe'), { chain: w.chain });
+    const closed = [buyer, seller].map(async p => { let seq = 0; for (;;) { const e = await p.gw.nextEvent(seq); seq = e.seq; if (e.kind === 'escrow.closed' && (e.data as { agreement: string }).agreement === id) return; } });
+    await meet(seller.gw.agent, id, x => buyer.gw.agent.answerMeeting(x, q => q.escrow === id));
+    await buyer.gw.agent.deals.fact(id, 'received');
+    await Promise.all(closed);
+    const dir = seller.gw.dir;
+    seller.srv.stop(true); seller.gw.agent.close();
+
+    const c = await fileClaim(buyer.gw.agent, { deal: id, role: 'seller', amount: 10_000, statement: 'It does not turn', url: old });
+    const drawn = await buyer.gw.agent.drawnArbiter(c.id), arb = w.arbiters.find(x => x.a.did === drawn.did)!.a;
+    // somebody who knows the quote says "I have moved": it is about themselves only
+    const liar = generateKeyPair(), quotes = (buyer.gw.agent.deals.agreement(id)!.offer.terms as { arbiter_quotes: { id: string; issuer: string }[] }).arbiter_quotes.filter(q => q.issuer === arb.did).map(q => q.id);
+    const move = (body: object) => request(new HttpChannel(drawn.url!), liar, createEnvelope(liar, { to: arb.did, type: MT_MOVED, body: body as Json }), MT_MOVED);
+    expect((await move({ url: buyer.url, quotes: [...quotes, '../../keys', 'A'.repeat(22)] })).body).toEqual({ known: 1 });
+    await expect(move({ url: 'file:///etc/passwd', quotes })).rejects.toThrow('url');
+    expect(arb.case(c.id)!.claim!.told).toBeNull();
+
+    seller.gw = await Gateway.open(dir);
+    seller.srv = await startGateway(seller.gw, { port: 0, chain: w.chain, spheres: [boardSphere({ chain: w.chain })] });
+    seller.url = seller.srv.url;
+    expect(seller.url).not.toBe(old);
+    let seq = 0; for (;;) { const e = await seller.gw.nextEvent(seq); seq = e.seq; if (e.kind === 'claim.received') { expect(e.data).toMatchObject({ claim: c.id, state: 'to_answer' }); break; } }
+    expect(seller.gw.agent.whereabouts.pending()).not.toContain(arb.did);
   });
 
   test('haggling: the seller\'s AI answers by itself under the person\'s rule — a counter-price, the last price; the purchase is at the haggled price', async () => {
