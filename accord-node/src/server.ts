@@ -15,6 +15,6 @@ export function startServer(node: Node, port: number, hostname = '127.0.0.1', op
   void node.reconnectIndexers();
   // the arbiters of our deals must be able to find us, should a claim come (ADR 0142)
   const at = node.config().public_url;
-  if (at) node.whereabouts.at(at);
+  if (at) void node.whereabouts.at(at);
   return { ...srv, stop(force?: boolean) { off(); claims(); node.whereabouts.stop(); node.stopWatching(); node.stopIndexers(); srv.stop(force); } };
 }
