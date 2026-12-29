@@ -71,7 +71,7 @@ export interface World {
   indexers: { ix: Indexer; url: string }[];
   shop: Org; shop2: Org | null; carrier: Org;
   /** Two arbiters trusted by everyone: the network draws the specific one after a dispute. */
-  arbiters: { a: Arbiter; url: string }[];
+  arbiters: { a: Arbiter; url: string; /** Like an organization's. */ move(): Promise<void> }[];
   /** Arbiter tariffs: the first — 2% (20–2000 ₽), the second — expensive: at least 1500 ₽, above the parties' caps (1000 ₽). */
   arbiterTariffs: ArbiterTariff[];
   /** The shop's and the carrier's rules about arbiters — can be changed on the fly in tests. */
@@ -104,6 +104,13 @@ export interface World {
   /** A trust view with verifiers (passports of organizations, for example customs). */
   trustView(): import('../../accord-core/src/index.ts').TrustView;
   stop(): void;
+}
+
+/** A port nobody listens on. */
+async function freePort(): Promise<number> {
+  const s = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response() }), p = s.port!;
+  await s.stop(true);
+  return p;
 }
 
 export async function startWorld(o: WorldOptions): Promise<World> {
@@ -170,13 +177,21 @@ export async function startWorld(o: WorldOptions): Promise<World> {
     { currency: CUR, brackets: [{ upto: 100_000, fee: 2_000 }, { upto: 1_000_000, fee: 15_000 }, { upto: 10_000_000, fee: 80_000 }, { upto: null, fee: 200_000 }] },
     { currency: CUR, brackets: [{ upto: 10_000_000, fee: 150_000 }, { upto: null, fee: 500_000 }] },
   ];
-  const arbitersList: { a: Arbiter; url: string }[] = [];
+  const arbitersList: World['arbiters'] = [];
   for (const [i, port] of [[1, P.arbiter], [2, P.arbiter2]] as [number, number | undefined][]) {
     const a = await Arbiter.init(d(`arbiter${i}`), { name: `Arbiter No. ${i}`, tariff: arbiterTariffs[i - 1]! });
     const s = arbiterServe(a, port ?? 0); stops.push(s);
     a.node.setConfig({ public_url: url(s) });
     parties.push(await a.node.connectChain(chain));
-    arbitersList.push({ a, url: url(s) });
+    let live: Stoppable = s;
+    arbitersList.push({ a, url: url(s), async move() {
+      live.stop(true);
+      const next = await freePort();
+      a.node.setConfig({ public_url: `http://127.0.0.1:${next}` });
+      parties.push(await a.node.connectChain(chain));
+      live = arbiterServe(a, next); stops.push(live);
+      this.url = url(live);
+    } });
   }
   // the cargo insurer: tariff 1% of coverage, 10–1000 ₽; capital for coverage deposits
   const insurer = await Insurer.init(d('insurer'), { name: 'Cargo Insurer', tariff: { bp: 100, min: 1000, max: 100_000, currency: CUR }, max_coverage: 1_000_000 });
@@ -224,8 +239,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
     await approveLast();
     await decision;
     const o: Org = { node, url: url(server), server, async move() {
-      const free = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response() }), next = free.port!;
-      await free.stop(true);
+      const next = await freePort();
       this.server.stop(true);
       node.setConfig({ public_url: `http://127.0.0.1:${next}` });
       parties.push(await node.connectChain(chain));
@@ -250,6 +264,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   view = () => trustFeed.view;
   const shop = await org('shop', P.shop, shopData.organization_claims, n => ({ behavior: shopBehavior(n, shopOpts), extra: exportHandlers(n, { origin: 'RU', ship_to: ['TH', 'KZ'], view: () => trustFeed.view }) }));
   await shop.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
+  shop.node.arbiterUrl = a => trustFeed.view.arbiterUrl(a);
   await publishCatalog(shop.node, indexers[0]!.ix.did, 'goods', shopData);
   for (const x of indexers) { await shop.node.fetchSchemas(x.ix.did, x.url); await shop.node.register(x.ix.did, shopData.disclose); }
 
