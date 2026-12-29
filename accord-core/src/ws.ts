@@ -1,6 +1,7 @@
 // WebSocket channel: subscription to a participant's journal — new records arrive at once, without polling. spec: 10
 // §WebSocket
 import { tap } from './tap.ts';
+import { atTime } from './time.ts';
 import { watch, type FSWatcher } from 'node:fs';
 import { createEnvelope, verifyEnvelope, ReplayGuard, type Envelope } from './envelope.ts';
 import { createMessageServer, errorReply, publicError, MAX_ENVELOPE_BYTES, MESSAGES_PATH, type MessageHandler } from './http.ts';
@@ -48,6 +49,24 @@ export interface KeepOptions { keep?: boolean | 'always'; onDown?: () => void; o
 const MAX_PAUSE_MS = 5000, MAX_PAUSE_OFFLINE_MS = 60_000;
 /** The pause before the next attempt: at once, then growing. */
 export const reconnectPause = (attempt: number, max = MAX_PAUSE_MS): number => attempt ? Math.min(max, 100 * 2 ** Math.min(attempt, 20)) : 0;
+/** The longest pause of keepTrying. */
+const MAX_TRY_PAUSE_MS = 3_600_000;
+/**
+ * Say something to one who may be out of reach: at once, then again after a growing pause until it gets through. hopeless — errors after which
+ * trying again is useless. first — when the first attempt is over, whatever its outcome.
+ */
+export function keepTrying(attempt: () => Promise<unknown>, o: { hopeless?: (e: unknown) => boolean; onError?: (e: Error) => void; pause?: (n: number) => number } = {}): { first: Promise<void>; stop(): void } {
+  let stopped = false, off = () => {};
+  const go = async (n: number): Promise<void> => {
+    try { await attempt(); }
+    catch (e) {
+      if (stopped) return;
+      o.onError?.(e as Error);
+      if (!o.hopeless?.(e)) off = atTime(Date.now() + (o.pause ?? (i => reconnectPause(i + 5, MAX_TRY_PAUSE_MS)))(n), () => void go(n + 1), { unref: true });
+    }
+  };
+  return { first: go(0), stop() { stopped = true; off(); } };
+}
 function hold(url: string, o: KeepOptions, h: { open(ws: WebSocket): void; message(data: string): void; broken(e: Error): void; closed(): void }) {
   let ws: WebSocket, done = false, up = false, ever = false, attempt = 0, timer: ReturnType<typeof setTimeout> | null = null;
   let ok!: () => void, bad!: (e: Error) => void;

@@ -4,10 +4,13 @@ import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identit
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
 import { isTime } from './time.ts';
 import type { RecordId } from './record.ts';
+import { AccordError } from './http.ts';
 
 export const MT_INDEXER_SCHEMAS = 'indexer.schemas';
 export const MT_INDEXER_SCHEMA_LIST = 'indexer.schema_list';
 export const MT_INDEXER_REGISTER = 'indexer.register';
+/** The indexer has refused us, not merely failed: introducing ourselves again changes nothing. */
+export const refusedByIndexer = (e: unknown): boolean => e instanceof AccordError && (e.code === 'forbidden' || e.code === 'chain_mismatch');
 /** Stream: a participant gets its receipts at the moment they are issued (WebSocket). */
 export const MT_INDEXER_WATCH = 'indexer.watch';
 export const MT_INDEXER_RECEIPT = 'indexer.receipt';
