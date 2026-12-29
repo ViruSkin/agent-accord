@@ -8,7 +8,7 @@ import {
   tariffFee, tariffErrors, arbiterRequestTotal, type DealTotal, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff,
   RESPONDENT_ROLE, verifyAgreement, partiesOf, offerId, ARBITER_PROFILE, type Agreement, type Quote, type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal, unseal, atTime, reconnectPause, type Sealed,
 } from 'accord-core';
-import { CLAIM_PAYOUT, MT_CLAIM, Wallet, checkClaim, isClaim, type Claim, type ClaimTerms, type LineOpening, factBy, seatOf, type DealEvent, type PlanPublic, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { MAX_MOVED_QUOTES, MT_MOVED, CLAIM_PAYOUT, MT_CLAIM, Wallet, checkClaim, isClaim, type Claim, type ClaimTerms, type LineOpening, factBy, seatOf, type DealEvent, type PlanPublic, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 
 /** Payment in the agreement: shielded escrow of the Accord Network (a plan without amounts). */
 interface ChainPayment { mode: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress>; currency: string }
@@ -41,6 +41,8 @@ const MAX_EVIDENCE = 100, MAX_EVIDENCE_BYTES = 256 * 1024;
 export interface ArbiterConfig { tariff: ArbiterTariff; /** How long the other side of a claim may think over its answer. */ answer_ms?: number }
 /** At least this long: the other side did not know about the claim. */
 const ANSWER_MS = 3 * 86_400_000;
+/** Participants whose addresses are kept under one quote: a deal has fewer sides. */
+const MAX_MOVED = 16;
 /** No tariff — free for any amount. */
 const FREE_TARIFF: ArbiterTariff = { currency: 'RUB', brackets: [{ upto: null, fee: 0 }] };
 
@@ -202,6 +204,38 @@ export class Arbiter {
     this.taking.set(id, run);
     return run;
   }
+  // ---------- new addresses of the sides (spec 06 §A new address, ADR 0142) ----------
+
+  private movedPath(quote: string) { return join(this.node.dir, 'moved', `${quote}.json`); }
+  private movedTo(quote: string): Record<Did, { url: string; at: string }> { return readJson(this.movedPath(quote), {}); }
+  /** Where a side of a claim is now: what it has told us itself, otherwise the address in the claim. */
+  private whereIs(t: ClaimTerms, who: Did): string | null {
+    const q = t.arbiter_quotes.find(q => q.issuer === this.did);
+    return (q && this.movedTo(q.id)[who]?.url) ?? t.respondent_url;
+  }
+  /** A side of a deal with our quote has moved. Whoever knows the quote speaks only for itself: the address is kept under the sender's did. */
+  private moved(env: Envelope): number {
+    const b = env.body as { url?: unknown; quotes?: unknown } | null, url = typeof b?.url === 'string' && b.url.length <= 2048 && URL.canParse(b.url) ? new URL(b.url) : null;
+    if (!url || !/^https?:$/.test(url.protocol) || !Array.isArray(b!.quotes) || b!.quotes.length > MAX_MOVED_QUOTES) throw new AccordError('bad_request', '{ url, quotes }');
+    let known = 0;
+    for (const id of new Set(b!.quotes)) {
+      if (typeof id !== 'string' || !this.node.deals().quote(id)) continue;
+      const all = this.movedTo(id), was = all[env.from];
+      if (!was && Object.keys(all).length >= MAX_MOVED) continue;
+      known++;
+      if (was && Date.parse(was.at) > Date.parse(env.created_at)) continue;       // an earlier message that came later
+      mkdirSync(join(this.node.dir, 'moved'), { recursive: true });
+      writeJson(this.movedPath(id), { ...all, [env.from]: { url: b!.url as string, at: env.created_at } });
+    }
+    // a claim that could not be delivered goes to the new address at once
+    if (known) for (const c of this.cases()) {
+      if (!c.claim || c.claim.told || c.status === 'ruled' || this.node.deals().deal(c.agreement)?.agreement.offer.roles.respondent !== env.from) continue;
+      this.wake.get(c.agreement)?.();
+      void this.tell(c.agreement);
+    }
+    return known;
+  }
+  private wake = new Map<string, () => void>();
   private telling = new Set<string>();
   /** Tell the other side about a claim; if it cannot be reached — again after a growing pause, until the case is over. */
   private async tell(id: HashId): Promise<void> {
@@ -210,13 +244,17 @@ export class Arbiter {
     try {
       for (let n = 0; ; n++) {
         const c = this.case(id), deal = this.node.deals().deal(id)?.agreement, t = deal?.offer.terms as unknown as ClaimTerms | undefined;
-        if (!this.node.party || !deal || !c?.claim || c.claim.told || c.status === 'ruled' || !t?.respondent_url) return;
+        if (!this.node.party || !deal || !c?.claim || c.claim.told || c.status === 'ruled') return;
+        const url = this.whereIs(t!, deal.offer.roles.respondent!);
+        if (!url) return;
         try {
-          await request(new HttpChannel(t.respondent_url), this.node.keys, createEnvelope(this.node.keys, { to: deal.offer.roles.respondent!, type: MT_CLAIM, body: { deal, answer_until: c.claim.answer_until } as unknown as Json }), MT_CLAIM);
+          await request(new HttpChannel(url), this.node.keys, createEnvelope(this.node.keys, { to: deal.offer.roles.respondent!, type: MT_CLAIM, body: { deal, answer_until: c.claim.answer_until } as unknown as Json }), MT_CLAIM);
           this.change(id, x => ({ ...x, claim: { ...x.claim!, told: new Date().toISOString() } }));
           return;
         } catch { /* out of reach */ }
-        await new Promise<void>(r => { atTime(Date.now() + reconnectPause(n + 5, 3_600_000), r, { unref: true }); });
+        if (this.whereIs(t!, deal.offer.roles.respondent!) !== url) continue;     // it has moved while we were trying
+        await new Promise<void>(r => { const off = atTime(Date.now() + reconnectPause(n + 5, 3_600_000), r, { unref: true }); this.wake.set(id, () => { off(); r(); }); });
+        this.wake.delete(id);
       }
     } finally { this.telling.delete(id); }
   }
@@ -364,6 +402,7 @@ export class Arbiter {
   handlers(): Record<string, MessageHandler> {
     return {
       [MT_ARBITER_DISPUTE]: async env => replyTo(this.node.keys, env, { type: MT_ARBITER_CASE, body: await this.dispute(env) as unknown as Json }),
+      [MT_MOVED]: async env => replyTo(this.node.keys, env, { type: MT_MOVED, body: { known: this.moved(env) } }),
       [MT_ARBITER_EVIDENCE]: async env => replyTo(this.node.keys, env, { type: MT_ARBITER_CASE, body: this.evidence(env) as unknown as Json }),
     };
   }
