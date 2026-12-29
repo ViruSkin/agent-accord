@@ -7,7 +7,7 @@ import { request, AccordError } from './http.ts';
 import { createEnvelope, DEFAULT_SKEW_MS, type Channel } from './envelope.ts';
 import { verifyQuote, MT_QUOTE_REQUEST, MT_QUOTE, type Quote } from './quote.ts';
 import { offerId, createOffer, verifyAcceptance, verifyAgreement, partiesOf, rolesOf, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED, type Offer, type Acceptance, type Agreement } from './agreement.ts';
-import { arbiterQuoteRequest, type DealTotal } from './arbitration.ts';
+import { arbiterQuoteRequest, MT_ARBITER_WHERE, type DealTotal } from './arbitration.ts';
 import { keySetOf, type KeyPair, type Did } from './identity.ts';
 import { discover } from './discovery.ts';
 import { verifyPower, type PowerCheck } from './power.ts';
@@ -54,6 +54,9 @@ export interface ProposeInput {
 export type ProposeResult =
   | { ok: true; id: HashId; agreement: Agreement }
   | { ok: false; offer: Offer; refusals: { party: Did; reason: string }[] };
+
+/** How long one address may keep us waiting when we look for a side of a deal. */
+const LOCATE_MS = 10_000;
 
 const fname = (id: string) => id.replace(':', '-');
 
@@ -173,6 +176,33 @@ export class DealClient<P extends DealParty = DealParty> {
   urlOf(id: HashId, party: Did): string | null {
     if (!this.agreement(id)) return null;
     return (JSON.parse(readFileSync(join(this.aDir, `${fname(id)}.json`), 'utf8')) as { urls?: Record<Did, string> }).urls?.[party] ?? null;
+  }
+  /**
+   * Where a side of our deal is now: at the address we know, if it still answers there; otherwise the arbiters of the deal are asked — whoever moves tells them
+   * (spec 06 §Claim, ADR 0144). An address counts only if the side itself answers at it with its signed card, and is remembered. Nobody knows — the old one.
+   */
+  async locate(id: HashId, side: Did): Promise<string | null> {
+    const a = this.agreement(id), known = this.urlOf(id, side);
+    if (!a || !partiesOf(a.offer).includes(side)) return null;
+    const answers = async (url: string) => { if ((await discover(url, { signal: AbortSignal.timeout(LOCATE_MS) })).did !== side) throw new Error('another participant is at this address'); return url; };
+    if (known && await answers(known).then(() => true, () => false)) return known;
+    const t = a.offer.terms as { arbiter_quotes?: Quote[]; arbiter_urls?: Record<Did, string> } | null;
+    const ask = async (q: Quote) => {
+      const at = t?.arbiter_urls?.[q.issuer];
+      if (!at || q.to !== this.keys.did) throw new Error('nobody to ask');
+      const r = await request(this.channel(at), this.keys, createEnvelope(this.keys, { to: q.issuer, type: MT_ARBITER_WHERE, body: { quote: q.id, side } }), MT_ARBITER_WHERE);
+      const url = (r.body as { url?: unknown } | null)?.url;
+      if (typeof url !== 'string' || !/^https?:\/\//.test(url)) throw new Error('it does not know');
+      return answers(url);
+    };
+    let off!: ReturnType<typeof setTimeout>;
+    const late = new Promise<never>((_, no) => { off = setTimeout(() => no(new Error('no answer')), 2 * LOCATE_MS); });
+    const url = await Promise.race([Promise.any((t?.arbiter_quotes ?? []).map(ask)), late]).catch(() => null);
+    clearTimeout(off);
+    if (!url) return known;
+    const p = join(this.aDir, `${fname(id)}.json`), saved = JSON.parse(readFileSync(p, 'utf8')) as { urls?: Record<Did, string> };
+    writeJson(p, { ...saved, urls: { ...saved.urls, [side]: url } });
+    return url;
   }
   agreement(id: HashId): Agreement | null {
     if (typeof id !== 'string' || !HASH_ID_RE.test(id)) return null;
