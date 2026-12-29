@@ -7,7 +7,8 @@ import { checkClaim, isClaim, type ClaimTerms, type Party } from '../../accord-c
 import type { Agent } from './agent.ts';
 
 /** A deal somebody has made for us with our money. claim — it is a claim they made about such a deal. */
-export interface DealForUs extends PowerDeal { id: HashId; by: Did; at: string; claim?: true }
+export interface DealForUs extends PowerDeal { id: HashId; by: Did; at: string; claim?: true;
+  /** Told by a member of this joint purse of ours: bought with its money (ADR 0150). */ purse?: string; /** The buyer's side, where we are not named ourselves. */ role?: string }
 interface Saved { /** We are the representative: whom to tell. paid — the network has the money of the principal. */ telling: Record<string, { to: Did; paid?: true; told?: true }>;
   deals: Record<string, DealForUs>; /** Deals our allowances were spent into. */ spent: string[] }
 
@@ -72,7 +73,8 @@ export class DealsOnBehalf {
     }, { hopeless: e => e instanceof AccordError && ['bad_request', 'forbidden'].includes(e.code), onError: e => { if (e instanceof AccordError) console.error(`telling the principal about ${id.slice(7, 15)}: ${e.message}`); } });
     this.tries.set(id, () => run.stop());
   }
-  private async told(id: HashId): Promise<PowerDeal> {
+  /** A deal of ours as we tell about it. */
+  async told(id: HashId): Promise<PowerDeal> {
     const agreement = this.agent.deals.agreement(id), claim = isClaim(agreement?.offer), net = this.party;
     if (!agreement || !net) throw new Error('no such deal, or not connected');
     const opened: Record<string, string> = {}, urls: Record<Did, string> = {};
@@ -111,8 +113,35 @@ export class DealsOnBehalf {
     const power = (first.offer.principals?.[role]?.power as { document?: { id?: string } } | undefined)?.document?.id;
     if (!this.agent.powersGranted().some(p => p.document.id === power) && !this.party!.putIn(id)) throw new AccordError('unavailable', 'we do not see our money in this deal yet');
     if (m.key && this.keyOf(m.key)?.did !== pay?.keys?.[role]) throw no('the key is not the one of this role');
+    return this.saved(from, id, m, claim);
+  }
+  private saved(from: Did, id: string, m: PowerDeal, claim: boolean): DealForUs {
     const strings = (x: unknown) => Object.fromEntries(Object.entries((x ?? {}) as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string'));
     return { id: id as HashId, by: from, at: new Date().toISOString(), agreement: m.agreement, opened: strings(m.opened), urls: strings(m.urls), ...(m.key ? { key: m.key } : {}), ...(claim ? { claim: true as const } : {}) };
+  }
+  /**
+   * A member of our joint purse tells what was bought with its money (owner — of its address), or about their claim over such a purchase. Told twice: when the
+   * money is spent and, with the key, when the deal is over.
+   */
+  fromMember(from: Did, purse: string, owner: string, m: PowerDeal): void {
+    const no = (t: string) => new AccordError('bad_request', t), claim = isClaim(m?.agreement?.offer);
+    let id: string, role: string | undefined;
+    if (claim) {
+      const c = checkClaim(m.agreement); id = c.id; role = 'claimant';
+      if (c.claimant !== from || c.terms.payment.pay_to.claimant?.owner !== owner) throw no('the claim is not by this member about the money of the purse');
+    } else {
+      const v = verifyAgreement(m?.agreement);
+      if (!v.ok || !v.complete) throw no('the deal is not signed by all its sides');
+      const pay = (v.offer.terms as { payment?: { keys?: Record<string, Did>; pay_to?: Record<string, { owner?: string }> } } | null)?.payment;
+      id = v.id; role = Object.entries(principalsOf(m.agreement)).find(([r, d]) => d === from && pay?.pay_to?.[r]?.owner === owner)?.[0];
+      if (!role) throw no('the deal is not made for this member with the money of the purse');
+      if (m.key && this.keyOf(m.key)?.did !== pay?.keys?.[role]) throw no('the key is not the one of this role');
+    }
+    const was = this.s.deals[id];
+    if (was) { if (was.purse && !was.key && m.key) { was.key = m.key; this.save(); } return; }
+    const d = this.s.deals[id] = { ...this.saved(from, id, m, claim), purse, role }; this.save();
+    const closed = this.party?.missedClosure(d.id); if (closed) this.agent.saveClosure(closed as never);
+    for (const f of [...this.listeners]) f(d);
   }
   private keyOf(s: NonNullable<PowerDeal['key']>): KeyPair | null {
     try { return keyPairFromHistory({ seed: fromB64u(s.seed), next: s.next, inception: s.inception, rotations: s.rotations, previous: [] }); } catch { return null; }

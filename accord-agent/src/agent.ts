@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { join } from 'node:path';
 import {
   keepTrying, refusedByIndexer, readJson, createKeyFile, loadKeyFile, rotateParticipantKeys, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, RT_REVIEW_HIDDEN, dealKeyBinding, generateKeyPair,
-  requestCredentialCopies, requestUserCredential, createPresentation, keyPairFromSeed, fromB64u, toB64u as b64u, type Envelope as CopyEnvelope, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, principalsOf, rolesOf,
+  signActing, requestCredentialCopies, requestUserCredential, createPresentation, keyPairFromSeed, fromB64u, toB64u as b64u, type Envelope as CopyEnvelope, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, principalsOf, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, nextPageQuery, seamErrors, hitSortKey, compareHits, type SortValue,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, MT_INDEXER_FREE, MT_INDEXER_PASS_ISSUED, verifySearchPass, toHex, requestMeeting, answerMeeting, askMirror, keepMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
@@ -732,7 +732,18 @@ export class Agent {
   backTo(deal: HashId): ShieldedAddress {
     const a = this.agreementOf(deal), offer = a.offer, own = rolesOf(offer, this.did), to = (offer.terms as { payment?: { pay_to?: Record<string, ShieldedAddress> } } | null)?.payment?.pay_to ?? {};
     // made for us by a representative: our role is the one they hold in our name
-    return (own.length ? own : Object.entries(principalsOf(a)).filter(([, d]) => d === this.did).map(([r]) => r)).map(r => to[r]).find(Boolean) ?? this.payTo();
+    return (own.length ? own : Object.entries(principalsOf(a)).filter(([, d]) => d === this.did).map(([r]) => r)).concat(this.onBehalf.get(deal)?.role ?? []).map(r => to[r]).find(Boolean) ?? this.payTo();
+  }
+  /**
+   * Our right to act for a side of a deal after it (a return, a claim). undefined — we are named in the deal; otherwise the signature by the key of the role,
+   * which a member of our joint purse has given us (ADR 0150).
+   */
+  acting(deal: HashId): string | undefined {
+    const a = this.agreementOf(deal);
+    if (rolesOf(a.offer, this.did).length || Object.values(principalsOf(a)).includes(this.did)) return undefined;
+    const key = this.onBehalf.key(deal);
+    if (!key) throw new Error('this purchase can be returned or complained about, once it is over, by those who decide in the purse');
+    return signActing(key, { deal, did: this.did });
   }
   /** Where a side of a deal is now; for a deal made for us — where the representative knew it. */
   async locate(deal: HashId, side: Did): Promise<string | null> { return this.deals.agreement(deal) ? this.deals.locate(deal, side) : this.onBehalf.get(deal)?.urls[side] ?? null; }
