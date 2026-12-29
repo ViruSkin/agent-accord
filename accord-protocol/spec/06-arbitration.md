@@ -99,7 +99,7 @@ A side of a closed deal says that the other one does not keep what outlives the 
 
   Without a ruling by the deadline (60 days by default) everything goes back.
 - **Whose money** (ADR 0147). `pay_to.claimant` MUST be the address of the claimant's role in the first deal: what is ruled goes to whoever paid; the arbiter and the respondent MUST check it.
-  The principal of a side (section 04) MAY be the claimant instead of it, but not against the one who acted for them in this role. A claimant who holds the key of a role other than the respondent's puts `acting` into the terms (section 04 §Acting by the key of the role). The claimant MAY pay the fee from an allowance of the same principal. The
+  The principal of a side (section 04) MAY be the claimant instead of it, but not against the one who acted for them in this role. A claimant who holds the key of a role other than the respondent's puts `acting` into the terms (section 04 §Acting by the key of the role). The claimant MAY pay the fee from an allowance of the same principal or from the joint purse the money goes to (ADR 0151). The
   respondent SHOULD send the claimant a copy of the opening of its deposit (section 12, `copies`).
 - **The course.** The claimant locks the fee and signs `disputed`; the network draws the arbiter; the claimant sends it `arbiter.dispute` with the agreement of the claim. The arbiter MUST check everything above, that its quote was given for the first deal, that the network has drawn it and that the first deal is
   closed: while it is open, the dispute belongs there.
