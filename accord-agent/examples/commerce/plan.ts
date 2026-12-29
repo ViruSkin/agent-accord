@@ -90,7 +90,7 @@ export type { Did };
 export const RETURN_PROFILE = 'commerce/return/v1';
 /** The shop's return rules are open in its quote and therefore in the purchase agreement: how many days after the deal
  * closes a return is possible and how long to wait for the buyer to bring the goods. Goods sold by weight cannot be returned. */
-export interface ReturnPolicy { days: number; bring_ms: number }
+export interface ReturnPolicy { days: number; bring_ms: number; /** a return by courier (ADR 0159); absent — only at the counter */ courier?: CourierReturnRules; /** an exchange: how long the shop may take to give the other goods; absent — no exchanges */ exchange_ms?: number }
 /** Number of the payout refunding the buyer. */
 export const PAYOUT_RETURN = { buyer: 0 } as const;
 /**
@@ -101,4 +101,37 @@ export const PAYOUT_RETURN = { buyer: 0 } as const;
 export function returnPlan(bring_ms: number): PlanPublic {
   const back: Cond = { cosigned: { fact: 'handed_back', by: 'buyer', with: 'seller', near: true } };
   return { payer: 'seller', payouts: [{ to: 'buyer', release: back }], refund_all: { all: [{ deadline: { ms: bring_ms } }, { not: back }] } } as PlanPublic;
+}
+
+// ---------- return by courier (commerce/return-courier/v1) and exchange (commerce/exchange/v1), ADR 0159 ----------
+export const RETURN_COURIER_PROFILE = 'commerce/return-courier/v1';
+export const EXCHANGE_PROFILE = 'commerce/exchange/v1';
+/** What the shop says about a return by courier: the most it pays for the carriage, when the courier must have come, how long it may carry, how long the shop inspects. */
+export interface CourierReturnRules { max: number; pickup_ms: number; carry_ms: number; inspect_ms: number }
+/**
+ * The shop pays: 0 — the refund, 1 — the carriage, 2 — the arbiter (from deposits). The buyer hands the goods to the courier by a meeting (`handed_back`), the courier hands them to the
+ * shop by a meeting (`delivered`). Then the money goes when the shop has accepted them or has not disputed them within the inspection time; not carried
+ * in time — the refund goes to the buyer all the same: they no longer have the goods. The courier did not come — everything goes back to the shop.
+ */
+export function courierReturnPlan(t: CourierReturnRules): PlanPublic {
+  const back: Cond = { cosigned: { fact: 'handed_back', by: 'buyer', with: 'carrier', near: true } }, there: Cond = { cosigned: { fact: 'delivered', by: 'carrier', with: 'seller', near: true } };
+  const ruling: Cond = { fact: 'ruling', by: 'arbiter' }, calm = (by: string): Cond => ({ not: { fact: 'disputed', by } });
+  const took: Cond = { all: [there, { any: [{ fact: 'accepted', by: 'seller' }, { all: [{ after: { fact: 'delivered', by: 'carrier', ms: t.inspect_ms } }, calm('seller')] }] }] };
+  const late: Cond = { all: [back, { after: { fact: 'handed_back', by: 'buyer', ms: t.carry_ms } }, { not: there }] };
+  const refund: Cond = { any: [took, { all: [late, calm('seller')] }] }, lost: Cond = { all: [late, calm('carrier')] };
+  const field = (f: string) => [{ fact: 'ruling', by: 'arbiter', field: f }];
+  return { payer: 'seller', payouts: [
+    { to: 'buyer', amount_from: field('buyer'), release: { any: [refund, ruling] } },
+    { to: 'carrier', amount_from: field('carrier'), release: { any: [took, ruling] }, cancel: lost },
+    { to: 'arbiter', from_deposits: true, release: ruling, cancel: { all: [refund, { any: [took, lost] }] } },
+  ], refund_all: { all: [{ deadline: { ms: t.pickup_ms } }, { not: back }] }, dispute_event: 'disputed', forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' } } as PlanPublic;
+}
+/**
+ * Exchange for the same price (another size or colour): the shop locks the price of the goods. The buyer hands them back at the counter (`handed_back`) and gets the other
+ * ones (`exchanged`), each by a meeting: then the money stays with the shop. Taken back but nothing given within give_ms — the money goes to the buyer.
+ */
+export function exchangePlan(t: { bring_ms: number; give_ms: number }): PlanPublic {
+  const back: Cond = { cosigned: { fact: 'handed_back', by: 'buyer', with: 'seller', near: true } }, given: Cond = { cosigned: { fact: 'exchanged', by: 'seller', with: 'buyer', near: true } };
+  return { payer: 'seller', payouts: [{ to: 'buyer', release: { all: [back, { after: { fact: 'handed_back', by: 'buyer', ms: t.give_ms } }, { not: given }] }, cancel: { all: [back, given] } }],
+    refund_all: { all: [{ deadline: { ms: t.bring_ms } }, { not: back }] } } as PlanPublic;
 }

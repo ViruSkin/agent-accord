@@ -2,9 +2,10 @@
 // the courier, a composite order in one agreement — kitchens and courier; the payment is locked at once, one line per party.
 // Atomicity comes from confirmation: if not everyone confirms by the deadline, all the money comes back (spec 04 §Composite order).
 // The buyer confirms receipt of each bag by a meeting over the near channel, only for a bag of its own kitchen with its own items.
-import { unseal, seal, verifyCredentialBundle, request, createEnvelope, type Did, type Json, type Quote, type HashId, type MeetingToken, type ProximityLink } from 'accord-core';
+import { unseal, seal, verifyCredentialBundle, request, createEnvelope, type Did, type Json, type Quote, type HashId, type MeetingToken, type ProximityLink, seatParts, withSeat } from 'accord-core';
+import { gatherLot, type TrustedArbiters } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
-import { PROFILE, MAX_KITCHENS, FOOD_LICENSE, latePayout, foodPlan, kitchenRole, bagHash, committed,
+import { PROFILE, MAX_KITCHENS, FOOD_LICENSE, latePayout, arbiterPayout, DEFAULT_CLAIM_MS, DEFAULT_FEE_CAP, foodPlan, kitchenRole, kitchensIn, bagHash, committed, ev,
   type Bag, type Item, type Geo, type FoodTiming, type KitchenQuoteTerms, type KitchenPrice, type CourierQuoteTerms, type Money } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
@@ -37,8 +38,9 @@ export async function quoteCourier(agent: Agent, c: Provider, pickups: number): 
 /**
  * Composite order: one agreement — buyer, kitchens (kitchen_1…), courier. Each kitchen's prices are seen only by it and
  * the buyer, the courier's price by the courier and the buyer, the address only by the courier. Deadlines: to confirm, to give to the courier, to deliver.
+ * arbiters — whom the person trusts: if some are common to everybody, the order can be disputed (ADR 0158); otherwise it goes without an arbiter.
  */
-export async function orderFood(agent: Agent, kitchens: CheckedKitchen[], courier: CheckedCourier, o: { chain: ChainRef; timing: FoodTiming; drop: Geo & { note?: string }; onBehalf?: { principal: Did; allowance: string } }): Promise<HashId> {
+export async function orderFood(agent: Agent, kitchens: CheckedKitchen[], courier: CheckedCourier, o: { chain: ChainRef; timing: FoodTiming; drop: Geo & { note?: string }; onBehalf?: { principal: Did; allowance: string }; arbiters?: TrustedArbiters }): Promise<HashId> {
   if (!kitchens.length || kitchens.length > MAX_KITCHENS) throw new Error(`the number of kitchens must be from 1 to ${MAX_KITCHENS}`);
   if (o.timing.promise_ms !== undefined && !courier.late_fee) throw new Error('the courier gives no late delivery discount: there is nobody to hold to the promised time');
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
@@ -53,11 +55,15 @@ export async function orderFood(agent: Agent, kitchens: CheckedKitchen[], courie
     roles[r] = k.did; keys[r] = k.terms.deal_key; pay_to[r] = k.terms.pay_to; kitchen_urls[r] = k.url;
     prices[r] = await seal(k.price as unknown as Json, [agent.did, k.did]) as unknown as Json;
   }
-  const currency = courier.price.currency;
+  const currency = courier.price.currency, all = [...kitchens.map(k => k.terms), courier.terms];
+  const total = kitchens.reduce((s, k) => s + k.price.total.amount, courier.price.amount);
+  const lot = o.arbiters ? await gatherLot(agent.deals, PROFILE, { amount: total, currency }, o.arbiters, all, DEFAULT_FEE_CAP) : null, seat = lot?.seat ?? null;
+  const timing: FoodTiming = seat ? { ...o.timing, claim_ms: Math.min(...all.map(t => t.claim_ms ?? DEFAULT_CLAIM_MS), o.timing.claim_ms ?? Infinity) } : o.timing;
+  const plan = foodPlan(kitchens.length, timing, !!seat), parts = seat ? seatParts(seat) : { keys: {}, pay_to: {} };
   const terms = {
-    timing: o.timing, kitchen_urls, courier_url: courier.url, prices, courier_price: await seal(courier.price as unknown as Json, [agent.did, courier.did]),
+    timing, ...(lot?.terms ?? {}), kitchen_urls, courier_url: courier.url, prices, courier_price: await seal(courier.price as unknown as Json, [agent.did, courier.did]),
     drop: await seal(o.drop as unknown as Json, [courier.did]),
-    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency, plan: foodPlan(kitchens.length, o.timing), keys, pay_to },
+    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency, plan: seat ? withSeat(plan, seat) : plan, keys: { ...keys, ...parts.keys }, pay_to: { ...pay_to, ...parts.pay_to } },
   } as unknown as Json;
   const res = await agent.deals.propose({ profile: PROFILE, roles, terms, quotes: [...kitchens.map(k => k.quote), courier.quote],
     urls: Object.fromEntries([...kitchens.map(k => [k.did, k.url]), [courier.did, courier.url]]), ...payer.as(PROFILE, 'buyer') });
@@ -94,6 +100,37 @@ export async function signBag(agent: Agent, id: HashId, k: number, bag: Bag, ord
   if (JSON.stringify(bag.items) !== JSON.stringify(ordered.map(x => ({ code: x.code, qty: x.qty })))) throw new Error('the bag does not contain what was ordered');
   const h = bagHash(bag);
   return agent.answerMeeting(link, q => q.escrow === id && q.peerRole === 'courier' && q.about === h);
+}
+
+// ---------- acceptance and dispute (ADR 0158) ----------
+
+const foodOffer = (agent: Agent, id: HashId) => { const o = agent.agreementOf(id).offer; if (o.profile !== PROFILE) throw new Error('no such order'); return o; };
+const handed = (agent: Agent, id: HashId, k: number) => !!agent.party?.deal(id)?.facts.some(f => f.role === 'courier' && f.event === ev('delivered', k));
+async function say(agent: Agent, id: HashId, event: string, data: Record<string, Json> = {}) {
+  const f = await agent.deals.fact(id, event, data);
+  if (!f.ok) throw new Error(f.error ?? `the network did not accept "${event}"`);
+}
+/** All is well with the whole order: everybody is paid at once, without waiting for the time for objections. */
+export async function acceptFood(agent: Agent, id: HashId): Promise<void> {
+  const n = kitchensIn(foodOffer(agent, id).roles);
+  if (!Array.from({ length: n }, (_, k) => handed(agent, id, k)).some(Boolean)) throw new Error('nothing has been handed over yet');
+  await say(agent, id, 'received');
+}
+/**
+ * The wrong dish, something missing, spoilt, or not brought at all. bags — which bags are wrong (from zero); courier — whether the courier is to blame. What is not complained
+ * about is paid at once, the rest waits for the ruling; the arbiter's fee is a deposit that comes back if the person is right.
+ */
+export async function disputeFood(agent: Agent, id: HashId, o: { bags: number[]; courier?: boolean; reason: string; evidence?: Json }) {
+  const offer = foodOffer(agent, id), seat = agent.arbiterSeat(id), n = kitchensIn(offer.roles);
+  if (!seat) throw new Error('the order has no arbiter: there was none that everybody trusts');
+  if (o.bags.some(k => !Number.isSafeInteger(k) || k < 0 || k >= n) || (!o.bags.length && !o.courier)) throw new Error('say which bags are wrong, or that it is the courier');
+  await say(agent, id, 'disputed', { reason: o.reason });
+  const fine = Array.from({ length: n }, (_, k) => k).filter(k => handed(agent, id, k) && !o.bags.includes(k));
+  for (const k of fine) await say(agent, id, ev('received', k));
+  if (!o.courier && Array.from({ length: n }, (_, k) => handed(agent, id, k)).some(Boolean)) await say(agent, id, 'carried');
+  const d = await agent.deals.deposit(id, [{ payout: arbiterPayout(n, (offer.terms as unknown as { timing: FoodTiming }).timing), cap: seat.fee.amount, to: seat.pay_to }], 'buyer');
+  if (!d.ok) throw new Error(`the deposit was not put up: ${d.error}`);
+  return agent.openDispute(id, o.reason, o.evidence ?? null);
 }
 
 // ---------- late delivery discount and tips (ADR 0045) ----------

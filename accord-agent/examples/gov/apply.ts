@@ -4,7 +4,7 @@
 // a venue, an employer): checking signatures and revocation at the moment of presentation, and an event if the document is revoked later.
 import { seal, selectDisclosures, verifyCredentialBundle, verifyDocumentPresentation, statusTag, documentDigest,
   type Did, type Json, type Quote, type HashId, type HeldDocument, type DocumentPresentation, type Document } from 'accord-core';
-import { documentRevocation, type ChainSource } from '../../../accord-chain/src/index.ts';
+import { documentRevocation, revokes, type ChainSource } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
 import { request, createEnvelope } from 'accord-core';
 import { PROFILE, AGENCY_CLAIM, COURT, govPlan, type CourtQuoteTerms, type AgencyQuoteTerms, type Money, type Requirement } from './profile.ts';
@@ -77,12 +77,11 @@ export async function collect(agent: Agent, s: CheckedService, id: HashId): Prom
 
 /**
  * Watch for document revocation: the network sends the event to everyone, but only the one who has the document recognizes it by its tag.
- * Only a revocation by a signer of the document counts.
+ * Only a revocation by a signer of the document or by a court of its jurisdiction counts.
  */
 export function onRevoked(agent: Agent, docs: () => Document[], fn: (d: Document, by: Did) => void): () => void {
   return agent.party!.client.on(e => {
-    if (e.kind !== 'document' || e.state !== 'revoked') return;
-    for (const d of docs()) if (statusTag(d) === e.tag && d.sigs.some(s => s.by === e.by)) fn(d, e.by as Did);
+    for (const d of docs()) void revokes(agent.party!.client, e, d).then(yes => { if (yes) fn(d, e.by as Did); });
   }) as () => void;
 }
 
