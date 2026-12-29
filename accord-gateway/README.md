@@ -114,11 +114,11 @@ Older clients (2025) also work.
     the power of attorney, a payout address, keys for purchases — to pass to the representative), `accord_power_accept`,
     `accord_power_revoke`; allowances — `accord_allowance_key`, `accord_allowance_open`, `accord_allowance_accept`,
     `accord_allowance_close`. The person confirms granting, revoking, and opening and closing an allowance. Deals for a principal use
-    the `for_principal` parameter of the sphere tools (`media_buy` also has `from_allowance`; with `board_post` the money goes to the principal);
+    the `for_principal` parameter of the sphere tools (`media_buy` and `commerce_prepare_purchase` also have `from_allowance`; with `board_post` the money goes to the principal);
   - money (ADR 0102): `accord_money` — the wallet and the bank account; `accord_bank_set` — the issuing bank where the person has an account (from
     then on whatever is missing for a payment is minted from the account automatically), `accord_bank_fund` — top up the wallet from the account, `accord_cash_out` —
     cash out to the account. The person confirms setting the bank, topping up and cashing out;
-  - `accord_claim` — a claim after a deal is closed (ADR 0138, 0139): to an arbiter of that deal, the person confirms the sum, the words and the fee;
+  - `accord_claim` — a claim after a deal is closed (ADR 0138, 0139): to an arbiter of that deal, the person confirms the sum, the words and the fee; `from_allowance` — the fee from the allowance of the principal who paid (ADR 0147);
   - `accord_claims_received`, `accord_claim_answer` — claims against the person (ADR 0141): events `claim.received` and `claim.reminder`, open ones are also on the
     person's page; the person confirms the answer and the deposit;
   - secret ballot (ADR 0100): `accord_ballot_open`, `accord_ballot`, `accord_vote` — the person confirms opening and voting;
