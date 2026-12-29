@@ -7,6 +7,10 @@ export const MT_ARBITER_CASE = 'arbiter.case';
 export const MT_ARBITER_WATCH = 'arbiter.watch';
 /** The holder of the arbiter's quote asks where another side of the deal is now: { quote: id, side: did } → { url }, null — it has told no new address (ADR 0144). */
 export const MT_ARBITER_WHERE = 'arbiter.where';
+/** arbiter → its accreditor: { url } — its address now; the reply is the same (ADR 0146). */
+export const MT_ACCREDITOR_ADDRESS = 'accreditor.address';
+/** Where an arbiter is now by the journals of our accreditors; null — unknown, then the address in the deal is used. */
+export type ArbiterUrl = (arbiter: Did) => string | null | Promise<string | null>;
 /** Arbiter's ruling event: data — { <role>: amount, …, reason }. */
 export const RULING_EVENT = 'ruling';
 export const ARBITER_ROLE = 'arbiter';

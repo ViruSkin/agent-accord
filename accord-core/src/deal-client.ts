@@ -7,7 +7,7 @@ import { request, AccordError } from './http.ts';
 import { createEnvelope, DEFAULT_SKEW_MS, type Channel } from './envelope.ts';
 import { verifyQuote, MT_QUOTE_REQUEST, MT_QUOTE, type Quote } from './quote.ts';
 import { offerId, createOffer, verifyAcceptance, verifyAgreement, partiesOf, rolesOf, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED, type Offer, type Acceptance, type Agreement } from './agreement.ts';
-import { arbiterQuoteRequest, MT_ARBITER_WHERE, type DealTotal } from './arbitration.ts';
+import { arbiterQuoteRequest, MT_ARBITER_WHERE, type ArbiterUrl, type DealTotal } from './arbitration.ts';
 import { keySetOf, type KeyPair, type Did } from './identity.ts';
 import { discover } from './discovery.ts';
 import { verifyPower, type PowerCheck } from './power.ts';
@@ -62,6 +62,8 @@ const fname = (id: string) => id.replace(':', '-');
 
 export class DealClient<P extends DealParty = DealParty> {
   constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, private readonly party: P | null = null) { mkdirSync(this.aDir, { recursive: true }); }
+  /** The address of an arbiter by the accreditors' journals: the one in a deal may be old. */
+  arbiterUrl: ArbiterUrl = () => null;
   get aDir() { return join(this.dir, 'agreements'); }
 
   /** A quote directly from a node. The signature is checked: it is from this node and issued to us. */
@@ -188,7 +190,7 @@ export class DealClient<P extends DealParty = DealParty> {
     if (known && await answers(known).then(() => true, () => false)) return known;
     const t = a.offer.terms as { arbiter_quotes?: Quote[]; arbiter_urls?: Record<Did, string> } | null;
     const ask = async (q: Quote) => {
-      const at = t?.arbiter_urls?.[q.issuer];
+      const at = await this.arbiterUrl(q.issuer) ?? t?.arbiter_urls?.[q.issuer];
       if (!at || q.to !== this.keys.did) throw new Error('nobody to ask');
       const r = await request(this.channel(at), this.keys, createEnvelope(this.keys, { to: q.issuer, type: MT_ARBITER_WHERE, body: { quote: q.id, side } }), MT_ARBITER_WHERE);
       const url = (r.body as { url?: unknown } | null)?.url;
