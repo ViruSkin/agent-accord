@@ -1,6 +1,6 @@
 // A claim after a deal is closed (spec 06 §Claim, ADR 0138): a small deal of its own in front of the arbiters both sides agreed to in the first deal.
 // The other side does not sign it: it has already signed the lot. Its place in the claim is held by its key from the first deal.
-import { ARBITER_ROLE, RULING_EVENT, AccordError, canonicalString, offerId, principalsOf, verifyAgreement, verifyOffer, type Agreement, type Did, type Json, type Offer, type Quote, type Sealed } from 'accord-core';
+import { ARBITER_ROLE, RULING_EVENT, AccordError, actsByKey, canonicalString, offerId, principalsOf, verifyAgreement, verifyOffer, type Agreement, type Did, type Json, type Offer, type Quote, type Sealed } from 'accord-core';
 import type { PlanPublic } from './state.ts';
 import type { ShieldedAddress } from './wallet.ts';
 import { seatOf, type ArbiterSeat } from './seat.ts';
@@ -16,6 +16,7 @@ export const CLAIM_TERM_MS = 60 * 86_400_000;
 export interface ClaimAsk { amount: number; currency: string; statement: string }
 interface Payment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
 export interface ClaimTerms { /** The first deal, whole. */ deal: Agreement; /** The other side's role in it. */ role: string; ask: Sealed; /** Where the other side answers. */ respondent_url: string | null;
+  /** The author is not named in the first deal, but holds the key of a role in it (ADR 0150): their signature by it. */ acting?: string;
   arbiter_quotes: Quote[]; arbiter_urls: Record<Did, string>; payment: Payment }
 
 export function claimPlan(term_ms: number, draw: { role: string; keys: Did[] }): PlanPublic {
@@ -38,8 +39,9 @@ export function checkClaim(a: unknown): Claim {
   if (!d.ok || !d.complete) throw no('the first deal is not signed by all its sides');
   if (d.offer.profile === CLAIM_PROFILE) throw no('a claim about a claim: the ruling is final');
   const first = d.offer.terms as unknown as { arbiter_quotes?: Quote[]; payment?: Payment }, p = t!.payment;
-  // the author is a side itself, or the principal of one (spec 04 §What the principal is told)
-  const roles = Object.entries(d.offer.roles), own = roles.filter(([, x]) => x === claimant).map(([r]) => r), acts = principalsOf(t!.deal), mine = own.length ? own : roles.filter(([r]) => acts[r] === claimant).map(([r]) => r);
+  // the author is a side itself, the principal of one (spec 04 §What the principal is told), or holds the key of its role
+  const roles = Object.entries(d.offer.roles), own = roles.filter(([, x]) => x === claimant).map(([r]) => r), acts = principalsOf(t!.deal), named = own.length ? own : roles.filter(([r]) => acts[r] === claimant).map(([r]) => r);
+  const mine = named.length || !t!.acting ? named : roles.filter(([r]) => r !== t!.role && actsByKey(first.payment?.keys[r], t!.acting, { deal: d.id, did: claimant })).map(([r]) => r);
   if (!mine.length || mine.some(r => d.offer.roles[r] === respondent) || d.offer.roles[t!.role] !== respondent) throw no('both must be sides of the first deal');
   if (!first.payment?.plan?.draw) throw no('the first deal has no arbiters');
   let seat: ArbiterSeat | null;
@@ -56,10 +58,10 @@ export function checkClaim(a: unknown): Claim {
 }
 export const isClaim = (offer: Offer | null | undefined): boolean => offer?.profile === CLAIM_PROFILE;
 /** The body of a claim: what the author signs. */
-export function claimTerms(o: { deal: Agreement; role: string; ask: Sealed; respondent_url: string | null; key: Did; pay_to: ShieldedAddress; term_ms?: number }): { terms: Json; seat: ArbiterSeat } {
+export function claimTerms(o: { deal: Agreement; role: string; ask: Sealed; respondent_url: string | null; key: Did; pay_to: ShieldedAddress; term_ms?: number; acting?: string }): { terms: Json; seat: ArbiterSeat } {
   const first = o.deal.offer.terms as unknown as { arbiter_quotes?: Quote[]; arbiter_urls?: Record<Did, string>; payment?: Payment }, seat = seatOf(o.deal.offer), theirs = first.payment?.keys[o.role];
   if (!seat || !first.payment || !theirs) throw new Error('this deal had no arbiter: nobody can judge a claim about it');
-  const p = first.payment, terms: ClaimTerms = { deal: o.deal, role: o.role, ask: o.ask, respondent_url: o.respondent_url, arbiter_quotes: first.arbiter_quotes!, arbiter_urls: first.arbiter_urls ?? {},
+  const p = first.payment, terms: ClaimTerms = { deal: o.deal, role: o.role, ask: o.ask, respondent_url: o.respondent_url, ...(o.acting ? { acting: o.acting } : {}), arbiter_quotes: first.arbiter_quotes!, arbiter_urls: first.arbiter_urls ?? {},
     payment: { mode: 'chain-escrow', chain: p.chain, chain_url: p.chain_url, currency: p.currency, plan: claimPlan(o.term_ms ?? CLAIM_TERM_MS, seat.draw),
       keys: { claimant: o.key, respondent: theirs, arbiter: seat.did }, pay_to: { claimant: o.pay_to, arbiter: seat.pay_to } } };
   return { terms: terms as unknown as Json, seat };

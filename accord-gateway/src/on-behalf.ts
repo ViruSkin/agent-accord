@@ -8,9 +8,9 @@ import type { Tool } from './tools.ts';
 
 /** What the person needs of the terms: without keys, plans and the arbiters' quotes. */
 const HIDE = ['payment', 'arbiter_quotes', 'arbiter_urls', 'arbiter_pool', 'arbiter_fee_cap', 'deal'];
-async function told(gw: Gateway, d: DealForUs): Promise<Record<string, Json>> {
-  const { offer } = d.agreement, a = gw.agent, terms = await a.onBehalf.terms(d.id) as Record<string, Json>;
-  return { agreement: d.id, made_by: gw.who(d.by), at: d.at, profile: offer.profile, parties: Object.fromEntries(Object.entries(offer.roles).map(([r, x]) => [r, gw.who(x)])),
+export async function told(gw: Gateway, d: DealForUs): Promise<Record<string, Json>> {
+  const { offer } = d.agreement, a = gw.agent, terms = await a.onBehalf.terms(d.id) as Record<string, Json>, purse = a.purses.byOwner(a.backTo(d.id).owner);
+  return { agreement: d.id, made_by: gw.who(d.purse && !d.claim ? offer.roles[d.role!]! : d.by), ...(d.claim ? { claim: true } : {}), ...(purse ? { joint_purse: purse } : {}), ...(d.purse ? { told_by: gw.who(d.by), can_return_or_claim: !!d.key } : {}), at: d.at, profile: offer.profile, parties: Object.fromEntries(Object.entries(offer.roles).map(([r, x]) => [r, gw.who(x)])),
     paid: a.party?.putIn(d.id) as unknown as Json ?? null, over: a.isOver(d.id), terms: Object.fromEntries(Object.entries(terms).filter(([k]) => !HIDE.includes(k))) };
 }
 /** The person learns of a purchase as soon as their money is spent. */
@@ -20,13 +20,13 @@ export function watchPurchases(gw: Gateway): () => void {
 /** For the person's page: also what nobody has told about. */
 export function purchasesSection(gw: Gateway): string {
   const list = gw.agent.onBehalf.list(), lost = gw.agent.onBehalf.unexplained(), sum = (m: { amount: number; currency: string } | null | undefined) => m ? `${m.amount / 100} ${esc(m.currency)}` : '';
-  return list.length || lost.length ? `<h2>Bought for you with your money</h2><ul>${list.slice(-20).reverse().map(d => `<li><b>${sum(gw.agent.party?.putIn(d.id))}</b> · ${esc(d.agreement.offer.profile)} · ${esc(gw.who(d.by))} · ${esc(d.at)}</li>`).join('')}${
+  return list.length || lost.length ? `<h2>Bought with your money or from a joint purse</h2><ul>${list.slice(-20).reverse().map(d => `<li><b>${sum(gw.agent.party?.putIn(d.id))}</b> · ${esc(d.agreement.offer.profile)} · ${esc(gw.who(d.by))} · ${esc(d.at)}</li>`).join('')}${
     lost.map(m => `<li><b>${sum(m)}</b> · nobody has told what for</li>`).join('')}</ul>` : '';
 }
 export function onBehalfTools(gw: Gateway): Tool[] {
   return [{
     name: 'accord_purchases_for_me', title: 'Purchases made for the person with their money',
-    description: 'What representatives and devices have bought from the person\'s allowances: what, from whom, for how much. The person can give it back (the sphere\'s return tool) or complain (accord_claim) by themselves, without the representative. unexplained — money spent into deals nobody has told about: tell the person, they can ask the representative or close the allowance (accord_allowance_close). A new purchase comes as the event purchase.for_you.',
+    description: 'What representatives and devices have bought with the person\'s money, and common devices from a joint purse (joint_purse): what, from whom, for how much. can_return_or_claim: false — the deal is not over yet, or another member of the purse decides. The person can give it back (the sphere\'s return tool) or complain (accord_claim) by themselves, without the representative. unexplained — money spent into deals nobody has told about: tell the person, they can ask the representative or close the allowance (accord_allowance_close). A new purchase comes as the event purchase.for_you.',
     input: z.object({}),
     async run() { return { purchases: await Promise.all(gw.agent.onBehalf.list().map(d => told(gw, d))), unexplained: gw.agent.onBehalf.unexplained() } as unknown as Json; },
   }];

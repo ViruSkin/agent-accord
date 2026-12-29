@@ -167,3 +167,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0147. Returns and claims for a purchase paid by somebody else](0147-return-and-claim-with-anothers-money.md) — accepted
 - [0148. The principal is told what was bought with their money](0148-principal-is-told.md) — accepted
 - [0149. The money of an allowance goes back to whoever has put it in](0149-allowance-goes-back-to-whoever-paid.md) — accepted
+- [0150. The members of a purse see what a common device has bought and act for it](0150-members-act-for-common-purchases.md) — accepted

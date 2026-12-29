@@ -1,6 +1,7 @@
 // The person's joint purses (spec 01 §Joint purse, ADR 0127): the AI proposes, every member's person decides on their own page.
 import { z } from 'zod';
 import { charterErrors, type Did, type Json, type PurseCharter, type PurseMember, type PurseMoney } from 'accord-core';
+import { told } from './on-behalf.ts';
 import type { Gateway } from './gateway.ts';
 import { askHuman, type Tool } from './tools.ts';
 import { FOREVER_MS, describeCharter } from '../../accord-agent/src/index.ts';
@@ -25,9 +26,9 @@ export function purseTools(gw: Gateway): Tool[] {
   const nameOf = (id: string) => P.charter(id).name;
   return [{
     name: 'accord_purses', title: 'Joint purses',
-    description: 'Money the person shares with others (a family, flatmates, friends on a trip, a workplace): balances, members and what they put in, rules, the account book. unexplained — spendings nobody has told about.',
+    description: 'Money the person shares with others (a family, flatmates, friends on a trip, a workplace): balances, members and what they put in, rules, the account book, what common devices have bought. unexplained — spendings nobody has told about.',
     input: z.object({}),
-    async run() { return { purses: await Promise.all(P.ids().map(id => P.view(id))), budgets_agreed: P.budgets() } as unknown as Json; },
+    async run() { return { purses: await Promise.all(P.ids().map(async id => ({ ...await P.view(id), bought_by_devices: await Promise.all(gw.agent.onBehalf.list().filter(d => P.idOf(gw.agent.backTo(d.id).owner) === id).map(d => told(gw, d))) }))), budgets_agreed: P.budgets() } as unknown as Json; },
   }, {
     name: 'accord_purse_propose', title: 'Share a purse',
     description: 'Propose a joint purse. members — everyone with their did, address of the gateway and a name, the person included. rules — who may spend: of (dids), votes (how many of them must agree), max per operation, per (at most count times in ms); a purchase goes by the fitting rule that needs the fewest other people. change — who changes the members and the rules. share — what a member who leaves takes: contributed (in proportion), equal, none. The network enforces the rules. The person confirms it, then every member does.',

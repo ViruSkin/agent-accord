@@ -175,6 +175,12 @@ son for his mother at her request.
 - The principal's agent SHOULD show the deals an allowance was spent into (`moves` of the `spend` facts) that nobody has told about.
 - **The principal acts themselves.** Whoever serves a side after the deal — a return, a claim — MUST accept the principal of the side like the side itself. The money still goes only to the address in the deal.
 
+### Acting by the key of the role (ADR 0150)
+- Whoever is not named in a deal but holds the key of a role in it MAY act for this role after the deal is over, under their own did, by showing
+  `acting` — a signature by that key over `"accord/acting/v1\n" ‖ JCS({ deal, did })`, `did` — the one who acts. Whoever serves a side after the deal MUST accept them like the side itself, if the
+  signature is by the key named in `payment.keys` and `did` is the sender. The money still goes only to the address in the deal.
+- The key of a role MUST NOT be handed to other members of a joint purse while the deal is open.
+
 ## Where it is stored
 In v0 agreements are stored by each party separately (`data/agreements`). A party MAY refer to an agreement
 from its journal with a private record (section 02 §Private records): only the parties can read it.

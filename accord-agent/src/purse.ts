@@ -4,9 +4,10 @@
 import { join } from 'node:path';
 import { AccordError, HttpChannel, atTime, budgetRound, canonicalString, charterDraft, charterErrors, charterWithout, chooseSpending, createEnvelope, fromB64u, hashId, isAssembly, isDid, isSealed, leavingShare, readJson,
   replyTo, request, seal, toB64u, unseal, verifyAgreement, verifyBytes, writeJson, MT_PURSE, type Agreement, type Channel, type Did, type Json, type MessageHandler, type PurseAsk, type PurseAskAct, type PurseBudget, type PurseWinding, type PurseCharter,
-  type PurseEntry, type PurseMember, type PurseMessage, type PurseMoney, type PurseMotionText } from 'accord-core';
+  type HashId, type PurseEntry, type PurseMember, type PurseMessage, type PurseMoney, type PurseMotionText } from 'accord-core';
 import { Party, Wallet, payCm, purseLimitCm, purseVoteBytes, type LineOpening, type PayOpening, type PlanPublic, type PurseCall, type PurseLimit, type PurseMotion, type PurseState, type PurseTerms, type PurseVote, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import type { Agent } from './agent.ts';
+import type { DealForUs } from './on-behalf.ts';
 
 interface SavedPurse { ref: string; charter: PurseCharter; entries: PurseEntry[]; /** Contributions we have seen in the purse ourselves. */ seen: Record<string, true>; successor?: string; left?: true;
   /** Voted payments out of a purse wound up; none of its money moves elsewhere before them. */ winding?: PurseWinding[]; /** It was us who wound it up: we write these payments into the book. */ ours?: true }
@@ -24,6 +25,7 @@ export interface MotionView extends PurseMotionText { id: string; by: Did; close
 interface Saved {
   motions?: Record<string, SavedMotion>;
   budgets?: Record<string, BudgetConsent>;
+  /** Purchases of devices and representatives the members know about from us; over — with the key, after the deal. */ shared?: Record<string, 'open' | 'over'>;
   url: string | null; urls: Record<string, string>; purses: Record<string, SavedPurse>;
   forming: Record<string, Forming>; /** Invitations we accepted: what exactly we agreed to. */ accepted: Record<string, PurseCharter>;
   questions: SavedQuestion[]; outbox: Outgoing[];
@@ -74,6 +76,7 @@ export class Purses {
   /** Messages are handled one at a time: what one of them opens, the next one already needs. */
   private queue: Promise<unknown> = Promise.resolve();
   private stopped = false;
+  private unshare: (() => void) | null = null;
 
   constructor(private readonly agent: Agent, private readonly channel: (url: string) => Channel = u => new HttpChannel(u)) {
     this.s = readJson<Saved>(this.file, { url: null, urls: {}, purses: {}, forming: {}, accepted: {}, questions: [], outbox: [], deals: {}, prepared: {} });
@@ -92,7 +95,9 @@ export class Purses {
       for (const p of Object.values(this.s.purses)) for (const e of p.entries) if (e.escrow === escrow && !e.outcome) { e.outcome = (closure as { refunded?: boolean } | null)?.refunded ? 'returned' : 'done'; this.changed(); }
     };
     party.purseFor = async o => { const d = this.s.deals[o.escrow]; return d ? { id: d.purse, call: await this.spending(d.purse, { amount: o.amount, currency: o.currency }, d.title, o.escrow) } : null; };
-    party.on(e => { if (e.kind === 'closed') closed(e.escrow, e.change.closure); });
+    party.on(e => { if (e.kind === 'closed') { closed(e.escrow, e.change.closure); const d = this.agent.onBehalf.get(e.escrow); if (d) this.share(d, true); } });
+    this.unshare?.(); this.unshare = this.agent.onBehalf.on(d => this.share(d));
+    for (const d of this.agent.onBehalf.list()) this.share(d);
     party.client.on(e => {
       if (e.kind === 'motion' && this.s.motions?.[e.motion as string]) { Object.assign(this.s.motions[e.motion as string]!, { state: e.state, yes: e.yes, no: e.no }); this.changed(); if (e.state !== 'open') this.later(() => this.decided(e.motion as string)); return; }
       if (e.kind !== 'purse' || !this.s.purses[e.purse as string]) return;
@@ -112,7 +117,7 @@ export class Purses {
     for (const d of new Set(Object.values(this.s.purses).filter(p => !p.left).flatMap(p => p.charter.members.map(m => m.did)))) if (d !== this.agent.did) this.tell([d], { t: 'hello', url });
     for (const d of new Set(this.s.outbox.map(o => o.to))) void this.flush(d);
   }
-  stop() { this.stopped = true; for (const a of [...this.asks.values()]) a.fail(new Error('the agent has stopped')); const was = this.party; this.party = null; for (const f of [...this.watchers]) f(); for (const id of Object.keys(this.s.purses)) try { was?.purseWallet(id).wake(); } catch { /* not joined */ } }
+  stop() { this.stopped = true; this.unshare?.(); this.unshare = null; for (const a of [...this.asks.values()]) a.fail(new Error('the agent has stopped')); const was = this.party; this.party = null; for (const f of [...this.watchers]) f(); for (const id of Object.keys(this.s.purses)) try { was?.purseWallet(id).wake(); } catch { /* not joined */ } }
 
   // ---------- messages ----------
   private url(d: Did): string | undefined { return this.s.urls[d] ?? [...Object.values(this.s.purses).map(p => p.charter), ...Object.values(this.s.forming).map(f => f.charter), ...Object.values(this.s.accepted)].flatMap(c => c.members).find(m => m.did === d)?.url; }
@@ -190,6 +195,12 @@ export class Purses {
         const { deal: _claimed, ...said } = e;
         p.entries.push(e.escrow ? { ...said, deal: this.shown(m.agreement, e.escrow) } : said);
         if (e.escrow && Array.isArray(m.openings)) this.net().knowOpenings(e.escrow, m.openings as unknown as LineOpening[]);
+        return this.changed();
+      }
+      case 'bought': {
+        const p = this.s.purses[m.purse];
+        if (!p || p.left || !p.charter.members.some(x => x.did === from)) return;
+        this.agent.onBehalf.fromMember(from, m.purse, this.address(m.purse).owner, m.deal);
         return this.changed();
       }
       case 'motion': return this.proposed(from, m);
@@ -311,8 +322,10 @@ export class Purses {
   ids(): string[] { return Object.entries(this.s.purses).filter(([, p]) => !p.left && !p.successor).map(([id]) => id); }
   charter(id: string): PurseCharter { return structuredClone(this.get(id).charter); }
   balance(id: string, currency: string): number { return this.net().purseWallet(id).balances()[currency] ?? 0; }
+  /** The present purse behind this address. */
+  idOf(owner: string): string | null { const id = this.ofOwner(owner); return id ? this.current(id) : null; }
   /** The name of our purse with this address, also of one that has been replaced. */
-  byOwner(owner: string): string | null { return Object.entries(this.s.purses).find(([id, p]) => !p.left && this.net().purseWallet(id).address.owner === owner)?.[1].charter.name ?? null; }
+  byOwner(owner: string): string | null { const id = this.ofOwner(owner); return id ? this.s.purses[id]!.charter.name : null; }
   address(id: string): ShieldedAddress { this.get(id); return this.net().purseWallet(id).address; }
   /** Contributions that have really come to the purse (or to the one it replaces), each note once. */
   private verified(id: string): PurseEntry[] {
@@ -509,6 +522,31 @@ export class Purses {
     const goesTo = (d: Did) => !!o && !!pay && a.acts.every(x => { const ls = x.lines as unknown as LineOpening[] | undefined; return !!ls?.length && ls.every(l => { const role = pay.plan.payouts[l.index]?.to; return !!role && o.roles[role] === d && pay.pay_to?.[role]?.owner === l.recipient.owner; }); });
     if (!fit.some(r => !r.only || goesTo(r.only))) throw new Error('no rule allows this: the money is set aside for a deal with another party');
     return a.kind === 'spend' && fit.some(r => r.only && goesTo(r.only) && r.salt && Object.values(this.s.motions ?? {}).some(m => this.current(m.purse) === a.purse && m.mine && m.state === 'adopted' && m.adds.includes(r.salt!)));
+  }
+
+  // ---------- what a common device has bought (ADR 0150) ----------
+  private ofOwner(owner: string | undefined): string | undefined { return Object.entries(this.s.purses).find(([id, p]) => !p.left && this.net().purseWallet(id).address.owner === owner)?.[0]; }
+  /**
+   * We were told of a deal paid with the purse's money: every member sees it. When it is over, those who decide in the purse also get the key of the buyer's
+   * role: with it any of them returns the goods or makes a claim. Not earlier: in an open deal the key could cancel or accept the order.
+   */
+  private share(d: DealForUs, closed = false): void {
+    if (d.purse || d.claim) return;
+    const id = this.ofOwner(this.agent.backTo(d.id).owner), was = this.s.shared?.[d.id], over = closed || this.agent.isOver(d.id);
+    if (!id || was === 'over' || (was && !over)) return;
+    const c = this.s.purses[this.current(id)]!.charter, { agreement, opened, urls, key } = d, deal = { agreement, opened, urls };
+    const decide = over && key && !isAssembly(c.change) ? c.change.of : [];
+    (this.s.shared ??= {})[d.id] = over ? 'over' : 'open';
+    this.tell(decide, { t: 'bought', purse: id, deal: { ...deal, key: key! } });
+    if (!was) this.tell(c.members.map(m => m.did).filter(x => !decide.includes(x)), { t: 'bought', purse: id, deal });
+  }
+  /** Our claim about a purchase paid by the purse: the others must not make a second one. */
+  async claimed(claim: HashId): Promise<void> {
+    const a = this.agent.deals.agreement(claim), id = this.ofOwner((a?.offer.terms as { payment?: { pay_to?: Record<string, ShieldedAddress> } } | undefined)?.payment?.pay_to?.claimant?.owner);
+    if (!id || this.s.shared?.[claim]) return;
+    const deal = await this.agent.onBehalf.told(claim);
+    (this.s.shared ??= {})[claim] = 'over';
+    this.tell(this.s.purses[this.current(id)]!.charter.members.map(m => m.did), { t: 'bought', purse: id, deal });
   }
 
   // ---------- the assembly (ADR 0130) ----------

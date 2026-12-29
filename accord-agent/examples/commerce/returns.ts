@@ -19,7 +19,8 @@ export type Refund = Money & { items: ReturnItem[]; tax?: { payout: number; part
 export interface ReturnOffer { quote: Quote; refund: Refund; at: Json; bring_ms: number }
 /** Return quote (items — a part of the purchase, without it — everything that is left of it, ADR 0137): how much will be refunded (visible only to us and the shop), where to bring the goods and by when. */
 export async function askReturn(agent: Agent, shop: { did: Did; url: string }, purchase: HashId, items?: ReturnItem[]): Promise<ReturnOffer> {
-  const quote = await agent.deals.requestQuote(shop.did, shop.url, { return_of: purchase, ...(items ? { items } : {}) } as unknown as Json);
+  const acting = agent.acting(purchase);
+  const quote = await agent.deals.requestQuote(shop.did, shop.url, { return_of: purchase, ...(items ? { items } : {}), ...(acting ? { acting } : {}) } as unknown as Json);
   const t = quote.terms as { refund: unknown; at: Json; bring_ms: number; return_of: string };
   if (t.return_of !== purchase) throw new Error('the quote is for a different purchase');
   const refund = await unseal(t.refund as never, agent.keys) as unknown as Refund;

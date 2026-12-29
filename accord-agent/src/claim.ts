@@ -18,10 +18,10 @@ export async function fileClaim(agent: Agent, o: ClaimInput): Promise<{ id: Hash
   if (!to || to === agent.did) throw new Error(`the deal has no other side "${o.role}"`);
   if (!Number.isSafeInteger(o.amount) || o.amount <= 0) throw new Error('amount: an integer > 0');
   if (o.from && !Object.entries(principalsOf(deal)).some(([r, d]) => d === o.from!.principal && deal.offer.roles[r] === agent.did)) throw new Error('the allowance can pay only for a claim about a purchase of the same principal');
-  const ref = `claim:${crypto.randomUUID()}`, currency = (deal.offer.terms as { payment?: { currency?: string } }).payment?.currency ?? '';
+  const acting = agent.acting(o.deal), ref = `claim:${crypto.randomUUID()}`, currency = (deal.offer.terms as { payment?: { currency?: string } }).payment?.currency ?? '';
   const quotes = (deal.offer.terms as { arbiter_quotes?: { issuer: typeof to }[] }).arbiter_quotes ?? [];
   const ask: ClaimAsk = { amount: o.amount, currency, statement: o.statement };
-  const { terms } = claimTerms({ deal, role: o.role, ask: await seal(ask as unknown as Json, [agent.did, to, ...quotes.map(q => q.issuer)]), respondent_url: o.url ?? null, key: agent.dealKey(ref), pay_to: agent.backTo(o.deal), ...(o.term_ms ? { term_ms: o.term_ms } : {}) });
+  const { terms } = claimTerms({ deal, role: o.role, ask: await seal(ask as unknown as Json, [agent.did, to, ...quotes.map(q => q.issuer)]), respondent_url: o.url ?? null, key: agent.dealKey(ref), pay_to: agent.backTo(o.deal), ...(acting ? { acting } : {}), ...(o.term_ms ? { term_ms: o.term_ms } : {}) });
   const claim = { offer: createOffer(agent.keys, { profile: 'claim/v1', roles: { claimant: agent.did, respondent: to }, terms, ttlMs: 10 * 60_000 }), acceptances: [] }, id = offerId(claim.offer);
   checkClaim(claim);
   party.bind(ref, id);
@@ -40,6 +40,7 @@ export async function pursueClaim(agent: Agent, id: HashId, data: Json = null, f
     if (!r.ok) throw new Error(`the arbiter's fee is not locked: ${r.error}`);
   }
   agent.onBehalf.paid(id, true);                                   // a claim about a purchase for a principal: they are told of it too
+  await agent.purses.claimed(id);                                  // the members of a purse whose money it is
   if (!net?.facts.some(f => f.fact.event === 'disputed')) {
     const r = await agent.deals.fact(id, 'disputed', {}, 'claimant');
     if (!r.ok) throw new Error(`the claim is not on the network: ${r.error}`);

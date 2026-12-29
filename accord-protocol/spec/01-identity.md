@@ -192,6 +192,9 @@ them has accepted. Counterparties need nothing new.
   or say that there is none. `withdrawn` — the question is no longer needed. The person's own agent votes for what they themselves ask.
 - **The account book.** `entry { entry, openings?, agreement? }` — who put in or spent how much and on what; `openings` let the others claim refunds.
   `agreement` is the signed agreement of the deal: an agent takes the parties and in whose name it was concluded from it, never from the sender's words.
+- **What was bought for the purse** (ADR 0150). `bought { purse, deal }`, `deal` as in `power.deal` (section 04): a member who is told of a deal paid with the purse's money MUST pass it on to the others at once
+  without `key`; when the deal is over, also with `key` to those in `change.of`. A claim about such a purchase is told in the same way. The receiver MUST check that the deal is signed by all, names the sender
+  as the principal (for a claim — as the claimant), that its address is the purse's and that the key is the one of the role.
 - **In someone's name.** If the money belongs to an organization, its people buy with a power of attorney from it (section 04 §Deal by power of attorney); the
   organization itself is not a member. The purse decides about the money, the power of attorney about the name.
 - **A budget (ADR 0129)** is a purse filled from another one. In its charter: `budget { parent, pay_to, amount, from, period, ends?, rule }` — the parent purse and its

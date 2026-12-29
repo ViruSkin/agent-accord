@@ -1,6 +1,7 @@
 // A joint purse: several agents act as one party with common money (spec 01 §Joint purse, ADR 0127). The network holds the money and
 // counts the votes; this file has what the members' agents share: the charter they agree on, the messages, the choice of
 // a rule and the share of the one who leaves. Who the members are to each other is not the network's or the core's business.
+import type { PowerDeal } from './power.ts';
 import { isDid, type Did } from './identity.ts';
 import type { Json } from './canonical.ts';
 
@@ -131,6 +132,8 @@ export type PurseMessage =
   /** Proposed to the assembly: the text and the new charter behind the hashes on the network. */
   | { t: 'motion'; motion: string; purse: string; about: PurseMotionText; charter?: PurseCharter;
       /** Somebody goes: the money moves to this purse, opened with the new charter. secret — of its members, only to those who stay. */ move?: { purse: string; secret?: string } }
+  /** What a common device or a representative has bought with the purse's money, or a claim about such a purchase (ADR 0150). key — only to those who decide in the purse, once the deal is over. */
+  | { t: 'bought'; purse: string; deal: PowerDeal }
   | { t: 'leaving'; purse: string }
   | { t: 'removed'; purse: string }
   /** I am online at this address: send what has been waiting for me. */
