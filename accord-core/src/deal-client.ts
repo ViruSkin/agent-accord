@@ -113,7 +113,7 @@ export class DealClient<P extends DealParty = DealParty> {
     const agreement: Agreement = { offer, acceptances };
     const v = verifyAgreement(agreement);
     if (!v.ok || !v.complete) return { ok: false, offer, refusals: [{ party: this.keys.did, reason: 'the agreement is incomplete' }] };
-    this.save(v.id, agreement);
+    this.save(v.id, agreement, input.urls);
     const pay = (offer.terms as { payment?: Partial<ChainPaymentTerms> } | null)?.payment;
     if (pay?.plan !== undefined && pay.keys) this.party?.expectTerms?.(v.id, { plan: pay.plan, keys: pay.keys, ...(typeof pay.currency === 'string' ? { currency: pay.currency } : {}) });
     await Promise.all(others.map(party => request(this.channel(input.urls[party]!), this.keys,
@@ -166,8 +166,13 @@ export class DealClient<P extends DealParty = DealParty> {
     this.save(id, a);
     if (pay?.plan !== undefined && pay.keys) this.party?.expectTerms?.(id, { plan: pay.plan, keys: pay.keys, ...(typeof pay.currency === 'string' ? { currency: pay.currency } : {}) });
   }
-  private save(id: HashId, a: Agreement) {
-    writeJson(join(this.aDir, `${fname(id)}.json`), { id, agreement: a, saved_at: new Date().toISOString() });
+  private save(id: HashId, a: Agreement, urls: Record<Did, string> = {}) {
+    writeJson(join(this.aDir, `${fname(id)}.json`), { id, agreement: a, saved_at: new Date().toISOString(), urls });
+  }
+  /** Where a side of our deal was when we concluded it: for what comes after the deal — a return, a claim. */
+  urlOf(id: HashId, party: Did): string | null {
+    if (!this.agreement(id)) return null;
+    return (JSON.parse(readFileSync(join(this.aDir, `${fname(id)}.json`), 'utf8')) as { urls?: Record<Did, string> }).urls?.[party] ?? null;
   }
   agreement(id: HashId): Agreement | null {
     if (typeof id !== 'string' || !HASH_ID_RE.test(id)) return null;
