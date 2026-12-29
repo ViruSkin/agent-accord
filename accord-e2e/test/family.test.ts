@@ -24,6 +24,7 @@ let w: World, gw: Gateway, srv: Awaited<ReturnType<typeof startGateway>>, mom: A
 const servers = new Map<Agent, ReturnType<typeof serveParticipant>>();
 const urlOf = (a: Agent) => a === mom ? srv.url : `http://127.0.0.1:${servers.get(a)!.port}`;
 const serve = (a: Agent, port = 0) => { servers.set(a, serveParticipant({ keys: a.keys, handlers: a.purses.handlers(), log: a.log, port, hostname: '127.0.0.1' })); a.purses.online(urlOf(a)); };
+const serveGran = (a: Agent) => { const s = serveParticipant({ keys: a.keys, handlers: a.onBehalf.handlers(), log: a.log, port: 0, hostname: '127.0.0.1' }); servers.set(a, s); a.onBehalf.online(`http://127.0.0.1:${s.port}`); };
 const member = (name: string, a: Agent): PurseMember => ({ name, did: a.did, url: urlOf(a) });
 const question = (a: Agent, text: string) => a.purses.until(() => a.purses.questions().find(q => q.title.includes(text))) as Promise<PurseQuestion>;
 const left = (a: Agent, p = id) => a.purses.balance(p, CUR);
@@ -114,12 +115,13 @@ describe('family', () => {
     expect(kid.party!.wallet.balance(CUR)).toBe(own);
   });
 
-  test('mom buys for grandma from her allowance and returns it: the shop locks the money for grandma, mom sees it and gives the goods back (ADR 0147)', async () => {
+  test('mom buys for grandma from her allowance and returns a part; grandma sees the purchase and returns the rest herself (ADR 0147, 0148)', async () => {
     const gran = await Agent.init(join(w.dir, 'gran'));
     await gran.applyCredential(w.verifier.did, w.verifierUrl, { name: 'Malee', birth_date: '1950-03-08' });
     const passport = gran.awaitCredential(); await w.approveLast(); await passport;
     await gran.connectChain(w.chain);
     await w.mint(gran.payTo(), 200_000); await gran.party!.wallet.waitBalance(CUR, 200_000);
+    serveGran(gran); const told = new Promise<void>(r => { const off = gran.onBehalf.on(() => { queueMicrotask(() => off()); r(); }); });
     const seen = (a: { party: Agent['party'] }, ok: () => boolean) => new Promise<void>(r => { const t = () => { if (ok()) { off(); r(); } }, off = a.party!.on(t); t(); });
     const run = async (nm: string, a: Record<string, unknown>) => tools.find(t => t.name === nm)!.run(a) as Promise<Record<string, any>>;
     const book = new HitBook(), tools = [...coreTools(gw, book), ...commerceTools({ chain: w.chain, arbiters: w.buyerArbiters, policy })(gw, book)];
@@ -133,7 +135,7 @@ describe('family', () => {
     const own = mom.party!.wallet.balance(CUR), had = gran.party!.wallet.balance(CUR);
     const hit = book.put((await mom.searchEverywhere(bulbs)).hits.find(h => h.author === w.shop.node.did)!);
     await expect(run('commerce_prepare_purchase', { hit, quantity: 1, fulfillment: 'pickup', from_allowance: from })).rejects.toThrow('for its principal');
-    const buying = await run('commerce_prepare_purchase', { hit, quantity: 1, fulfillment: 'pickup', for_principal: gran.did, from_allowance: from });
+    const buying = await run('commerce_prepare_purchase', { hit, quantity: 2, fulfillment: 'pickup', for_principal: gran.did, from_allowance: from });
     const deal = (await approve(buying.confirmation)).agreementId as HashId;
     await seen(w.shop.node, () => !!w.shop.node.party!.deal(deal));
     await w.shop.node.fact(deal, 'ready');
@@ -142,7 +144,13 @@ describe('family', () => {
     await mom.deals.fact(deal, 'received');
     await seen(mom, () => !!mom.party!.deal(deal)?.closed);
 
-    const ask = await run('commerce_return', { agreement: deal });
+    await told;
+    const known = await gran.onBehalf.terms(deal) as unknown as { goods: { items: { sku: string; quantity: number }[] } }, item = known.goods.items[0]!;
+    expect(item.quantity).toBe(2);                                            // what was bought, not only for how much
+    expect(gran.onBehalf.key(deal)!.did).toBe((mom.deals.agreement(deal)!.offer.terms as any).payment.keys.buyer);
+    expect(gran.onBehalf.unexplained()).toEqual([]);
+
+    const ask = await run('commerce_return', { agreement: deal, items: [{ sku: item.sku, quantity: 1 }] });
     expect(JSON.stringify(ask.summary.money_goes_to)).toContain(gran.did.slice(0, 16));   // the person sees whose money it is
     const rid = (await approve(ask.confirmation)).return as HashId;
     await seen(mom, () => mom.party!.myLines(rid).length > 0);
@@ -154,8 +162,21 @@ describe('family', () => {
     await gran.party!.wallet.waitUntil(() => gran.party!.wallet.balance(CUR) === had + ask.summary.refund.amount);
     await seen(mom, () => !!mom.party!.deal(rid)?.closed);
     expect(mom.party!.wallet.balance(CUR)).toBe(own);
+
+    // the shop itself does not let the money go elsewhere, whoever asks
+    const shop = { did: w.shop.node.did, url: gran.onBehalf.get(deal)!.urls[w.shop.node.did]! }, right = mom.backTo;
+    mom.backTo = () => mom.payTo();
+    await expect(startReturn(mom, shop, deal, await askReturn(mom, shop, deal), w.chain)).rejects.toThrow('the address in the purchase');
+    mom.backTo = right;
+    await expect(askReturn(dad, shop, deal)).rejects.toThrow('no such purchase');
+    await gran.party!.wallet.flush();
+    const before = gran.party!.wallet.balance(CUR), o = await askReturn(gran, shop, deal), last = await startReturn(gran, shop, deal, o, w.chain);
+    await seen(gran, () => gran.party!.myLines(last).length > 0);
+    const [hers, till] = proximityPair();
+    await Promise.all([handBack(gran, last, hers), acceptReturnAtCounter(w.shop.node, last, till)]);
+    await gran.party!.wallet.waitUntil(() => gran.party!.wallet.balance(CUR) === before + o.refund.amount);
     gran.close();
-  }, 60_000);
+  }, 90_000);
 
   test('a common refrigerator: its allowance is from the purse, what is left goes back there', async () => {
     const before = left(mom), rules = { until: new Date(Date.now() + 30 * DAY).toISOString(), otherwise: 'refuse' as const, rules: [{ name: 'everyday', service: 'commerce', mode: 'auto' as const, max: m(50_000), limits: [{ per_ms: DAY, count: 3 }] }] };

@@ -5,6 +5,7 @@ import { Agent } from '../../accord-agent/src/index.ts';
 import type { Gateway } from './gateway.ts';
 import { watchPurses } from './purses.ts';
 import { watchWill } from './will.ts';
+import { purchasesSection, watchPurchases } from './on-behalf.ts';
 import { claimsSection, watchClaims } from './claims.ts';
 import { coreTools, HitBook, type Tool, type Sphere, type SphereControl } from './tools.ts';
 import { mcpHandler } from './mcp.ts';
@@ -97,7 +98,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
     const rows = gw.confirmations().reverse().map(p => `<li><b>${esc(p.title)}</b> — ${esc(p.status)}${p.payment ? `<p>Paid to: ${esc(gw.who(p.payment.payee.id as Did))}</p>` : ''}<pre style="white-space:pre-wrap">${esc(JSON.stringify(p.details, null, 2))}</pre>${p.status === 'pending' && p.device ? '<p>Confirm on your device.</p>' : ''}${p.status === 'pending' && !p.device ? `
       <form method="post"><input type="hidden" name="id" value="${esc(p.id)}"><button name="decision" value="yes">Confirm</button> <button name="decision" value="no">Decline</button></form>` : ''}</li>`).join('');
     return new Response(`<!doctype html><meta charset="utf-8"><title>Accord — confirmations</title><body style="font-family:sans-serif;max-width:720px;margin:2em auto">
-      <h1>Confirmations</h1><p>Actions an AI agent has prepared in your name.</p><ul>${rows || '<li>none</li>'}</ul>${claimsSection(gw)}${devicesSection(gw)}${mandatesSection(gw)}${actsSection(gw)}${(o.ownerSections ?? []).map(f => f(gw)).join('')}</body>`, { headers: PAGE_HEADERS });
+      <h1>Confirmations</h1><p>Actions an AI agent has prepared in your name.</p><ul>${rows || '<li>none</li>'}</ul>${claimsSection(gw)}${purchasesSection(gw)}${devicesSection(gw)}${mandatesSection(gw)}${actsSection(gw)}${(o.ownerSections ?? []).map(f => f(gw)).join('')}</body>`, { headers: PAGE_HEADERS });
   };
 
   /** AI endpoint: only with a connection key (Authorization: Bearer <key>). */
@@ -129,7 +130,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
   const doc = async () => new Response(accordDoc(base, core(), spheres.map(s => ({ name: s.name, title: s.title, about: s.about, tools: s.tools(gw, book) }))), { headers: { 'content-type': 'text/markdown; charset=utf-8' } });
   const srv = serveParticipant({
     // the person's own journal (indexers fetch their listings and reviews) and sphere messages (the person as a contractor)
-    keys: gw.agent.keys, handlers: { ...gw.devices.handlers(), ...gw.agent.purses.handlers(), ...gw.agent.will.handlers(), ...gw.agent.claims.handlers(), [MT_LOG_GET]: env => handleLogGet(gw.agent.keys, gw.agent.log, env), ...Object.assign({}, ...spheres.map(s => s.handlers?.(gw) ?? {})),
+    keys: gw.agent.keys, handlers: { ...gw.devices.handlers(), ...gw.agent.purses.handlers(), ...gw.agent.will.handlers(), ...gw.agent.onBehalf.handlers(), ...gw.agent.claims.handlers(), [MT_LOG_GET]: env => handleLogGet(gw.agent.keys, gw.agent.log, env), ...Object.assign({}, ...spheres.map(s => s.handlers?.(gw) ?? {})),
       // the person's device answers a delegation request: signed mandates or a refusal
       [MT_SURFACE_ANSWER]: async env => {
         const b = (env.body ?? {}) as { id?: unknown; vp_token?: unknown; decline?: unknown };
@@ -151,9 +152,10 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
   if (o.chain) await gw.connectChain(o.chain);
   base = `http://${srv.hostname}:${srv.port}`;
   gw.url = base;
+  gw.agent.onBehalf.online(base);
   void gw.agent.whereabouts.at(base);
   void gw.agent.introduce(base);
-  const purses = o.chain ? watchPurses(gw) : null, will = o.chain ? watchWill(gw) : null, claims = o.chain ? watchClaims(gw) : null;
+  const purses = o.chain ? watchPurses(gw) : null, will = o.chain ? watchWill(gw) : null, claims = o.chain ? watchClaims(gw) : null, forUs = watchPurchases(gw);
   if (o.chain) { gw.agent.purses.online(base); await gw.devices.start(); }
   return {
     ...srv,
@@ -163,6 +165,6 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
     docUrl: `${base}/accord.md`,
     /** For the person only. Every reading gives a new link: it works once. */
     get confirmUrl() { return ownerLink(base, gw.ownerToken); },
-    stop(force?: boolean) { purses?.(); will?.(); claims?.(); gw.agent.whereabouts.stop(); gw.agent.stopIntroducing(); void mcp.close(); gw.stop(); srv.stop(force); },
+    stop(force?: boolean) { purses?.(); will?.(); claims?.(); forUs(); gw.agent.whereabouts.stop(); gw.agent.stopIntroducing(); void mcp.close(); gw.stop(); srv.stop(force); },
   };
 }

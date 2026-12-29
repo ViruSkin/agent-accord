@@ -162,6 +162,17 @@ son for his mother at her request.
 - **Payout address.** A payout address in the deal that contradicts the power of attorney is a refusal.
 - Who acts for whom in a concluded agreement is given by the offer's `principals` and the acceptances' `principal`.
 
+### What the principal is told (ADR 0148)
+- When a deal has been paid for from an allowance (section 12), the representative MUST tell the principal: `power.deal { sealed }`, sealed for the principal:
+  `{ agreement, opened, urls, key }`. `opened` — the content keys of the sealed parts the representative can open, by their `commit`; `urls` — the addresses of the sides; `key` — the present secret and the
+  history of the key of the principal's role in the deal, in the form given to staff (section 01 §Organization staff). It repeats with growing pauses until it gets through. The reply is `power.deal { ok }`.
+- The principal's address comes with the power of attorney, outside the document.
+- The principal MUST check: the agreement is signed by all; a role held by the sender names the principal; `pay_to` of this role is the principal's address; the key is the one of this role;
+  the power of attorney is one the principal has given, or the principal's money is in the deal. It opens a sealed part only if it fits its `commit`.
+- A claim (section 06 §Claim) that the representative makes about such a deal is told in the same way, without `key`.
+- The principal's agent SHOULD show the deals an allowance was spent into (`moves` of the `spend` facts) that nobody has told about.
+- **The principal acts themselves.** Whoever serves a side after the deal — a return, a claim — MUST accept the principal of the side like the side itself. The money still goes only to the address in the deal.
+
 ## Where it is stored
 In v0 agreements are stored by each party separately (`data/agreements`). A party MAY refer to an agreement
 from its journal with a private record (section 02 §Private records): only the parties can read it.

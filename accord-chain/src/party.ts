@@ -735,6 +735,11 @@ export class Party {
     for (const cm of Object.keys(this.saved.hidden ?? {})) this.armBack(cm);
   }
 
+  /** How much of our money is (or was) in this deal; null — none that we know of. */
+  putIn(escrow: string): { amount: number; currency: string } | null {
+    const ours = (this.saved.openings[escrow] ?? []).filter(o => this.owns(o.payer.owner));
+    return ours.length ? { amount: ours.reduce((s, o) => s + o.cap, 0), currency: ours[0]!.currency } : null;
+  }
   /** The openings of lines a purse of ours has put in, from the member who did it: any member can then claim the refund. */
   knowOpenings(escrow: string, ops: LineOpening[]) {
     const known = new Set((this.saved.openings[escrow] ?? []).map(o => o.cm));

@@ -1,6 +1,6 @@
 // A claim after a deal is closed (spec 06 §Claim, ADR 0138): a small deal of its own in front of the arbiters both sides agreed to in the first deal.
 // The other side does not sign it: it has already signed the lot. Its place in the claim is held by its key from the first deal.
-import { ARBITER_ROLE, RULING_EVENT, AccordError, canonicalString, offerId, verifyAgreement, verifyOffer, type Agreement, type Did, type Json, type Offer, type Quote, type Sealed } from 'accord-core';
+import { ARBITER_ROLE, RULING_EVENT, AccordError, canonicalString, offerId, principalsOf, verifyAgreement, verifyOffer, type Agreement, type Did, type Json, type Offer, type Quote, type Sealed } from 'accord-core';
 import type { PlanPublic } from './state.ts';
 import type { ShieldedAddress } from './wallet.ts';
 import { seatOf, type ArbiterSeat } from './seat.ts';
@@ -38,7 +38,9 @@ export function checkClaim(a: unknown): Claim {
   if (!d.ok || !d.complete) throw no('the first deal is not signed by all its sides');
   if (d.offer.profile === CLAIM_PROFILE) throw no('a claim about a claim: the ruling is final');
   const first = d.offer.terms as unknown as { arbiter_quotes?: Quote[]; payment?: Payment }, p = t!.payment;
-  if (!Object.values(d.offer.roles).includes(claimant) || d.offer.roles[t!.role] !== respondent) throw no('both must be sides of the first deal');
+  // the author is a side itself, or the principal of one (spec 04 §What the principal is told)
+  const roles = Object.entries(d.offer.roles), own = roles.filter(([, x]) => x === claimant).map(([r]) => r), acts = principalsOf(t!.deal), mine = own.length ? own : roles.filter(([r]) => acts[r] === claimant).map(([r]) => r);
+  if (!mine.length || mine.some(r => d.offer.roles[r] === respondent) || d.offer.roles[t!.role] !== respondent) throw no('both must be sides of the first deal');
   if (!first.payment?.plan?.draw) throw no('the first deal has no arbiters');
   let seat: ArbiterSeat | null;
   try { seat = seatOf(offer); } catch (e) { throw no((e as Error).message); }
@@ -47,6 +49,9 @@ export function checkClaim(a: unknown): Claim {
   if (!Number.isSafeInteger(term_ms) || term_ms <= 0 || !same(p.plan, claimPlan(term_ms, seat.draw))) throw no('the plan is not the one of a claim');
   if (p.mode !== 'chain-escrow' || p.chain !== first.payment.chain || p.currency !== first.payment.currency) throw no('the network and the currency must be those of the first deal');
   if (Object.keys(p.keys).sort().join() !== 'arbiter,claimant,respondent' || p.keys.respondent !== first.payment.keys[t!.role] || p.pay_to.claimant?.did === undefined) throw no('keys: the other side is named by its key in the first deal');
+  // whoever complains, the money goes to whoever paid (ADR 0147)
+  const paid = mine.map(r => first.payment!.pay_to?.[r]).filter(Boolean);
+  if (paid.length && !paid.some(x => same(x, p.pay_to.claimant))) throw no('pay_to: what is ruled goes to the address in the first deal');
   return { id: offerId(offer), offer, terms: t!, claimant, respondent, about: d.id, seat, term_ms };
 }
 export const isClaim = (offer: Offer | null | undefined): boolean => offer?.profile === CLAIM_PROFILE;

@@ -7,3 +7,4 @@ export * from './device.ts';
 export * from './purse.ts';
 export * from './will.ts';
 export * from './claim.ts';
+export * from './on-behalf.ts';
