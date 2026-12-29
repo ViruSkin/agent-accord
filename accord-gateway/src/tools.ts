@@ -184,6 +184,19 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
       },
     },
     {
+      name: 'accord_show_arbiter', title: 'Show the arbiter sealed parts of a deal',
+      description: 'In an open dispute: the arbiter does not see the sealed terms of the deal (goods, prices, an address…) until a party shows them. parts — their names in the terms (accord_deals) or in the quotes; only what the dispute is about. Nobody else sees them, and the arbiter can check that this is what everybody has signed. The person confirms it.',
+      input: z.object({ agreement: z.string(), parts: z.array(z.string()).min(1).max(20), text: z.string().describe('what this shows, in the person\'s words') }),
+      async run(x) {
+        const id = String(x.agreement), parts = (x.parts as string[]).map(String), text = String(x.text);
+        a.agreementOf(id);
+        return askHuman(gw, `Show the arbiter of deal ${id.slice(0, 18)}…: ${parts.join(', ')}`, { agreement: id, parts, text }, async () => {
+          const c = await a.showArbiter(id, parts, text);
+          return { case: c.status, shown: parts } as unknown as Json;
+        });
+      },
+    },
+    {
       name: 'accord_review', title: 'Review a party to a deal',
       description: 'After a deal closes: the person\'s review of a party to the deal (role — the role from the agreement), a rating of 1–5 and a text. The review is tied to the deal by the network\'s certificate; without a deal it cannot be left. It is published in the person\'s name, so the person confirms it.',
       input: z.object({ agreement: z.string(), role: z.string(), rating: z.number().int().min(1).max(5), text: z.string() }),
