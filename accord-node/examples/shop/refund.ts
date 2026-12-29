@@ -5,7 +5,9 @@ import type { GoodsPart, Money } from '../commerce.ts';
 
 export interface ReturnItem { sku: string; quantity: number }
 /** What comes back, to the buyer: the goods, the sum and, if the purchase was taxed, its parts by kinds — the buyer signs them (ADR 0136). */
-export type Refund = Money & { items: ReturnItem[]; tax?: { payout: number; parts: TaxParts } };
+export type Refund = Money & { items: ReturnItem[]; tax?: { payout: number; parts: TaxParts };
+  /** An exchange (ADR 0159): what is given instead, item by item; the sum is then only a pledge. */ swap?: SwapItem[] };
+export interface SwapItem extends ReturnItem { title: string }
 interface Line { sku: string; title: string; sale_unit: string; quantity: number; unit_price: Money; total: Money; tax?: string }
 
 const left = (l: Line, before: Refund[]) => l.quantity - before.reduce((s, r) => s + (r.items.find(i => i.sku === l.sku)?.quantity ?? 0), 0);
@@ -60,4 +62,15 @@ function taxParts(paid: TaxPaid, before: Refund[], back: { kind: string | undefi
   }
   for (const kind of [...room.keys()]) rest = take(kind, rest);
   return [...parts].map(([kind, share]) => ({ kind, share }));
+}
+
+/** The purchase as it is after an exchange: the other goods at the same price stand in the place of the ones given back. */
+export function swapped(goods: GoodsPart, r: Refund): GoodsPart {
+  const lines = structuredClone(goods.items) as unknown as Line[], sum = (l: Line) => { l.total = { ...l.total, amount: l.unit_price.amount * l.quantity }; };
+  r.items.forEach((i, k) => {
+    const to = r.swap![k]!, from = lines.find(l => l.sku === i.sku)!, known = lines.find(l => l.sku === to.sku);
+    from.quantity -= i.quantity; sum(from);
+    if (known) { known.quantity += to.quantity; sum(known); } else { const l = { ...from, sku: to.sku, title: to.title, quantity: to.quantity }; sum(l); lines.push(l); }
+  });
+  return { ...goods, items: lines as unknown as GoodsPart['items'] };
 }

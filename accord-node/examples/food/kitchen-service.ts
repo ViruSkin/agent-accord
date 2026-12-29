@@ -4,11 +4,11 @@
 // is given only to this deal's courier.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, unseal, AccordError, replyTo, selectDisclosures, toB64u, type Did, type Json, type HashId, type MessageHandler, type TrustView, writeJson } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
+import { seal, unseal, AccordError, replyTo, selectDisclosures, toB64u, type Did, type Json, type HashId, type MessageHandler, type TrustView, type ArbiterFeeCap, writeJson, withoutSeat } from 'accord-core';
+import { seatOf, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, FOOD_LICENSE, foodPlan, samePlan, myRole, kitchensIn, bagHash,
+import { PROFILE, FOOD_LICENSE, foodPlan, samePlan, checkArbiter, arbiterPayout, DEFAULT_CLAIM_MS, DEFAULT_FEE_CAP, myRole, kitchensIn, bagHash,
   type Bag, type Cuisine, type Geo, type Item, type Money, type KitchenQuoteTerms, type KitchenPrice, type FoodPayment, type FoodTiming } from './profile.ts';
 
 export interface Dish { code: string; title: string; cuisine: Cuisine; price: Money; veg: boolean }
@@ -16,6 +16,8 @@ export interface KitchenOptions {
   chains: Did[];
   /** Accept orders by power of attorney (ADR 0096): whose passports we trust. */
   trust?: () => TrustView;
+  /** Arbiters we trust with a dispute (ADR 0158); without them the order goes without one. claim_ms — how long we wait for the buyer's objections. */
+  arbiters?: Did[]; arbiter_fee_cap?: ArbiterFeeCap; claim_ms?: number;
   menu: Dish[];
   location: Geo;
   /** How long it takes to cook an order. */
@@ -59,7 +61,8 @@ export class Kitchen {
         }
         const price: KitchenPrice = { lines, total: { amount: lines.reduce((s, l) => s + l.each.amount * l.qty, 0), currency: lines[0]!.each.currency } };
         const terms: KitchenQuoteTerms = { items: lines.map(l => ({ code: l.code, qty: l.qty })), price: await seal(price as unknown as Json, [req.from, this.did]) as unknown as Json,
-          cook_ms: this.opts.cook_ms, credential: this.credential(), location: this.opts.location, deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
+          cook_ms: this.opts.cook_ms, credential: this.credential(), location: this.opts.location, deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(),
+          ...(this.opts.arbiters?.length ? { arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, claim_ms: this.opts.claim_ms ?? DEFAULT_CLAIM_MS } : {}) };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
@@ -75,7 +78,9 @@ export class Kitchen {
         if (!timing || timing.ready_ms - timing.accept_ms < qt.cook_ms) throw new AccordError('forbidden', 'we cannot cook in time');
         const price = await unseal(qt.price as never, this.node.keys) as unknown as KitchenPrice;
         if (p.currency !== price.total.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
-        if (!samePlan(p.plan, foodPlan(kitchensIn(offer.roles), timing))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        let seat;
+        try { seat = checkArbiter(offer, this.opts.arbiters ?? [], this.opts.claim_ms ?? DEFAULT_CLAIM_MS); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
+        if (!samePlan(seat ? withoutSeat(p.plan) : p.plan, foodPlan(kitchensIn(offer.roles), timing, !!seat))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.[roles[0]!] !== qt.deal_key || JSON.stringify(p.pay_to?.[roles[0]!]) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
       },
       replay: true,
@@ -90,8 +95,13 @@ export class Kitchen {
           const price = await unseal((q.terms as unknown as KitchenQuoteTerms).price as never, this.node.keys) as unknown as KitchenPrice;
           if (e.line.opening.cap !== price.total.amount) { this.opts.log?.(`order ${e.escrow}: wrong amount — not confirming`); return; }
           if (!this.dealFile(e.escrow)) this.saveDeal(e.escrow, { role, part, items: (q.terms as unknown as KitchenQuoteTerms).items, total: price.total.amount, started: false });
-          if (this.node.hasFact(e.escrow, 'accepted', role)) return;
           if (!this.open) { this.opts.log?.(`order ${e.escrow}: the kitchen is closed — not confirming`); return; }
+          const seat = seatOf(offer), fee = arbiterPayout(kitchensIn(offer.roles), (offer.terms as unknown as { timing: FoodTiming }).timing);
+          if (seat && !this.node.hasFact(e.escrow, 'accepted', role) && !this.node.hasLine(e.escrow, fee, role)) {   // the loser of a dispute pays the arbiter
+            const r = await this.node.deposit(e.escrow as HashId, role, seat.fee.currency, [{ payout: fee, cap: seat.fee.amount, to: seat.pay_to }]).catch(err => ({ ok: false, error: (err as Error).message }));
+            if (!r.ok) { this.opts.log?.(`order ${e.escrow}: the arbiter's fee is not deposited — not confirming`); return; }
+          }
+          if (this.node.hasFact(e.escrow, 'accepted', role)) return;
           const r = await this.node.fact(e.escrow as HashId, 'accepted', {}, role);
           this.opts.log?.(r.ok ? `order ${e.escrow}: confirmed, waiting for the others` : `not confirmed: ${r.error}`);
         }

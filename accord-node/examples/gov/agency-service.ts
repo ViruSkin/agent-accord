@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seal, unseal, AccordError, verifyCredentialBundle, verifyDocumentPresentation, draftDocument, signDocument, selectDisclosures, replyTo, hashId, statusTag, documentDigest,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type TrustFeed, type MessageHandler, type HeldDocument, type Document, writeJson, offerId } from 'accord-core';
-import { documentRevocation, documentRevokeBody, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
+import { documentRevocation, revokes, documentRevokeBody, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, AGENCY_CLAIM, COURT, govPlan, samePlan, type CourtQuoteTerms, type GovService, type AgencyQuoteTerms, type GovPayment, type Application } from './profile.ts';
@@ -25,6 +25,8 @@ export interface AgencyOptions {
   auto?: boolean;
   /** Court for appeals of refusals (ADR 0046). */
   court?: { did: Did; url: string };
+  /** Under whose courts our documents are (ADR 0160): a court there may annul them. */
+  jurisdiction?: string;
   log?: (s: string) => void;
 }
 /** Application: service, applicant, fields, presented documents (for the follow-up revocation). */
@@ -56,8 +58,7 @@ export class Agency {
       if (e.kind !== 'document' || e.state !== 'revoked') return;
       for (const x of this.allIssued()) {
         if (x.revoked) continue;
-        const dep = x.deps.find(d => statusTag(d) === e.tag && d.sigs.some(s => s.by === e.by));
-        if (dep) void this.revoke(x.held.document.id, `supporting document ${dep.type} revoked`);
+        for (const dep of x.deps) void revokes(this.chain, e, dep).then(yes => { if (yes) return this.revoke(x.held.document.id, `supporting document ${dep.type} revoked`); });
       }
     });
   }
@@ -129,7 +130,7 @@ export class Agency {
     if (!c) throw new Error('no such application');
     if (c.issued) throw new Error('already issued');
     const s = this.opts.services.find(x => x.code === c.service)!;
-    const { document, disclosures } = draftDocument({ type: s.doc_type, holder: c.applicant, fields: c.fields, ttlMs: s.ttl_ms, decoys: 2 });
+    const { document, disclosures } = draftDocument({ type: s.doc_type, holder: c.applicant, fields: c.fields, ttlMs: s.ttl_ms, decoys: 2, ...(this.opts.jurisdiction ? { jurisdiction: this.opts.jurisdiction } : {}) });
     const held: HeldDocument = { document: signDocument(this.node.keys, document), disclosures, signers: [this.passport()] };
     writeJson(this.issuedFile(held.document.id), { held, deps: c.deps } satisfies Issued);
     writeJson(join(this.dir, 'index.json'), [...this.list(), held.document.id]);
