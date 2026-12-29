@@ -37,6 +37,7 @@ Statuses: ⬜ not started · 🟨 in progress · ✅ done · ⏸ waiting on some
 - ✅ A return reaches a shop that has moved: the buyer learns its address from the arbiter of the deal (ADR 0144)
 - ✅ The time for an answer to a claim runs from when it has arrived, within a limit (ADR 0145)
 - ✅ An arbiter that has moved is found by the journal of its accreditor (ADR 0146)
+- ✅ A purchase paid from somebody else's allowance can be returned and complained about: the money goes to whoever paid (ADR 0147)
 - ✅ Claims after a deal is closed: the arbiters of the deal hear them, a ruling that is not paid is seen in the reputation (ADR 0138)
 - ✅ Tax in the deal: jurisdiction rates on the network, withholding at payout by proof, the tax goes to the treasury (ADR 0099), sealed for it by the proof itself (ADR 0134); several kinds with their own rates in one payout, hidden from the network (ADR 0135); the tax of a returned purchase comes back to the seller (ADR 0136)
 - ✅ Secret ballot: one passport — one vote, a vote cannot be linked to a person, the result comes at the deadline (ADR 0100)

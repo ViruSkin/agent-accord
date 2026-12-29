@@ -65,7 +65,8 @@ How a dispute under an agreement is resolved if the parties disagree.
 ## Ruling (v0)
 - A ruling is a **fulfillment attestation** `ruling` from the role `arbiter` (05), with the data
   `{ forfeit: [<roles>], reason }`. The amounts per role are the fact's hidden amounts (shielded escrow, section 12):
-  only those concerned by an amount receive its opening. Roles to which the ruling assigns no amount get 0.
+  only those concerned by an amount receive its opening. If a payout goes to somebody else than the side
+  (`pay_to` with another did: a principal, a joint purse), the arbiter MUST send the opening to that did too: without it the money cannot be claimed (ADR 0147). Roles to which the ruling assigns no amount get 0.
 - **The loser pays:** `forfeit` — whose deposits to withhold. The arbiter's fee is paid out of the
   deposits (`from_deposits`), and the others' deposits are returned.
 - **Guarantee deposit.** A sphere profile MAY require the performing parties to make a guarantee deposit
@@ -97,6 +98,8 @@ A side of a closed deal says that the other one does not keep what outlives the 
   | 1 | the claimant | the deposit of `respondent` | the ruling, the amount is its `claimant` |
 
   Without a ruling by the deadline (60 days by default) everything goes back.
+- **Whose money** (ADR 0147). `pay_to.claimant` MUST be the claimant's address in the first deal: what is ruled goes to whoever paid. The claimant MAY pay the fee from an allowance of the same principal. The
+  respondent SHOULD send the claimant a copy of the opening of its deposit (section 12, `copies`).
 - **The course.** The claimant locks the fee and signs `disputed`; the network draws the arbiter; the claimant sends it `arbiter.dispute` with the agreement of the claim. The arbiter MUST check everything above, that its quote was given for the first deal, that the network has drawn it and that the first deal is
   closed: while it is open, the dispute belongs there.
 - **The respondent is told by the arbiter**: `arbiter.claim { deal, answer_until }` to `respondent_url`, with growing pauses until it gets through. The respondent MUST check that the network has drawn the sender for this claim. The arbiter MUST NOT rule before `answer_until` if the respondent has not answered.

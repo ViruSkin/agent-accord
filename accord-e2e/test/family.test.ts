@@ -8,6 +8,8 @@ import { proximityPair, serveParticipant, type Did, type HashId, type Json, type
 import { Agent, Device, type PurseQuestion } from '../../accord-agent/src/index.ts';
 import { shutdownZk } from '../../accord-chain/src/index.ts';
 import { Gateway, startGateway } from '../../accord-gateway/src/index.ts';
+import { HitBook, coreTools } from '../../accord-gateway/src/tools.ts';
+import { bringBack, commerceTools, returnsSection } from '../../accord-gateway/examples/commerce/purchase.ts';
 import { buy } from '../../accord-agent/examples/commerce/buy.ts';
 import { askReturn, startReturn, handBack } from '../../accord-agent/examples/commerce/returns.ts';
 import { acceptReturnAtCounter, handOut } from '../../accord-node/examples/shop/shop-service.ts';
@@ -111,6 +113,49 @@ describe('family', () => {
     await leftIs(dad, before + o.refund.amount);
     expect(kid.party!.wallet.balance(CUR)).toBe(own);
   });
+
+  test('mom buys for grandma from her allowance and returns it: the shop locks the money for grandma, mom sees it and gives the goods back (ADR 0147)', async () => {
+    const gran = await Agent.init(join(w.dir, 'gran'));
+    await gran.applyCredential(w.verifier.did, w.verifierUrl, { name: 'Malee', birth_date: '1950-03-08' });
+    const passport = gran.awaitCredential(); await w.approveLast(); await passport;
+    await gran.connectChain(w.chain);
+    await w.mint(gran.payTo(), 200_000); await gran.party!.wallet.waitBalance(CUR, 200_000);
+    const seen = (a: { party: Agent['party'] }, ok: () => boolean) => new Promise<void>(r => { const t = () => { if (ok()) { off(); r(); } }, off = a.party!.on(t); t(); });
+    const run = async (nm: string, a: Record<string, unknown>) => tools.find(t => t.name === nm)!.run(a) as Promise<Record<string, any>>;
+    const book = new HitBook(), tools = [...coreTools(gw, book), ...commerceTools({ chain: w.chain, arbiters: w.buyerArbiters, policy })(gw, book)];
+    const approve = async (c: string) => { await gw.decide(c, true); for (;;) { const e = await gw.nextEvent(seq); seq = e.seq; const d = e.data as any; if (e.kind.startsWith('action.') && d.id === c) { if (e.kind !== 'action.done') throw new Error(JSON.stringify(d)); return d.result; } } };
+
+    const kit = gran.grantPowerKit(mom.did, { profiles: ['commerce'], roles: ['buyer'] }, { ttlMs: DAY });
+    await run('accord_power_accept', { kit });
+    const from = await gran.openAllowance(await run('accord_allowance_key', { ref: 'gran' }) as never, m(150_000));
+    await run('accord_allowance_accept', { allowance: from, ref: 'gran', principal: gran.did });
+    await seen(mom, () => mom.allowanceLeft(from) === 150_000);
+    const own = mom.party!.wallet.balance(CUR), had = gran.party!.wallet.balance(CUR);
+    const hit = book.put((await mom.searchEverywhere(bulbs)).hits.find(h => h.author === w.shop.node.did)!);
+    await expect(run('commerce_prepare_purchase', { hit, quantity: 1, fulfillment: 'pickup', from_allowance: from })).rejects.toThrow('for its principal');
+    const buying = await run('commerce_prepare_purchase', { hit, quantity: 1, fulfillment: 'pickup', for_principal: gran.did, from_allowance: from });
+    const deal = (await approve(buying.confirmation)).agreementId as HashId;
+    await seen(w.shop.node, () => !!w.shop.node.party!.deal(deal));
+    await w.shop.node.fact(deal, 'ready');
+    const [a, b] = proximityPair();
+    await Promise.all([mom.answerMeeting(a, () => true), handOut(w.shop.node, deal, b)]);
+    await mom.deals.fact(deal, 'received');
+    await seen(mom, () => !!mom.party!.deal(deal)?.closed);
+
+    const ask = await run('commerce_return', { agreement: deal });
+    expect(JSON.stringify(ask.summary.money_goes_to)).toContain(gran.did.slice(0, 16));   // the person sees whose money it is
+    const rid = (await approve(ask.confirmation)).return as HashId;
+    await seen(mom, () => mom.party!.myLines(rid).length > 0);
+    expect(returnsSection(gw)).toContain(String(ask.summary.refund.amount / 100));
+    const [phone, counter] = proximityPair(), taken = acceptReturnAtCounter(w.shop.node, rid, counter), back = bringBack(gw, phone);
+    await page('Give the goods back', true);
+    expect((await back)!.ok).toBe(true);
+    expect(await taken).not.toBeNull();
+    await gran.party!.wallet.waitUntil(() => gran.party!.wallet.balance(CUR) === had + ask.summary.refund.amount);
+    await seen(mom, () => !!mom.party!.deal(rid)?.closed);
+    expect(mom.party!.wallet.balance(CUR)).toBe(own);
+    gran.close();
+  }, 60_000);
 
   test('a common refrigerator: its allowance is from the purse, what is left goes back there', async () => {
     const before = left(mom), rules = { until: new Date(Date.now() + 30 * DAY).toISOString(), otherwise: 'refuse' as const, rules: [{ name: 'everyday', service: 'commerce', mode: 'auto' as const, max: m(50_000), limits: [{ per_ms: DAY, count: 3 }] }] };

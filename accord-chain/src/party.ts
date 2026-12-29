@@ -177,7 +177,7 @@ export class Party {
   /** An open deal as the network has it — as the events that led to it. */
   private load(s: PEscrow) { for (const ch of this.eventsOf(s)) this.enqueue(s.id, ch); }
   private eventsOf(s: PEscrow): Record<string, Json>[] {
-    return [{ kind: 'opened', plan: s.plan as never, keys: s.keys, funded_at: s.funded_at, lines: s.lines.map((l, index) => ({ index, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening, ...(l.payer_opening ? { payer_opening: l.payer_opening } : {}) })) as never },
+    return [{ kind: 'opened', plan: s.plan as never, keys: s.keys, funded_at: s.funded_at, lines: s.lines.map((l, index) => ({ index, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening, ...(l.copy ? { copy: l.copy } : {}) })) as never },
       ...s.facts.map(f => ({ kind: 'fact', fact: f.fact as never, openings: {} })),
       ...(s.drawn ? [{ kind: 'drawn', role: s.plan.draw!.role, key: s.drawn }] : []),
       ...s.deposits.map(d => ({ kind: 'deposit', role: d.role, min: d.amount, lines: [] })),
@@ -890,12 +890,12 @@ export class Party {
     const kind = ch.kind as string;
     let proven = this.ours(escrow, d?.keys ?? ch.keys);
     if (proven) await this.proveChange(escrow, ch);
-    const addLines = async (raw: { index: number; payout: number; funder: string; cm: string; opening: NoteCipher | null; payer_opening?: NoteCipher | null }[]) => {
+    const addLines = async (raw: { index: number; payout: number; funder: string; cm: string; opening: NoteCipher | null; copy?: NoteCipher | null }[]) => {
       for (const l of raw) {
         if (!d || d.lines[l.index]) continue;
         let op = (this.saved.openings[escrow] ?? []).find(o => o.cm === l.cm) ?? null;
-        // the opening goes to the recipient; to the payer when the line was not created by them (spending by power of attorney, ADR 0097)
-        for (const c of [l.opening, l.payer_opening]) {
+        // the opening goes to the recipient; its copy — to the payer when the line was not created by them (ADR 0097), to whoever arranged the deal for another (ADR 0147)
+        for (const c of [l.opening, l.copy]) {
           if (op || !c) continue;
           const seat = this.seats.get(escrow);
           const x = await this.decrypt<LineOpening>(c) ?? (seat ? await decryptFor<LineOpening>(c, seat.keys) : null);

@@ -10,6 +10,13 @@ import { askHuman, type Tool } from './tools.ts';
 
 const NEXT = 'The arbiter tells the other side and gives it a few days to answer. The ruling arrives as an escrow.fact ruling event on the claim, then escrow.closed. If the other side lost and did not pay, a review of role "respondent" of the claim (accord_review) lets others see it.';
 
+/** For a confirmation: the money goes to somebody else than the person, to whoever paid for the deal (ADR 0147). */
+export function paidTo(gw: Gateway, deal: HashId): Record<string, Json> {
+  const to = gw.agent.backTo(deal);
+  if (gw.agent.paysUs(to.owner)) return {};
+  const who = gw.agent.powersHeld().find(p => gw.agent.principalPayTo(p.principal)?.owner === to.owner)?.principal ?? to.did;
+  return { money_goes_to: gw.who(who) };
+}
 /** A claim against the person in full: what it is about, what is asked for, before when to answer. */
 function told(gw: Gateway, c: ClaimAgainstUs): Record<string, Json> {
   const about = gw.agent.agreementOf(c.about).offer, { currency } = c.ask;
@@ -32,11 +39,15 @@ export function claimTools(gw: Gateway): Tool[] {
   const a = gw.agent;
   return [{
     name: 'accord_claim', title: 'Claim after a deal is closed',
-    description: 'The deal is closed, but the other side does not keep what it promised in it (does not accept a return, does not honour a warranty): a claim to an arbiter from that deal; the other side\'s consent is not needed. While a deal is open, open a dispute in it instead. The person pays the arbiter\'s fee; it can be made a part of the amount. Called again for the same deal, it goes on with a claim that was interrupted.',
+    description: 'The deal is closed, but the other side does not keep what it promised in it (does not accept a return, does not honour a warranty): a claim to an arbiter from that deal; the other side\'s consent is not needed. While a deal is open, open a dispute in it instead. The person pays the arbiter\'s fee; it can be made a part of the amount. If the purchase was paid from a principal\'s allowance, what is ruled goes to the principal, and from_allowance pays the fee from it too. Called again for the same deal, it goes on with a claim that was interrupted.',
     input: z.object({ agreement: z.string(), role: z.string().describe('the other side\'s role in the deal, see accord_deals'),
-      amount: z.number().int().positive().describe('how much to ask for, in minor units'), statement: z.string().min(1).describe('what was promised and what happened, in the person\'s words') }),
+      amount: z.number().int().positive().describe('how much to ask for, in minor units'), statement: z.string().min(1).describe('what was promised and what happened, in the person\'s words'),
+      from_allowance: z.string().optional().describe('pay the arbiter\'s fee from this allowance of the principal the purchase was for (accord_powers)') }),
     async run(x) {
       const id = String(x.agreement) as HashId, role = String(x.role), amount = Number(x.amount), statement = String(x.statement);
+      const held = x.from_allowance ? a.allowancesHeld().find(h => h.escrow === x.from_allowance) : undefined;
+      if (x.from_allowance && !held?.principal) throw new Error('there is no such allowance from a principal');
+      const from = held ? { principal: held.principal!, allowance: held.escrow } : undefined;
       const deal = a.deals.agreement(id);
       if (!deal) throw new Error('no such deal');
       if (isClaim(deal.offer)) throw new Error('this is a claim itself: its ruling is final');
@@ -50,12 +61,12 @@ export function claimTools(gw: Gateway): Tool[] {
         if (offerId(t.deal.offer) !== id || t.role !== role || !d) continue;      // not on the network — it never began
         if (d.facts.some(f => f.event === 'ruling')) throw new Error(`an arbiter has already ruled on this: claim ${c.id}`);
         if (!d.closed) return askHuman(gw, `Go on with the claim against ${gw.who(to)}`, { claim: c.id, agreement: id } as unknown as Json, async () =>
-          ({ claim: c.id, case: (await pursueClaim(a, c.id)).status, next: NEXT }));
+          ({ claim: c.id, case: (await pursueClaim(a, c.id, null, from)).status, next: NEXT }));
       }
       const { currency } = (deal.offer.terms as unknown as { payment: { currency: string } }).payment, fee = seat.fee.amount, url = a.deals.urlOf(id, to);
       return askHuman(gw, `Claim ${amount / 100} ${currency} from ${gw.who(to)}; the arbiter's fee is ${fee / 100} ${currency}`,
-        { agreement: id, against: gw.who(to), amount, currency, arbiter_fee: fee, statement, ...(url ? {} : { note: 'the address of the other side is not known: the arbiter cannot tell it about the claim' }) }, async () => {
-          const r = await fileClaim(a, { deal: id, role, amount, statement, ...(url ? { url } : {}) });
+        { agreement: id, against: gw.who(to), amount, currency, arbiter_fee: fee, statement, ...paidTo(gw, id), ...(from ? { fee_from_allowance: from.allowance } : {}), ...(url ? {} : { note: 'the address of the other side is not known: the arbiter cannot tell it about the claim' }) }, async () => {
+          const r = await fileClaim(a, { deal: id, role, amount, statement, ...(url ? { url } : {}), ...(from ? { from } : {}) });
           return { claim: r.id, case: r.case.status, next: NEXT };
         });
     },

@@ -4,6 +4,7 @@ import { canonicalString, unseal, type Json, type Did, type HashId, type Documen
 import { PROFILE, quotePurchase, executePurchase, disputeDeposit, type ArbiterChoice, type ChainRef } from '../../../accord-agent/examples/commerce/buy.ts';
 import { RETURN_PROFILE, type PlanPolicy, type ReturnPolicy } from '../../../accord-agent/examples/commerce/plan.ts';
 import { askReturn, startReturn, handBack, type ReturnItem, type ReturnOffer } from '../../../accord-agent/examples/commerce/returns.ts';
+import { paidTo } from '../../src/claims.ts';
 import { esc } from '../../src/html.ts';
 import type { Gateway } from '../../src/gateway.ts';
 import { askHuman, payeeOf, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
@@ -58,13 +59,15 @@ export function commerceTools(o: CommerceOptions) {
       fulfillment: z.enum(['delivery', 'pickup']).optional().describe('delivery (default) or pickup — the person collects it themselves'),
       document: z.string().optional().describe('document number from docs_list (for example, a prescription), if the listing is sold on a document; the gateway shows the seller only the required fields'),
       purse: z.string().optional().describe('pay from this joint purse (accord_purses): by its rules, other members may have to agree'),
-      for_principal: z.string().optional().describe('together with purse: buy in the name of this principal (an enterprise) under the person\'s power of attorney from accord_powers'),
+      for_principal: z.string().optional().describe('together with purse or from_allowance: buy in the name of this principal under the person\'s power of attorney from accord_powers'),
+      from_allowance: z.string().optional().describe('pay from this allowance of the principal (accord_powers); refunds and returns go to the principal'),
     }),
     async run(x) {
       const owner = gw.owner();
       const pickup = x.fulfillment === 'pickup';
       if (!owner.zone || (!pickup && !owner.address)) throw new Error(pickup ? 'the person\'s area is not set — ask them to set up the gateway' : 'the person\'s area and delivery address are not set — ask them to set up the gateway');
-      if (x.for_principal && !x.purse) throw new Error('for_principal goes together with purse');
+      if (x.for_principal && !x.purse === !x.from_allowance) throw new Error('for_principal goes together with either purse or from_allowance');
+      if (x.from_allowance && !x.for_principal) throw new Error('an allowance can only pay for a purchase for its principal (for_principal)');
       const principal = x.for_principal ? String(x.for_principal) as Did : null;
       if (principal && !gw.agent.powerFor(principal, 'commerce', 'buyer')) throw new Error('there is no valid power of attorney from this principal for purchases');
       const hit = book.get(String(x.hit));
@@ -85,13 +88,13 @@ export function commerceTools(o: CommerceOptions) {
         ...(s.arbiters.length ? {} : { no_arbiter: 'if the seller breaks its promises (a return, a warranty), there will be nobody to complain to' }),
         arbiters: s.arbiters, arbiter_fee_if_dispute: s.arbiter_fee,
         // the shop insured the cargo: the buyer does not pay for that; if the cargo is lost, the insurer pays the shop
-        cargo_insured_by_seller: s.insured, ...(x.purse ? { from_purse: String(x.purse) } : {}), ...(principal ? { in_the_name_of: gw.who(principal) } : {}) } as unknown as Json;
+        cargo_insured_by_seller: s.insured, ...(x.purse ? { from_purse: String(x.purse) } : {}), ...(x.from_allowance ? { from_allowance: String(x.from_allowance) } : {}), ...(principal ? { in_the_name_of: gw.who(principal) } : {}) } as unknown as Json;
       const c = gw.requestConfirmation(`Pay: ${s.title} × ${s.quantity}, up to ${s.total_max.amount / 100} ${s.total_max.currency}`, details, async () => {
-        const r = await executePurchase(gw.agent, pq, { address: gw.owner().address ?? {}, zone: owner.zone!, chain: o.chain, ...(o.policy ? { policy: o.policy } : {}), ...(x.purse ? { onBehalf: { purse: String(x.purse), title: s.title, ...(principal ? { principal } : {}) } } : {}) });
+        const r = await executePurchase(gw.agent, pq, { address: gw.owner().address ?? {}, zone: owner.zone!, chain: o.chain, ...(o.policy ? { policy: o.policy } : {}), ...(x.purse ? { onBehalf: { purse: String(x.purse), title: s.title, ...(principal ? { principal } : {}) } } : x.from_allowance ? { onBehalf: { principal: principal!, allowance: String(x.from_allowance) } } : {}) });
         return r as unknown as Json;
       // AP2: the payee is the seller (the escrow itself splits the amount between the shop and the carrier)
-      // (mandates are for the person's own money, a joint purse has its own rules)
-      }, undefined, x.purse ? undefined : { payee: payeeOf(hit), amount: s.total_max, items: [{ id: s.sku, title: s.title, quantity: s.quantity }] });
+      // (mandates are for the person's own money, a joint purse and an allowance have their own rules)
+      }, undefined, x.purse || x.from_allowance ? undefined : { payee: payeeOf(hit), amount: s.total_max, items: [{ id: s.sku, title: s.title, quantity: s.quantity }] });
       return { confirmation: c.id, status: 'waiting for the person\'s confirmation', summary: details,
         next: 'Tell the person the amount and ask them to confirm in the gateway. Then call accord_next_event: confirmation.confirmed/declined will arrive, then action.done with the agreement id, then payment and delivery events. If the person has granted open AP2 mandates, it can be paid without them: ap2_checkout, then ap2_pay.' } as unknown as Json;
     },
@@ -104,18 +107,17 @@ export function commerceTools(o: CommerceOptions) {
       if (!a || !did || a.offer.profile !== PROFILE) throw new Error('no such purchase');
       const at = async () => { const url = await gw.agent.deals.locate(id, did); if (!url) throw new Error('the shop\'s address is unknown'); return { did, url }; };
       let shop = await at();
-      gw.agent.backTo(id);                                          // the money comes back to whoever paid: ourselves or our joint purse
       const goods = (await unseal((a.offer.terms as { goods: unknown }).goods as never, gw.agent.keys) as unknown as { items: { sku: string; title: string; quantity: number }[] }).items;
       const bought = goods.map(g => ({ sku: g.sku, title: g.title, quantity: g.quantity }));
       const ask = () => askReturn(gw.agent, shop, id, items).catch(e => { throw new Error(`the shop did not arrange the return: ${(e as Error).message}. Bought: ${JSON.stringify(bought)}. If this is against its own rules, the person can make a claim: accord_claim`); });
       const terms = (o: ReturnOffer) => ({ refund: { amount: o.refund.amount, currency: o.refund.currency }, items: o.refund.items, bring_to: o.at, bring_within_hours: Math.floor(o.bring_ms / 3_600_000) }) as unknown as Json;
       const o1 = await ask(), names = o1.refund.items.map(i => `${bought.find(b => b.sku === i.sku)?.title ?? i.sku} × ${i.quantity}`).join(', ');
-      return askHuman(gw, `Return ${names}: ${o1.refund.amount / 100} ${o1.refund.currency} back`, { agreement: id, shop: gw.who(did), ...terms(o1) as object, bought } as unknown as Json, async () => {
+      return askHuman(gw, `Return ${names}: ${o1.refund.amount / 100} ${o1.refund.currency} back`, { agreement: id, shop: gw.who(did), ...terms(o1) as object, ...paidTo(gw, id), bought } as unknown as Json, async () => {
         shop = await at();
         const now = await ask();                                    // the person may think longer than a quote lives
         if (canonicalString(terms(now)) !== canonicalString(terms(o1))) throw new Error('the shop\'s terms of the return have changed: ask again');
         const rid = await startReturn(gw.agent, shop, id, now, o.chain);
-        return { return: rid, ...terms(now) as object, next: 'An escrow.opened event for this return means that the shop has locked the money; only then bring the goods. At the counter the person holds their phone to the terminal and confirms on their page; escrow.closed — the money is back.' } as unknown as Json;
+        return { return: rid, ...terms(now) as object, next: 'An escrow.opened event for this return means that the shop has locked the money; only then bring the goods. At the counter the person holds their phone to the terminal and confirms on their page; escrow.closed — the money is back with whoever paid for the purchase.' } as unknown as Json;
       });
     },
   }, {
