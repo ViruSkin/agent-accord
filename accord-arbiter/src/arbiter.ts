@@ -358,7 +358,7 @@ export class Arbiter {
     const d = this.node.deals().deal(id);
     if (!d) throw new Error('no such deal');
     if (this.case(id)?.status === 'ruled') throw new Error('the case has already been ruled on — the ruling is final');
-    const offer = d.agreement.offer, plan = paymentOf(offer)?.plan;
+    const offer = d.agreement.offer, plan = paymentOf(offer)?.plan, payTo = (offer.terms as { payment?: { pay_to?: Record<string, { did?: Did }> } } | null)?.payment?.pay_to ?? {};
     let unpaid: string[] = [];
     if (isClaim(offer)) {
       const c = checkClaim(d.agreement), k = this.case(id), award = r.amounts.claimant ?? 0;
@@ -371,7 +371,8 @@ export class Arbiter {
     const allowed = new Map<string, Did[]>();
     for (const p of plan?.payouts ?? []) for (const s of p.amount_from === undefined ? [] : Array.isArray(p.amount_from) ? p.amount_from : [p.amount_from])
       if (s.fact === RULING_EVENT && s.by === ARBITER_ROLE) {
-        const to = [offer.roles[p.to], offer.roles[p.from_deposit ?? plan!.payer]].filter((x): x is Did => !!x);
+        // the money may go to somebody else than the side (a joint purse, a principal): without the amount they cannot take it (ADR 0147)
+        const to = [offer.roles[p.to], payTo[p.to]?.did, offer.roles[p.from_deposit ?? plan!.payer]].filter((x): x is Did => !!x);
         allowed.set(s.field, [...new Set([...(allowed.get(s.field) ?? []), ...to])]);
       }
     for (const [role, amount] of Object.entries(r.amounts)) {
