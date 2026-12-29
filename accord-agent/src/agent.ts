@@ -704,14 +704,12 @@ export class Agent {
   }
   /** Shielded address for payouts and refunds. */
   payTo(): ShieldedAddress { if (!this.party) throw new Error('the agent is not connected to the Accord Network'); return this.party.address; }
-  /** Whether a line's recipient is us: our payout address, or the former one of a deal opened before the wallet moved. */
-  /** Where the money for a deal of ours comes back to later (a return, a claim): to whom paid — ourselves or our joint purse. */
+  /** Where the money for a deal of ours comes back to later (a return, a claim): to whoever paid — ourselves, our joint purse, a principal from their allowance (ADR 0147). */
   backTo(deal: HashId): ShieldedAddress {
     const offer = this.agreementOf(deal).offer, to = (offer.terms as { payment?: { pay_to?: Record<string, ShieldedAddress> } } | null)?.payment?.pay_to ?? {};
-    const mine = rolesOf(offer, this.did).map(r => to[r]).find(Boolean);
-    if (mine && !this.paysUs(mine.owner)) throw new Error('somebody else paid for this deal: the money must come back to them, they arrange it');
-    return mine ?? this.payTo();
+    return rolesOf(offer, this.did).map(r => to[r]).find(Boolean) ?? this.payTo();
   }
+  /** Whether a line's recipient is us: our payout address, or the former one of a deal opened before the wallet moved. */
   paysUs(owner: string | undefined): boolean { return !!this.party?.owns(owner); }
   /** One-time deal key by reference. */
   dealKey(ref: string): Did { if (!this.party) throw new Error('the agent is not connected to the Accord Network'); return this.party.dealKey(ref).did; }

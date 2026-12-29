@@ -3,9 +3,11 @@
 import { createOffer, offerId, seal, unseal, type ArbiterCase, type HashId, type Json } from 'accord-core';
 import { checkClaim, claimTerms, isClaim, type ClaimAsk } from '../../accord-chain/src/index.ts';
 import type { Agent } from './agent.ts';
+import type { OnBehalf } from './device.ts';
 
-/** role — the other side's role in the deal; amount — what we ask for (the arbiter's fee may be a part of it); url — where to find the other side. */
-export interface ClaimInput { deal: HashId; role: string; amount: number; statement: string; url?: string; data?: Json; term_ms?: number }
+/** role — the other side's role in the deal; amount — what we ask for (the arbiter's fee may be a part of it); url — where to find the other side;
+ * from — pay the fee from the allowance of the principal who paid for the deal (without it — our own money): what is left of the fee goes back there. */
+export interface ClaimInput { deal: HashId; role: string; amount: number; statement: string; url?: string; data?: Json; term_ms?: number; from?: OnBehalf }
 
 /** Make a claim: the arbiter's fee is locked, the network draws the arbiter, the arbiter gets the case and tells the other side. */
 export async function fileClaim(agent: Agent, o: ClaimInput): Promise<{ id: HashId; case: ArbiterCase }> {
@@ -15,6 +17,7 @@ export async function fileClaim(agent: Agent, o: ClaimInput): Promise<{ id: Hash
   const to = deal.offer.roles[o.role];
   if (!to || to === agent.did) throw new Error(`the deal has no other side "${o.role}"`);
   if (!Number.isSafeInteger(o.amount) || o.amount <= 0) throw new Error('amount: an integer > 0');
+  if (o.from && agent.principalPayTo(o.from.principal)?.owner !== agent.backTo(o.deal).owner) throw new Error('the allowance can pay only for a claim about a purchase of the same principal');
   const ref = `claim:${crypto.randomUUID()}`, currency = (deal.offer.terms as { payment?: { currency?: string } }).payment?.currency ?? '';
   const quotes = (deal.offer.terms as { arbiter_quotes?: { issuer: typeof to }[] }).arbiter_quotes ?? [];
   const ask: ClaimAsk = { amount: o.amount, currency, statement: o.statement };
@@ -23,16 +26,16 @@ export async function fileClaim(agent: Agent, o: ClaimInput): Promise<{ id: Hash
   checkClaim(claim);
   party.bind(ref, id);
   agent.deals.keep(claim);
-  return { id, case: await pursueClaim(agent, id, o.data) };
+  return { id, case: await pursueClaim(agent, id, o.data, o.from) };
 }
 
 /** Bring a claim to the arbiter; after a failure it is called again and goes on from where it stopped. */
-export async function pursueClaim(agent: Agent, id: HashId, data: Json = null): Promise<ArbiterCase> {
+export async function pursueClaim(agent: Agent, id: HashId, data: Json = null, from?: OnBehalf): Promise<ArbiterCase> {
   const a = agent.deals.agreement(id), party = agent.party;
   if (!a || !party) throw new Error(a ? 'the agent is not connected to the Accord Network' : 'no such claim');
   const c = checkClaim(a), net = await party.client.proven(['pescrow', id]) as unknown as { facts: { fact: { event: string } }[] } | null;
   if (!net) {
-    const r = await agent.deals.fund(id, [{ cap: c.seat.fee.amount, to: c.seat.pay_to }]);
+    const r = await agent.payer(from).fund(id, [{ cap: c.seat.fee.amount, to: c.seat.pay_to }]);
     if (!r.ok) throw new Error(`the arbiter's fee is not locked: ${r.error}`);
   }
   if (!net?.facts.some(f => f.fact.event === 'disputed')) {
