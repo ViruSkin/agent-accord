@@ -100,14 +100,14 @@ export function commerceTools(o: CommerceOptions) {
     },
   }, {
     name: 'commerce_return', title: 'Return a purchase or a part of it',
-    description: 'After the deal is closed, by the shop\'s rules of return: asks the shop how much comes back, where to bring the goods and by when; after the person confirms, the shop locks the money. Before the order is handed over there is nothing to return — report "cancel" with accord_report. If the shop refuses against its own rules or does not answer — accord_claim.',
+    description: 'A purchase of the person, or one made for them by a representative (accord_purchases_for_me). After the deal is closed, by the shop\'s rules of return: asks the shop how much comes back, where to bring the goods and by when; after the person confirms, the shop locks the money. Before the order is handed over there is nothing to return — report "cancel" with accord_report. If the shop refuses against its own rules or does not answer — accord_claim.',
     input: z.object({ agreement: z.string(), items: z.array(z.object({ sku: z.string(), quantity: z.number().int().positive() })).min(1).optional().describe('what to return; without it — everything that is left of the purchase') }),
     async run(x) {
-      const id = String(x.agreement) as HashId, items = x.items as ReturnItem[] | undefined, a = gw.agent.deals.agreement(id), did = a?.offer.roles.seller;
-      if (!a || !did || a.offer.profile !== PROFILE) throw new Error('no such purchase');
-      const at = async () => { const url = await gw.agent.deals.locate(id, did); if (!url) throw new Error('the shop\'s address is unknown'); return { did, url }; };
+      const id = String(x.agreement) as HashId, items = x.items as ReturnItem[] | undefined, a = gw.agent.agreementOf(id), did = a.offer.roles.seller;
+      if (!did || a.offer.profile !== PROFILE) throw new Error('no such purchase');
+      const at = async () => { const url = await gw.agent.locate(id, did); if (!url) throw new Error('the shop\'s address is unknown'); return { did, url }; };
       let shop = await at();
-      const goods = (await unseal((a.offer.terms as { goods: unknown }).goods as never, gw.agent.keys) as unknown as { items: { sku: string; title: string; quantity: number }[] }).items;
+      const goods = ((gw.agent.onBehalf.get(id) ? (await gw.agent.onBehalf.terms(id) as { goods: unknown }).goods : await unseal((a.offer.terms as { goods: unknown }).goods as never, gw.agent.keys)) as unknown as { items: { sku: string; title: string; quantity: number }[] }).items;
       const bought = goods.map(g => ({ sku: g.sku, title: g.title, quantity: g.quantity }));
       const ask = () => askReturn(gw.agent, shop, id, items).catch(e => { throw new Error(`the shop did not arrange the return: ${(e as Error).message}. Bought: ${JSON.stringify(bought)}. If this is against its own rules, the person can make a claim: accord_claim`); });
       const terms = (o: ReturnOffer) => ({ refund: { amount: o.refund.amount, currency: o.refund.currency }, items: o.refund.items, bring_to: o.at, bring_within_hours: Math.floor(o.bring_ms / 3_600_000) }) as unknown as Json;

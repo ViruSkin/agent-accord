@@ -48,22 +48,23 @@ export function claimTools(gw: Gateway): Tool[] {
       const held = x.from_allowance ? a.allowancesHeld().find(h => h.escrow === x.from_allowance) : undefined;
       if (x.from_allowance && !held?.principal) throw new Error('there is no such allowance from a principal');
       const from = held ? { principal: held.principal!, allowance: held.escrow } : undefined;
-      const deal = a.deals.agreement(id);
-      if (!deal) throw new Error('no such deal');
+      const deal = a.agreementOf(id);
       if (isClaim(deal.offer)) throw new Error('this is a claim itself: its ruling is final');
-      if (!a.party?.deal(id)?.closed) throw new Error('the deal is still open: open a dispute in it');
+      if (!a.isOver(id)) throw new Error('the deal is still open: open a dispute in it');
       const to = deal.offer.roles[role], seat = a.arbiterSeat(id);
       if (!to || to === a.did) throw new Error(`the deal has no other side "${role}"`);
       if (!seat) throw new Error('this deal had no arbiter: nobody can judge a claim about it');
+      for (const c of a.onBehalf.list()) if (c.claim && (c.agreement.offer.terms as unknown as ClaimTerms).role === role && offerId((c.agreement.offer.terms as unknown as ClaimTerms).deal.offer) === id)
+        throw new Error(`${gw.who(c.by)} has already made a claim about this for the person: ${c.id}`);
       for (const c of a.deals.agreements()) {
         if (!isClaim(c.agreement.offer)) continue;
-        const t = c.agreement.offer.terms as unknown as ClaimTerms, d = a.party.deal(c.id);
+        const t = c.agreement.offer.terms as unknown as ClaimTerms, d = a.party?.deal(c.id);
         if (offerId(t.deal.offer) !== id || t.role !== role || !d) continue;      // not on the network — it never began
         if (d.facts.some(f => f.event === 'ruling')) throw new Error(`an arbiter has already ruled on this: claim ${c.id}`);
         if (!d.closed) return askHuman(gw, `Go on with the claim against ${gw.who(to)}`, { claim: c.id, agreement: id } as unknown as Json, async () =>
           ({ claim: c.id, case: (await pursueClaim(a, c.id, null, from)).status, next: NEXT }));
       }
-      const { currency } = (deal.offer.terms as unknown as { payment: { currency: string } }).payment, fee = seat.fee.amount, url = a.deals.urlOf(id, to);
+      const { currency } = (deal.offer.terms as unknown as { payment: { currency: string } }).payment, fee = seat.fee.amount, url = a.deals.urlOf(id, to) ?? a.onBehalf.get(id)?.urls[to];
       return askHuman(gw, `Claim ${amount / 100} ${currency} from ${gw.who(to)}; the arbiter's fee is ${fee / 100} ${currency}`,
         { agreement: id, against: gw.who(to), amount, currency, arbiter_fee: fee, statement, ...paidTo(gw, id), ...(from ? { fee_from_allowance: from.allowance } : {}), ...(url ? {} : { note: 'the address of the other side is not known: the arbiter cannot tell it about the claim' }) }, async () => {
           const r = await fileClaim(a, { deal: id, role, amount, statement, ...(url ? { url } : {}), ...(from ? { from } : {}) });
