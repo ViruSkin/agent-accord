@@ -30,7 +30,7 @@ export async function askReturn(agent: Agent, shop: { did: Did; url: string }, p
 
 /** Arrange a return: an agreement where the shop pays; the shop itself locks the money after it is concluded. */
 export async function startReturn(agent: Agent, shop: { did: Did; url: string }, purchase: HashId, o: ReturnOffer, chain: ChainRef): Promise<HashId> {
-  const ref = `return:${o.quote.id}`, me = agent.dealKey(ref), tax = o.refund.tax, to = agent.payTo();
+  const ref = `return:${o.quote.id}`, me = agent.dealKey(ref), tax = o.refund.tax, to = agent.backTo(purchase);
   if (tax && tax.parts.reduce((s, p) => s + p.share, 0) !== o.refund.amount) throw new Error('the parts of the refund do not add up to it');
   const tax_sig = tax && signReturn(agent.party!.keyFor(purchase), { chain: chain.chain, purchase: { escrow: purchase, payout: tax.payout }, key: me, to: to.owner, parts: tax.parts });
   const res = await agent.deals.propose({ profile: RETURN_PROFILE, roles: { buyer: agent.did, seller: shop.did }, quotes: [o.quote], urls: { [shop.did]: shop.url },

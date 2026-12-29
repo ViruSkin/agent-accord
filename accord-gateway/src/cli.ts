@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { Gateway } from './gateway.ts';
 import { startGateway } from './server.ts';
 import { ownerLink } from './owner.ts';
-import { commerceSphere } from '../examples/commerce/purchase.ts';
+import { commerceSphere, returnsSection } from '../examples/commerce/purchase.ts';
 import { taxiSphere } from '../examples/taxi/ride.ts';
 import { rentalSphere } from '../examples/rental/rent.ts';
 import { clinicSphere, documentsSphere, documentsSection } from '../examples/clinic/visit.ts';
@@ -89,7 +89,7 @@ try {
         ...(o.news ? [newsSphere({ chain })] : []),
       ];
       const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, spheres,
-        ownerSections: [ticketsSection, documentsSection] });
+        ownerSections: [returnsSection, ticketsSection, documentsSection] });
       if (!gw.clients().some(c => !c.revoked_at)) console.log('there are no AI connection keys yet — issue one: bun run cli client add <name>');
       console.log(`the gateway is up — a link for any AI agent (it connects with a key): ${s.url}\n  MCP:  ${s.mcpUrl}\n  A2A:  ${s.agentCardUrl}\n  text: ${s.docUrl}\n  for you (confirmations; the link works once, for 15 minutes — do not give it to anyone; a new one: bun run cli link): ${s.confirmUrl}`);
       break;

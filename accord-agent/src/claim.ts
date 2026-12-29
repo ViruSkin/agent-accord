@@ -1,7 +1,7 @@
 // A claim after a deal is closed (spec 06 §Claim, ADR 0138): the money is with the other side, but it does not keep what it promised in the deal —
 // does not take the goods back, does not repair under the warranty. The arbiters are those of the deal; the other side cannot refuse them any more.
 import { createOffer, offerId, seal, unseal, type ArbiterCase, type HashId, type Json } from 'accord-core';
-import { CLAIM_PAYOUT, checkClaim, claimTerms, isClaim, type ClaimAsk } from '../../accord-chain/src/index.ts';
+import { checkClaim, claimTerms, isClaim, type ClaimAsk } from '../../accord-chain/src/index.ts';
 import type { Agent } from './agent.ts';
 
 /** role — the other side's role in the deal; amount — what we ask for (the arbiter's fee may be a part of it); url — where to find the other side. */
@@ -18,7 +18,7 @@ export async function fileClaim(agent: Agent, o: ClaimInput): Promise<{ id: Hash
   const ref = `claim:${crypto.randomUUID()}`, currency = (deal.offer.terms as { payment?: { currency?: string } }).payment?.currency ?? '';
   const quotes = (deal.offer.terms as { arbiter_quotes?: { issuer: typeof to }[] }).arbiter_quotes ?? [];
   const ask: ClaimAsk = { amount: o.amount, currency, statement: o.statement };
-  const { terms } = claimTerms({ deal, role: o.role, ask: await seal(ask as unknown as Json, [agent.did, to, ...quotes.map(q => q.issuer)]), respondent_url: o.url ?? null, key: agent.dealKey(ref), pay_to: agent.payTo(), ...(o.term_ms ? { term_ms: o.term_ms } : {}) });
+  const { terms } = claimTerms({ deal, role: o.role, ask: await seal(ask as unknown as Json, [agent.did, to, ...quotes.map(q => q.issuer)]), respondent_url: o.url ?? null, key: agent.dealKey(ref), pay_to: agent.backTo(o.deal), ...(o.term_ms ? { term_ms: o.term_ms } : {}) });
   const claim = { offer: createOffer(agent.keys, { profile: 'claim/v1', roles: { claimant: agent.did, respondent: to }, terms, ttlMs: 10 * 60_000 }), acceptances: [] }, id = offerId(claim.offer);
   checkClaim(claim);
   party.bind(ref, id);
@@ -41,4 +41,3 @@ export async function pursueClaim(agent: Agent, id: HashId, data: Json = null): 
   }
   return agent.openDispute(id, (await unseal(c.terms.ask, agent.keys) as unknown as ClaimAsk).statement, data);
 }
-export { CLAIM_PAYOUT };

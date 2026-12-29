@@ -50,7 +50,8 @@ the sphere's tools through \`accord_call\`.
 - **Meetings are confirmed by the person.** Handing over, signing an act and entry are confirmed by the person's phone over
   the near channel, with their consent on their personal gateway page. There are no codes: nothing to ask for or pass on.
 - **Disputes.** If the deal has an arbiter, the gateway places a deposit, which is the arbiter's fee; the losing party pays it.
-  The ruling arrives as an event.
+  The ruling arrives as an event. After a deal is closed, a broken promise (a refused return, a warranty) goes to the same
+  arbiters with \`accord_claim\`; a deal without an arbiter gives no such right.
 - **Numbers.** Money is in minor units (kopecks, cents), coordinates are degrees × 10⁶; all numbers are integers.
 - Do not make up data: take prices, availability and dates only from the gateway's answers. Show the person the options and
   the total before preparing a deal, if they asked to choose.

@@ -118,6 +118,7 @@ Older clients (2025) also work.
   - money (ADR 0102): `accord_money` — the wallet and the bank account; `accord_bank_set` — the issuing bank where the person has an account (from
     then on whatever is missing for a payment is minted from the account automatically), `accord_bank_fund` — top up the wallet from the account, `accord_cash_out` —
     cash out to the account. The person confirms setting the bank, topping up and cashing out;
+  - `accord_claim` — a claim after a deal is closed (ADR 0138, 0139): to an arbiter of that deal, the person confirms the sum, the words and the fee;
   - secret ballot (ADR 0100): `accord_ballot_open`, `accord_ballot`, `accord_vote` — the person confirms opening and voting;
   - `accord_spheres`, `accord_open_sphere`, `accord_call` — spheres (below).
 - **Spheres on demand.** The gateway core knows nothing about spheres: each sphere is a `Sphere` from `examples/` (a name, one
@@ -134,6 +135,8 @@ Older clients (2025) also work.
   the payment. In a dispute the network draws the arbiter from those shared with the shop and the carrier whose fee fits within
   the caps of all parties (`--accreditor` — whose arbiter accreditations the person trusts). `commerce_dispute` opens a dispute: a fact to the network, a deposit (the arbiter's fee)
   and a statement to the arbiter; the ruling arrives as an event. `commerce_settle` is a settlement.
+  `commerce_return` — a return of a purchase or a part of it (ADR 0139): the shop names the sum and the place, the person confirms; at the counter
+  `bringBack(gw, link)` calls the shop's terminal over the near channel, with consent on the person's page (`returnsSection` shows what is to be brought).
 - **Taxi** — [examples/taxi](examples/taxi/ride.ts), enabled with `serve --taxi-indexer <did>=<url>`:
   `taxi_order` (from where to where, a fixed fare or haggling; the cars' answers arrive as `taxi.bid` events), `taxi_book` (the gateway itself
   checks the car's passport, the driver's shift and the reputation by its anchor; the person confirms the payment), `taxi_report`

@@ -6,8 +6,8 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Gateway, startGateway, ownerRequest } from '../../accord-gateway/src/index.ts';
-import { commerceTools } from '../../accord-gateway/examples/commerce/purchase.ts';
-import { handOut } from '../../accord-node/examples/shop/shop-service.ts';
+import { bringBack, commerceTools, returnsSection } from '../../accord-gateway/examples/commerce/purchase.ts';
+import { acceptReturnAtCounter, handOut } from '../../accord-node/examples/shop/shop-service.ts';
 import { proximityPair } from '../../accord-core/src/index.ts';
 import { startWorld, REPO, CUR, type World } from '../src/world.ts';
 
@@ -144,6 +144,46 @@ describe('AI agent over MCP', () => {
     const rep = await call('accord_report', { agreement: id, event: 'received' });
     await approve(rep.confirmation);
     await waitFor(e => e.kind === 'escrow.closed' && e.data.agreement === id);
+  });
+
+  test('return and claim through the AI: one of two bulbs goes back over the counter; the shop does not take the other — a claim to the arbiter of the purchase', async () => {
+    const found = await call('accord_search', { schema: 'goods', type: 'commerce.listing', group: 'variant', text: 'bulb' });
+    const prep = await call('commerce_prepare_purchase', { hit: found.hits.find((h: any) => h.author === w.shop.node.did).id, quantity: 2, fulfillment: 'pickup' });
+    expect(prep.summary.returns.days).toBeGreaterThan(0);              // the shop's rules are seen before the purchase
+    const id = (await approve(prep.confirmation))!.data.result.agreementId, sku = prep.summary.sku, price = prep.summary.goods_max.amount;
+    await expect(call('accord_claim', { agreement: id, role: 'seller', amount: 1, statement: 'early' })).rejects.toThrow('still open');
+    await w.shop.node.fact(id, 'ready');
+    const [counter, phone] = proximityPair(), met = gw.answerMeeting(phone), handed = handOut(w.shop.node, id, counter);
+    await approve((await waitFor(e => e.kind === 'confirmation.requested' && String(e.data.title).startsWith('Meeting for the deal'))).data.id);
+    await Promise.all([met, handed]);
+    await approve((await call('accord_report', { agreement: id, event: 'received' })).confirmation);
+    await waitFor(e => e.kind === 'escrow.closed' && e.data.agreement === id);
+
+    await expect(call('commerce_return', { agreement: id, items: [{ sku: 'another', quantity: 1 }] })).rejects.toThrow('accord_claim');
+    const ret = await call('commerce_return', { agreement: id, items: [{ sku, quantity: 1 }] });
+    expect(ret.summary).toMatchObject({ refund: { amount: price / 2, currency: CUR }, items: [{ sku, quantity: 1 }] });
+    const rid = (await approve(ret.confirmation))!.data.result.return;
+    if (!gw.agent.party!.myLines(rid).length) await waitFor(e => e.kind === 'escrow.opened' && e.data.agreement === rid);
+    expect(returnsSection(gw)).toContain(String(price / 200));
+    const [mine, terminal] = proximityPair(), back = bringBack(gw, mine), taken = acceptReturnAtCounter(w.shop.node, rid, terminal);
+    const q = await waitFor(e => e.kind === 'confirmation.requested' && String(e.data.title).startsWith('Give the goods back'));
+    await approve(q.data.id);
+    expect((await back)!.ok).toBe(true);
+    expect(await taken).not.toBeNull();
+    await waitFor(e => e.kind === 'escrow.closed' && e.data.agreement === rid);
+    expect(returnsSection(gw)).toBe('');
+
+    const ask = await call('accord_claim', { agreement: id, role: 'seller', amount: price / 2, statement: 'the shop does not take the second bulb back' });
+    expect(ask.summary.arbiter_fee).toBeGreaterThan(0);                // the person sees the fee before confirming
+    expect(ask.summary.note).toBeUndefined();                          // the gateway remembers where the shop is
+    const told = new Promise<void>(r => { const off = w.shop.node.claims.on(() => { queueMicrotask(() => off()); r(); }); });
+    const { claim } = (await approve(ask.confirmation))!.data.result;
+    await told;
+    expect((await call('accord_claim', { agreement: id, role: 'seller', amount: 1, statement: 'again' })).summary.claim).toBe(claim);   // the same claim, not a second one
+    await w.shop.node.claims.answer(claim, { text: 'the box is damaged', deposit: true });
+    await w.arbiters[0]!.a.rule(claim, { amounts: { claimant: price / 2 }, reason: 'the rules do not speak of the box' });
+    await waitFor(e => e.kind === 'escrow.closed' && e.data.agreement === claim);
+    await expect(call('accord_claim', { agreement: id, role: 'seller', amount: 1, statement: 'more' })).rejects.toThrow('already ruled');
   });
 
   test('events arrive by themselves by a subscription to accord://events (MCP 2026-07-28), without tool calls', async () => {
