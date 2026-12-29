@@ -155,7 +155,7 @@ Zero-knowledge proofs: a circuit in Noir, UltraHonk proofs (Barretenberg, WASM).
 - **Spending by power of attorney** (`move.delegate`, `shield.escrow.spend`, the `spend` circuit, ADR 0097). The
   principal puts an amount into a deal in the representative's name; the representative spends it by moving it into
   deals — the line's recipient does the proving, while the money stays the payer's: refunds and the remainder go to the
-  principal (the openings for them are `payer_openings`).
+  principal (the openings for them are `copies`).
 - **After a restart** a party gets its open deals as a snapshot, and the outcomes of deals that closed without it with
   one `/closed?ids=` request (the `closed` event in `replay`).
 

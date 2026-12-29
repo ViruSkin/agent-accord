@@ -141,14 +141,14 @@ export interface PlanPublic {
 export type LineState = 'locked' | 'released' | 'refundable' | 'claimed';
 /** opening — the line's opening encrypted for the recipient (who is not named); it is carried by the lock or deposit operation. */
 /** pay — the recipient's payout note when the line was claimed as a payout (mode 0): with it the recipient proves their turnover (spec 11 §Turnover report). */
-/** payer_opening — the line's opening for the payer when the line was not created by them (spending by power of attorney, ADR 0097). */
+/** copy — the line's opening for one more reader: the payer when the line was not created by them (ADR 0097), whoever arranged the deal when the money goes to somebody else (ADR 0147). */
 /**
  * A note of the pool. seen — its amount under a mask, if somebody else has made it for its owner: out of a purse (nf — the notes spent), from
  * a deal's line (line — its hash, side 1 — the payout, 2 — the rest; escrow and payout — where the line was). With it the owner computes the note without the encrypted part.
  */
 export interface PoolOutput { index: number; cm: string; note: NoteCipher | null; seen?: { v: string; nf: [string, string] } | { v: string; line: string; side: 1 | 2; escrow: string; payout: number }
   /** Tax withheld in a deal: the sealing for the treasury (ADR 0134). */ | { v: string; line: string; tax: string } }
-export interface PLine { payout: number; funder: string; cm: string; state: LineState; src_cm: string; at: number | null; mode: 0 | 1 | null; opening: NoteCipher | null; pay: string | null; payer_opening?: NoteCipher | null;
+export interface PLine { payout: number; funder: string; cm: string; state: LineState; src_cm: string; at: number | null; mode: 0 | 1 | null; opening: NoteCipher | null; pay: string | null; copy?: NoteCipher | null;
   /** The rate table a taxable payout was claimed by (ADR 0136). */ tax_cm?: string }
 /** Shielded escrow: the network sees the conditions, the roles' one-time keys, line hashes and facts; it does not see amounts or people. */
 export interface PEscrow {
@@ -1117,7 +1117,7 @@ export class Machine {
 
   /** Check the proof that lines are locked and accept them. The common part of opening and deposit. */
   private lockLines(tx: Tx, id: HashId, e: { id: string; plan: PlanPublic }, funder: string, already: PLine[], check?: (used: number[]) => void): { lines: PLine[]; min: number; cond: string } {
-    const b = tx.body as { proof?: unknown; inputs?: LockInputs; notes?: unknown[]; openings?: unknown[] };
+    const b = tx.body as { proof?: unknown; inputs?: LockInputs; notes?: unknown[]; openings?: unknown[]; copies?: unknown[] };
     const p = b.inputs as LockInputs;
     if (typeof b.proof !== 'string' || !p || !isFieldHex(p.root) || !Array.isArray(p.nf) || p.nf.length !== 2 || !p.nf.every(isFieldHex) || !isFieldHex(p.cm_change)
       || !Array.isArray(p.line_cm) || p.line_cm.length !== 4 || !p.line_cm.every(isFieldHex) || !isFieldHex(p.escrow)
@@ -1128,6 +1128,8 @@ export class Machine {
     if (new Set(used).size !== used.length) fail('bad_request', 'the same payout twice');
     const openings = b.openings ?? [];
     if (!Array.isArray(openings) || openings.length > used.length || !openings.every(o => o === null || isNoteCipher(o))) fail('bad_request', 'openings: one per line');
+    const copies = b.copies ?? [];
+    if (!Array.isArray(copies) || copies.length > used.length || !copies.every(o => o === null || isNoteCipher(o))) fail('bad_request', 'copies: one per line');
     for (const i of used) {
       const f = e.plan.payouts[i] ? funderOf(e.plan, i) : null;
       if (f === null) fail('bad_request', `no payout ${i}`);
@@ -1143,7 +1145,11 @@ export class Machine {
     this.poolAppend(p.nf, [p.cm_change], b.notes as NoteCipher[], pb.purse !== undefined ? [{ v: (pb.purse as { seen: string }).seen, nf: p.nf }] : []);
     const zero = hex(0n);
     let n = 0;
-    const lines = p.line_index.flatMap((i, k) => i === NO_LINE ? [] : [{ payout: i, funder, cm: p.line_cm[k]!, state: 'locked' as LineState, src_cm: zero, at: null, mode: null, opening: (openings[n++] as NoteCipher | null | undefined) ?? null, pay: null }]);
+    const lines = p.line_index.flatMap((i, k) => {
+      if (i === NO_LINE) return [];
+      const j = n++;
+      return [{ payout: i, funder, cm: p.line_cm[k]!, state: 'locked' as LineState, src_cm: zero, at: null, mode: null, opening: (openings[j] as NoteCipher | null | undefined) ?? null, pay: null, ...(copies[j] ? { copy: copies[j] as NoteCipher } : {}) }];
+    });
     return { lines, min: p.total_min, cond: p.cond };
   }
 
@@ -1184,14 +1190,14 @@ export class Machine {
    */
   private moveP(tx: Tx, id: HashId) {
     const b = tx.body as { from?: { escrow?: unknown; line?: unknown }; escrow?: unknown; plan?: PlanPublic; keys?: Record<string, unknown>; role?: unknown;
-      proof?: unknown; inputs?: MoveInputs; openings?: unknown[]; rem_opening?: unknown; payer_openings?: unknown[]; rem_payer_opening?: unknown };
+      proof?: unknown; inputs?: MoveInputs; openings?: unknown[]; rem_opening?: unknown; copies?: unknown[]; rem_copy?: unknown };
     const p = b.inputs as MoveInputs;
     const spend = tx.type === 'shield.escrow.spend';
     if (typeof b.proof !== 'string' || !p || !isFieldHex(p.src_escrow) || !Number.isSafeInteger(p.src_index) || !isFieldHex(p.src_line_cm) || !isFieldHex(p.rem_cm) || !isFieldHex(p.escrow)
       || !Array.isArray(p.line_cm) || p.line_cm.length !== 4 || !p.line_cm.every(isFieldHex) || !Array.isArray(p.line_index) || p.line_index.length !== 4 || !p.line_index.every(x => Number.isSafeInteger(x))
       || !Number.isSafeInteger(p.total_min) || p.total_min < 0 || !isFieldHex(p.cond)) fail('bad_request', '{ from, escrow, proof, inputs }');
     if (b.rem_opening !== null && b.rem_opening !== undefined && !isNoteCipher(b.rem_opening)) fail('bad_request', 'rem_opening: the encrypted opening of the remainder');
-    if (b.rem_payer_opening !== null && b.rem_payer_opening !== undefined && !isNoteCipher(b.rem_payer_opening)) fail('bad_request', 'rem_payer_opening: the encrypted opening of the remainder for the payer');
+    if (b.rem_copy !== null && b.rem_copy !== undefined && !isNoteCipher(b.rem_copy)) fail('bad_request', 'rem_copy: the encrypted opening of the remainder for one more reader');
     // source deal: the line is locked, its payout allows a move, the fact has named the destination deal
     const src = typeof b.from?.escrow === 'string' ? this.s.pescrows[b.from.escrow] : undefined;
     if (!src) fail('not_found', 'no such source deal');
@@ -1210,16 +1216,16 @@ export class Machine {
     if (!m || typeof m.terms !== 'string') fail('forbidden', 'the destination deal is not in the source deal\'s fact');
     if (unhex(p.src_escrow) !== escrowField(src!.id) || p.src_index !== line!.payout || p.src_line_cm !== line!.cm) fail('bad_request', 'the proof is for another line');
     const into = this.destOf(tx, b, p, t => t === m!.terms);
-    const openings = b.openings ?? [], payerOpenings = b.payer_openings ?? [];
+    const openings = b.openings ?? [], copies = b.copies ?? [];
     if (!Array.isArray(openings) || openings.length > into.used.length || !openings.every(o => o === null || isNoteCipher(o))) fail('bad_request', 'openings: one per line');
-    if (!Array.isArray(payerOpenings) || payerOpenings.length > into.used.length || !payerOpenings.every(o => o === null || isNoteCipher(o))) fail('bad_request', 'payer_openings: one per line');
+    if (!Array.isArray(copies) || copies.length > into.used.length || !copies.every(o => o === null || isNoteCipher(o))) fail('bad_request', 'copies: one per line');
     if (!this.proofOk(id)) fail('bad_proof', 'the proof does not verify');
     // source: the line is moved, the remainder is a new line of the same payout
     line!.state = 'claimed'; line!.at = this.time;
     src!.lines.push({ payout: line!.payout, funder: line!.funder, cm: p.rem_cm, state: 'locked', src_cm: hex(0n), at: null, mode: null, opening: (b.rem_opening as NoteCipher | null | undefined) ?? null, pay: null,
-      ...(b.rem_payer_opening ? { payer_opening: b.rem_payer_opening as NoteCipher } : {}) });
+      ...(b.rem_copy ? { copy: b.rem_copy as NoteCipher } : {}) });
     this.changeP(src!, { kind: 'moved', index: b.from!.line as number, to: b.escrow as string, lines: this.linesView(src!, src!.lines.length - 1) });
-    this.intoDest(into, b.escrow as string, b, p, openings, payerOpenings);
+    this.intoDest(into, b.escrow as string, b, p, openings, copies);
     this.evaluateP(src!);
   }
 
@@ -1261,7 +1267,7 @@ export class Machine {
     if (mine && (used.length !== mine.length || !mine.every(i => used.includes(i)))) fail('bad_request', 'the payer locks exactly their own payouts');
     return { opening, funder: funder!, used, plan, dst };
   }
-  private intoDest(into: ReturnType<Machine['destOf']>, escrow: string, b: { keys?: Record<string, unknown> }, p: { line_cm: string[]; line_index: number[]; total_min: number; cond: string }, openings: unknown[], payerOpenings: unknown[] = []) {
+  private intoDest(into: ReturnType<Machine['destOf']>, escrow: string, b: { keys?: Record<string, unknown> }, p: { line_cm: string[]; line_index: number[]; total_min: number; cond: string }, openings: unknown[], copies: unknown[] = []) {
     const { opening, funder, plan } = into;
     let dst = into.dst;
     let n = 0;
@@ -1269,7 +1275,7 @@ export class Machine {
       if (i === NO_LINE) return [];
       const j = n++;
       return [{ payout: i, funder, cm: p.line_cm[k]!, state: 'locked' as LineState, src_cm: hex(0n), at: null, mode: null, opening: (openings[j] as NoteCipher | null | undefined) ?? null, pay: null,
-        ...(payerOpenings[j] ? { payer_opening: payerOpenings[j] as NoteCipher } : {}) }];
+        ...(copies[j] ? { copy: copies[j] as NoteCipher } : {}) }];
     });
     const hidden = unhex(p.cond) !== 0n;
     if (opening) {
@@ -1474,7 +1480,7 @@ export class Machine {
   }
 
   private linesView(e: PEscrow, from: number) {
-    return e.lines.slice(from).map((l, k) => ({ index: from + k, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening, ...(l.payer_opening ? { payer_opening: l.payer_opening } : {}) }));
+    return e.lines.slice(from).map((l, k) => ({ index: from + k, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening, ...(l.copy ? { copy: l.copy } : {}) }));
   }
 
   private mark(e: PEscrow, l: PLine, mode: 0 | 1, src = hex(0n)) {

@@ -28,7 +28,8 @@ export interface ShieldedAddress { did: Did; owner: string; view?: string }
 export interface LineOpening { escrow: string; index: number; cap: number; currency: string; blind: string; recipient: ShieldedAddress; payer: ShieldedAddress; cm: string;
   /** What the payout is for, if it is taxable (ADR 0135): the plan has only the hash. */ tax?: TaxTerms }
 /** A line to put in. */
-export interface LineTo { cap: number; to: ShieldedAddress; tax?: TaxTerms }
+/** copy — who else sees the line: the money goes to somebody else than the side of the deal (ADR 0147). It gives no right to the money. */
+export interface LineTo { cap: number; to: ShieldedAddress; tax?: TaxTerms; copy?: Did }
 
 /** A hidden amount for a fact (amount_from): cm goes into the fact, the opening goes to the deal's parties. */
 /** The opening of a hidden amount: the value and the random number for its hash. */
@@ -571,9 +572,10 @@ export class Wallet {
     // the opening of each line goes to the recipient, encrypted without their name
     // seal: false — openings are not sent to the recipients now (they will be passed on later, for example, when a bid is revealed)
     const sealedOpenings = o.seal === false ? openings.map(() => null) : await Promise.all(openings.map(op => encryptFor(op, op.recipient.did)));
+    const copies = o.seal === false || !o.lines.some(l => l.copy) ? null : await Promise.all(openings.map((op, i) => o.lines[i]!.copy ? encryptFor(op, o.lines[i]!.copy!) : null));
     const audit = await this.auditOf({ v: 0, kind: 'lock', by: this.keys.did, owner: hex(this.owner), currency: o.currency, escrow: o.escrow, change: { value: change, rho: hex(changeRho) },
       lines: o.lines.map((l, i) => ({ to: l.to.did, owner: l.to.owner, cap: l.cap, index: l.payout, blind: hex(blinds[i]!) })) });
-    const ready = { ...extra, escrow: o.escrow, inputs: pub, notes, openings: sealedOpenings, ...audit };
+    const ready = { ...extra, escrow: o.escrow, inputs: pub, notes, openings: sealedOpenings, ...(copies ? { copies } : {}), ...audit };
     const purse = this.purse && o.purse ? { id: this.purse.id, rule: o.purse.rule, limit: purseLimitCm(o.purse.limit), votes, seen: purseSeen(change, this.sk, nfs) } : null;
     const txBody = purse
       ? await this.proven('purselock', type, signer, { ...witness, limit_max: String(o.purse!.limit?.max ?? 0), limit_salt: o.purse!.limit?.salt ?? hex(0n), purse: hex(escrowField(purse.id)), limit: purse.limit, seen: purse.seen }, b => purseLockPublic(pub, purse.id, purse.limit, purse.seen, b), { ...ready, purse })
@@ -673,7 +675,7 @@ export class Wallet {
       rem: { to: op.recipient.did, owner: op.recipient.owner, cap: rem, index: op.index, blind: hex(remBlind) }, lines: o.lines.map((l, i) => ({ to: l.to.did, owner: l.to.owner, cap: l.cap, index: l.payout, blind: hex(blinds[i]!) })) });
     const body = await this.proven('spend', 'shield.escrow.spend', signer, witness, b => movePublic(pub, b), { from: { escrow: op.escrow, line: o.from.line }, escrow: o.to.escrow, ...(o.to.plan ? { plan: o.to.plan, keys: o.to.keys } : { role: o.to.role }), inputs: pub,
       openings: await Promise.all(openings.map(x => encryptFor(x, x.recipient.did))), rem_opening: await encryptFor(remOp, remOp.recipient.did),
-      payer_openings: await Promise.all(openings.map(x => encryptFor(x, op.payer.did))), rem_payer_opening: await encryptFor(remOp, op.payer.did), ...audit });
+      copies: await Promise.all(openings.map(x => encryptFor(x, op.payer.did))), rem_copy: await encryptFor(remOp, op.payer.did), ...audit });
     const r = await this.client.sendTx(signTx(signer, { chain: this.client.chain, type: 'shield.escrow.spend', body: body as unknown as Json }));
     return { ...r, openings, rem: remOp };
   }

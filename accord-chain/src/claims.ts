@@ -97,7 +97,7 @@ export class ClaimsAgainstUs {
     const pay = (d.offer.terms as unknown as { payment: { currency: string; pay_to: { claimant: never } } }).payment;
     const line = () => party.myLines(id).find(l => l.payout === CLAIM_PAYOUT.claimant)?.opening;
     if (o.deposit && !line()) {
-      const cap = c.ask.amount + c.fee, r = await party.deposit(id, 'respondent', pay.currency, [{ payout: CLAIM_PAYOUT.claimant, cap, to: pay.pay_to.claimant }]);
+      const cap = c.ask.amount + c.fee, r = await party.deposit(id, 'respondent', pay.currency, [{ payout: CLAIM_PAYOUT.claimant, cap, to: pay.pay_to.claimant, copy: c.from }]);
       if (!r.ok) throw new Error(`the deposit is not made: ${r.error}`);
       this.put({ ...this.get(id)!, deposit: cap });
     }
