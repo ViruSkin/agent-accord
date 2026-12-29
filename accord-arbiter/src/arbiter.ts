@@ -38,9 +38,17 @@ export interface Ruling {
 /** Statements and evidence in one case: how many from one party, and the size of one (text and data, bytes of JSON). */
 const MAX_EVIDENCE = 100, MAX_EVIDENCE_BYTES = 256 * 1024;
 
-export interface ArbiterConfig { tariff: ArbiterTariff; /** How long the other side of a claim may think over its answer. */ answer_ms?: number }
+export interface ArbiterConfig { tariff: ArbiterTariff; /** How long the other side of a claim may think over its answer, from when the claim has reached it. */ answer_ms?: number; /** How long a claim may stay undelivered before we rule without the other side. */ reach_ms?: number }
 /** At least this long: the other side did not know about the claim. */
 const ANSWER_MS = 3 * 86_400_000;
+const REACH_MS = 14 * 86_400_000;
+/**
+ * Until when the other side of a claim may answer (spec 06 §Claim, ADR 0145). Before the claim has reached it — the end of the time for reaching it, `limit`; the
+ * term of the claim must leave as much again for the ruling.
+ */
+export const reachUntil = (filed: number, term_ms: number, answer_ms: number, reach_ms: number): number => filed + Math.max(0, Math.min(reach_ms, term_ms / 2 - answer_ms));
+/** After the claim has reached it — the whole time for an answer, but no later than if it had come at the very limit. */
+export const answerUntil = (told: number, limit: number, answer_ms: number): number => Math.min(told, limit) + answer_ms;
 /** Participants whose addresses are kept under one quote: a deal has fewer sides. */
 const MAX_MOVED = 16;
 /** No tariff — free for any amount. */
@@ -189,7 +197,7 @@ export class Arbiter {
   private takeClaim(from: Did, id: HashId, deal: Agreement): Promise<void> {
     const c = checkClaim(deal), party = this.node.party, first = c.terms.deal.offer;
     if (c.id !== id || from !== c.claimant) throw new AccordError('forbidden', 'a claim is brought by its author');
-    const { key } = this.promised(first), answer = this.config().answer_ms ?? ANSWER_MS;
+    const { key } = this.promised(first), { answer, reach } = this.times();
     if (!party) throw new AccordError('unavailable', 'the arbiter is not connected to the Accord Network');
     if (c.term_ms < 2 * answer) throw new AccordError('bad_request', 'claim: the term leaves no time for an answer and a ruling');
     const run = this.taking.get(id) ?? (async () => {
@@ -198,12 +206,14 @@ export class Arbiter {
       if (before?.state !== 'closed') throw new AccordError('conflict', 'the first deal is not closed: open a dispute in it');
       this.node.deals().keep(deal, { role: ARBITER_ROLE, key });
       await party.takeSeat(id, c.seat.keys);
-      this.change(id, x => ({ ...x, claim: { about: c.about as HashId, answer_until: new Date(Date.now() + answer).toISOString(), told: null } }));
+      this.change(id, x => ({ ...x, claim: { about: c.about as HashId, answer_until: new Date(reachUntil(Date.now(), c.term_ms, answer, reach)).toISOString(), told: null } }));
       void this.tell(id);
     })().finally(() => this.taking.delete(id));
     this.taking.set(id, run);
     return run;
   }
+  private times() { const c = this.config(); return { answer: c.answer_ms ?? ANSWER_MS, reach: c.reach_ms ?? REACH_MS }; }
+
   // ---------- new addresses of the sides (spec 06 §A new address, ADR 0142) ----------
 
   private movedPath(quote: string) { return join(this.node.dir, 'moved', `${quote}.json`); }
@@ -254,9 +264,11 @@ export class Arbiter {
         if (!this.node.party || !deal || !c?.claim || c.claim.told || c.status === 'ruled') return;
         const url = this.whereIs(t!, deal.offer.roles.respondent!);
         if (!url) return;
+        // the time for the answer runs from now: whoever was away has as much of it as anybody else
+        const now = Date.now(), answer_until = new Date(answerUntil(now, Date.parse(c.claim.answer_until), this.times().answer)).toISOString();
         try {
-          await request(new HttpChannel(url), this.node.keys, createEnvelope(this.node.keys, { to: deal.offer.roles.respondent!, type: MT_CLAIM, body: { deal, answer_until: c.claim.answer_until } as unknown as Json }), MT_CLAIM);
-          this.change(id, x => ({ ...x, claim: { ...x.claim!, told: new Date().toISOString() } }));
+          await request(new HttpChannel(url), this.node.keys, createEnvelope(this.node.keys, { to: deal.offer.roles.respondent!, type: MT_CLAIM, body: { deal, answer_until } as unknown as Json }), MT_CLAIM);
+          this.change(id, x => ({ ...x, claim: { ...x.claim!, answer_until, told: new Date(now).toISOString() } }));
           return;
         } catch { /* out of reach */ }
         if (this.whereIs(t!, deal.offer.roles.respondent!) !== url) continue;     // it has moved while we were trying
