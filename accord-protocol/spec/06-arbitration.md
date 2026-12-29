@@ -134,7 +134,12 @@ A side of a closed deal says that the other one does not keep what outlives the 
   `accord.accreditation.revoke` record; for bias or a violation the accreditor MAY slash the stake.
 - **A party's list of arbiters** is everyone currently accredited by its trusted accreditors.
   The parties are subscribed to the accreditors' journals (section 03): a revoked arbiter drops out of the choice
-  for everyone at the same moment, without polling. The arbiter's address is taken from the accreditation.
+  for everyone at the same moment, without polling. The arbiter's address is taken from the accreditor's journal.
+- **The arbiter has moved** (ADR 0146). At every start the arbiter SHOULD tell its accreditor its address: `accreditor.address { url }`, with growing pauses until it gets through; the reply is the
+  same `{ url }`. The accreditor MUST accept it only from an arbiter whose accreditation is in force (otherwise `forbidden`) and only for that arbiter itself; if the address is new, it appends
+  `accord.accreditation.arbiter.address { arbiter, url }` to its journal, at most once an hour (`limit`). The accreditation and the stake do not change.
+- The latest address in the journal — from an accreditation or such a record — is the one to use, for new deals and for disputes and claims in earlier ones, also when the accreditation
+  has ended since. `arbiter_urls` of a deal are for when the journals do not know the arbiter or are out of reach. A record from anybody but a trusted accreditor MUST be ignored.
 
 ## Insurer (v0)
 - The insurer is a separate role in the agreement (`insurer`). It takes on a party's risk for a premium. Its
