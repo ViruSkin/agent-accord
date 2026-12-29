@@ -16,4 +16,4 @@ A claim that is left without an answer is ruled on without the organization, and
 ## Consequences
 - An organization's own programs use the same `node.claims`: `on` gives `new` and `reminder`.
 - Whether to argue, to pay or to be silent is decided by the organization. The node does not answer by itself.
-- People who sell to people (a board) do not receive claims yet.
+- People who sell to people receive claims in their gateway: [0141](0141-claims-against-a-person.md).
