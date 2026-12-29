@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { join } from 'node:path';
 import {
   keepTrying, refusedByIndexer, readJson, createKeyFile, loadKeyFile, rotateParticipantKeys, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, RT_REVIEW_HIDDEN, dealKeyBinding, generateKeyPair,
-  signActing, requestCredentialCopies, requestUserCredential, createPresentation, keyPairFromSeed, fromB64u, toB64u as b64u, type Envelope as CopyEnvelope, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, principalsOf, rolesOf,
+  partiesOf, signActing, requestCredentialCopies, requestUserCredential, createPresentation, keyPairFromSeed, fromB64u, toB64u as b64u, type Envelope as CopyEnvelope, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, principalsOf, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, nextPageQuery, seamErrors, hitSortKey, compareHits, type SortValue,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, MT_INDEXER_FREE, MT_INDEXER_PASS_ISSUED, verifySearchPass, toHex, requestMeeting, answerMeeting, askMirror, keepMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
@@ -17,7 +17,7 @@ import {
 
 import { payFromAccount, cashOut, fundFromAccount, type IssuerRef } from '../../accord-issuer/src/index.ts';
 import { DealsOnBehalf } from './on-behalf.ts';
-import { Whereabouts, ClaimsAgainstUs, isClaim, type ClaimTerms, Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { Whereabouts, ClaimsAgainstUs, isClaim, type ClaimTerms, Party, seatOf, drawnArbiter, disputeWithDrawn, showArbiter, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
 import { DocumentWallet } from './documents.ts';
@@ -75,7 +75,8 @@ export class Agent {
   readonly whereabouts: Whereabouts;
   private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) { this.purses = new Purses(this, channel); this.will = new Will(this, channel); this.onBehalf = new DealsOnBehalf(this, channel);
     const me = this;
-    this.whereabouts = new Whereabouts({ dir, keys, agreements: () => [...me.deals.agreements(), ...me.provided().deals()].map(d => d.agreement), arbiterUrl: d => me.arbiterUrl(d) }, channel);
+    this.whereabouts = new Whereabouts({ dir, keys, agreements: () => [...me.deals.agreements(), ...me.provided().deals()].map(d => d.agreement), arbiterUrl: d => me.arbiterUrl(d),
+      others: () => me.onBehalf.list().map(d => d.agreement), acting: id => me.acting(id as HashId), indexers: () => me.indexers().map(ix => ({ did: ix.did, url: ix.url, keys: me.searchKeys(ix.did) })) }, channel);
     this.claims = new ClaimsAgainstUs({ dir, keys, get party() { return me.party; }, closure: id => me.closure(id),
       deal: id => me.deals.agreement(id) ?? me.provided().deal(id)?.agreement ?? null, keep: a => { me.provided().keep(a); }, arbiterUrl: d => me.arbiterUrl(d) }, channel);
   }
@@ -323,10 +324,19 @@ export class Agent {
       return { id: h.document.id, principal: f.principal, basis: f.basis, profiles: f.profiles, roles: f.roles, expires_at: h.document.expires_at, pay_to_known: !!k[f.principal], holders_left: k[f.principal]?.holders.length ?? 0 };
     });
   }
+  /** Powers of attorney given to us and revoked since. */
+  private powersGone(): string[] { return readJson<string[]>(join(this.dir, 'powers-revoked.json'), []); }
+  private powerGone(ids: string[]) { if (ids.length) writeJson(join(this.dir, 'powers-revoked.json'), [...new Set([...this.powersGone(), ...ids])]); }
+  /** What was revoked while we were away: asked once after connecting. */
+  private async recoverPowers(p: Party): Promise<void> {
+    const gone = this.powersGone(), held = this.documents.list(POWER_TYPE).filter(h => h.document.holder === this.did && !gone.includes(h.document.id) && Date.parse(h.document.expires_at) > Date.now());
+    this.powerGone((await Promise.all(held.map(async h => await documentRevocation(p.client, h.document).catch(() => null) ? [h.document.id] : []))).flat());
+  }
   /** A power of attorney from principal for a deal of this profile in this role, for the offer; null — none valid. */
   powerFor(principal: Did, profile: string, role: string): DocumentPresentation | null {
-    const now = Date.now();
-    for (const h of this.documents.list(POWER_TYPE)) {
+    const now = Date.now(), gone = this.powersGone();
+    // the latest one: after a revocation the principal may have given a new one
+    for (const h of this.documents.list(POWER_TYPE).filter(h => !gone.includes(h.document.id)).sort((a, b) => Date.parse(b.document.issued_at) - Date.parse(a.document.issued_at))) {
       const f = Object.fromEntries(h.disclosures.map(d => [d.name, d.value])) as unknown as PowerFields;
       if (f.principal === principal && Date.parse(h.document.expires_at) > now && powerCovers(f, profile, role)) return presentPower(h);
     }
@@ -562,7 +572,7 @@ export class Agent {
   }
 
   /** Deals: quotes, agreements, payment through the network. */
-  get deals(): AgentDeals { return Object.assign(new AgentDeals(this.dir, this.keys, this.channel, this.party), { arbiterUrl: (d: Did) => this.arbiterUrl(d), forUs: (id: HashId) => this.onBehalf.mine(id) }); }
+  get deals(): AgentDeals { return Object.assign(new AgentDeals(this.dir, this.keys, this.channel, this.party), { forUs: (id: HashId) => this.onBehalf.mine(id) }); }
 
   // ---------- dispute (spec 06 §Dispute, ADR 0122) ----------
   /** A deal of ours, whichever side proposed it, or one a representative has made for us. */
@@ -578,7 +588,14 @@ export class Agent {
   /** Hand our dispute to the drawn arbiter; the fact of the dispute is already on the network. */
   openDispute(id: string, reason: string, data: Json = null): Promise<ArbiterCase> {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
-    return disputeWithDrawn(this.party, this.keys, this.agreementOf(id), reason, data, this.channel, d => this.arbiterUrl(d));
+    return disputeWithDrawn(this.party, this.keys, this.agreementOf(id), reason, data, this.channel, d => this.arbiterUrl(d), this.acting(id as HashId));
+  }
+
+  /** Show the arbiter sealed parts of our deal: by their names in the terms or in the quotes. Nobody else sees them. */
+  showArbiter(id: string, parts: string[], text: string): Promise<ArbiterCase> {
+    if (!this.party) throw new Error('the agent is not connected to the Accord Network');
+    const opened = this.onBehalf.get(id)?.opened;
+    return showArbiter(this.party, this.keys, this.agreementOf(id), { parts, text, ...(opened ? { opened } : {}) }, this.channel, d => this.arbiterUrl(d), this.acting(id as HashId));
   }
 
   // ---------- the person as provider (sells, rents out, provides a service) ----------
@@ -692,10 +709,13 @@ export class Agent {
     for (const [fn, o] of this.dealListeners) if (o.replay) p.replay(e => this.deliver(fn, e));
     // allowances close the moment the power of attorney is revoked, by a network event; what was revoked while we were away — by a one-time check
     p.client.on(e => {
-      if (e.kind === 'document' && e.state === 'revoked') void this.closeOnRevoke(e.tag as string, e.by as Did);
+      if (e.kind === 'document' && e.state === 'revoked') {
+        this.powerGone(this.documents.list(POWER_TYPE).filter(h => statusTag(h.document) === e.tag && h.document.sigs.some(s => s.by === e.by)).map(h => h.document.id));
+        void this.closeOnRevoke(e.tag as string, e.by as Did);
+      }
       else if (this.unchecked.size) void this.recoverRevoked([...this.unchecked]);
     });
-    await this.recoverRevoked();
+    await Promise.all([this.recoverRevoked(), this.recoverPowers(p)]);
     return p;
   }
   private dealListeners = new Map<DealListener, { replay: boolean }>();
@@ -742,11 +762,18 @@ export class Agent {
     const a = this.agreementOf(deal);
     if (rolesOf(a.offer, this.did).length || Object.values(principalsOf(a)).includes(this.did)) return undefined;
     const key = this.onBehalf.key(deal);
-    if (!key) throw new Error('this purchase can be returned or complained about, once it is over, by those who decide in the purse');
+    if (!key) throw new Error('only those who decide in the purse can act for this purchase; before it is over — only those who could have paid for it alone');
     return signActing(key, { deal, did: this.did });
   }
-  /** Where a side of a deal is now; for a deal made for us — where the representative knew it. */
-  async locate(deal: HashId, side: Did): Promise<string | null> { return this.deals.agreement(deal) ? this.deals.locate(deal, side) : this.onBehalf.get(deal)?.urls[side] ?? null; }
+  /** Where a side of a deal is now, also of a deal made for us (ADR 0144, 0153). null — it is not a side of the deal, or nobody knows. */
+  async locate(deal: HashId, side: Did): Promise<string | null> {
+    if (!partiesOf(this.agreementOf(deal).offer).includes(side)) return null;
+    return this.whereabouts.of(side, this.deals.urlOf(deal, side) ?? this.onBehalf.get(deal)?.urls[side] ?? null, deal);
+  }
+  /** The present address of somebody we have a deal with; url — the one we know: after a deal is made it may be old. */
+  at(side: Did, url: string, deal?: HashId): Promise<string> { return this.whereabouts.of(side, url, deal); }
+  /** The same as a channel: the known address is tried first, a new one is looked for only if it fails. */
+  reach(side: Did, url: string, deal?: HashId): Channel { return this.whereabouts.to(side, url, deal); }
   /** Whether a deal is over, also after a restart. */
   isOver(deal: string): boolean { return !!this.party?.deal(deal)?.closed || !!this.closure(deal); }
   /** Whether a line's recipient is us: our payout address, or the former one of a deal opened before the wallet moved. */

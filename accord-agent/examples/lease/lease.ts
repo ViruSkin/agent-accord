@@ -4,7 +4,7 @@
 // the payment day from the contract (spec 05 §Recurring payments), not by polling; the price is from the contract, the agent will not pay any other.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { unseal, seal, HttpChannel, selectDisclosures, type Did, type Json, type Quote, type HashId, writeJson, seatParts, withSeat } from 'accord-core';
+import { unseal, seal, selectDisclosures, type Did, type Json, type Quote, type HashId, writeJson, seatParts, withSeat } from 'accord-core';
 import type { MeetingToken, ProximityLink } from 'accord-core';
 import type { Agent, Hit } from '../../src/agent.ts';
 import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters, sumOpens } from '../../../accord-chain/src/index.ts';
@@ -107,7 +107,7 @@ export async function payMonth(agent: Agent, id: HashId, k: number): Promise<Has
   const l = lease(agent, id);
   if (!l) throw new Error('no such contract');
   if (l.ended) throw new Error('the contract has ended');
-  const q = await agent.deals.requestQuote(l.landlord, l.url, { lease: id, month: k });
+  const url = await agent.at(l.landlord, l.url, id), q = await agent.deals.requestQuote(l.landlord, url, { lease: id, month: k });
   const t = q.terms as unknown as MonthQuoteTerms;
   if (t.lease !== id || t.month !== k) throw new Error('the quote is not for this month');
   const ref = `lease-month:${q.id}`;
@@ -115,7 +115,7 @@ export async function payMonth(agent: Agent, id: HashId, k: number): Promise<Has
   const res = await agent.deals.propose({ profile: PROFILE, roles: { tenant: agent.did, landlord: l.landlord },
     terms: { lease: id, month: k, payment: { mode: 'chain-escrow', chain: l.chain.did, chain_url: l.chain.url, currency: l.rent.currency, plan: monthPlan(),
       keys: { tenant: me, landlord: t.deal_key }, pay_to: { tenant: agent.payTo(), landlord: t.pay_to } } } as unknown as Json,
-    quotes: [q], urls: { [l.landlord]: l.url } });
+    quotes: [q], urls: { [l.landlord]: url } });
   if (!res.ok) throw new Error(`the landlord did not accept the payment: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   const f = await agent.deals.fund(res.id, [{ cap: l.rent.amount, to: t.pay_to }]);
@@ -161,7 +161,7 @@ export function stopTimers(agent: Agent) { for (const [k, t] of timers) if (k.st
 export async function fetchAct(agent: Agent, id: HashId): Promise<{ pending: Act | null; checkin: Act | null }> {
   const l = lease(agent, id)!;
   const { request, createEnvelope } = await import('accord-core');
-  const res = await request(new HttpChannel(l.url), agent.keys, createEnvelope(agent.keys, { to: l.landlord, type: 'lease.act', body: { agreement: id } }), 'lease.act');
+  const res = await request(agent.reach(l.landlord, l.url, id), agent.keys, createEnvelope(agent.keys, { to: l.landlord, type: 'lease.act', body: { agreement: id } }), 'lease.act');
   return res.body as unknown as { pending: Act | null; checkin: Act | null };
 }
 /** The meeting at check-in: the device confirms the meeting only for this act. null — refusal. */
@@ -222,10 +222,10 @@ export async function giveNotice(agent: Agent, id: HashId, reason = '') {
 export async function quoteRenewal(agent: Agent, id: HashId, o: { months: number; arbiters: ArbiterChoice }): Promise<CheckedLease> {
   const l = lease(agent, id);
   if (!l || l.ended) throw new Error('no such active contract');
-  const quote = await agent.deals.requestQuote(l.landlord, l.url, { renew_of: id, months: o.months });
+  const url = await agent.at(l.landlord, l.url, id), quote = await agent.deals.requestQuote(l.landlord, url, { renew_of: id, months: o.months });
   const t = quote.terms as unknown as LandlordQuoteTerms;
   if (t.renew_of !== id) throw new Error('the quote is not a renewal of this contract');
   if (Date.parse(t.from) !== Date.parse(l.from) + l.months * l.period_ms) throw new Error('the new term must start right after the previous one');
   const unit = (agent.deals.agreement(id)!.offer.terms as { unit: string }).unit;
-  return checkQuote(agent, l.landlord, l.url, quote, unit, o, null);
+  return checkQuote(agent, l.landlord, url, quote, unit, o, null);
 }

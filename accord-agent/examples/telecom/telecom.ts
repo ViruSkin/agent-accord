@@ -124,7 +124,7 @@ export function watch(agent: Agent, id: HashId): Promise<void> {
   if (!c || c.closed) return Promise.resolve();
   let q: Promise<void> = Promise.resolve();
   const sub = subscribeStream(c.url, agent.keys, c.operator, MT.watch, () => ({ agreement: id, after: (contract(agent, id)?.usage.length ?? 0) - 1 }), {
-    keep: true,
+    keep: true, at: () => agent.at(c.operator, c.url, id),
     onEvent: env => { q = q.then(() => onEvent(agent, id, env.type, env.body as Record<string, Json>)).catch(e => tell({ agreement: id, kind: 'usage', detail: (e as Error).message })); },
   });
   subs.set(key, sub);
@@ -146,7 +146,7 @@ async function onEvent(agent: Agent, id: HashId, type: string, b: Record<string,
     const ok = within(r.total, own, c.tolerance_bp);
     const ack = signAck(agent.keys, { agreement: id, seq: r.seq, record: usageHash(r), ok, ...(ok ? {} : { own }) });
     update(agent, id, x => ({ ...x, usage: chain, acks: [...x.acks, ack] }));
-    await request(new HttpChannel(c.url), agent.keys, createEnvelope(agent.keys, { to: c.operator, type: MT.ack, body: { agreement: id, acks: [ack] } as unknown as Json }), MT.acked);
+    await request(agent.reach(c.operator, c.url, id), agent.keys, createEnvelope(agent.keys, { to: c.operator, type: MT.ack, body: { agreement: id, acks: [ack] } as unknown as Json }), MT.acked);
     for (const w of [...acked]) w(id, r.seq);
   } else if (type === MT.threshold) {
     tell({ agreement: id, kind: 'threshold', detail: String(b.reached) });
@@ -176,7 +176,7 @@ export async function measure(agent: Agent, id: HashId, dir: 'down' | 'up', devi
   const m: Measurement = { result, device: signDevice(agent.keys, { probe: hashId(result as unknown as Json), mbps: deviceMbps ?? result.mbps }) };
   const err = measurementErrors(m, { probe: t.key, device: agent.did, agreement: id });
   if (err.length) throw new Error(err.join('; '));
-  const r = await request(new HttpChannel(c.url), agent.keys, createEnvelope(agent.keys, { to: c.operator, type: MT.claim, body: { agreement: id, results: [m] } as unknown as Json }), MT.claimed);
+  const r = await request(agent.reach(c.operator, c.url, id), agent.keys, createEnvelope(agent.keys, { to: c.operator, type: MT.claim, body: { agreement: id, results: [m] } as unknown as Json }), MT.claimed);
   if (!((r.body as { accepted?: string[] }).accepted ?? []).includes(hashId(result as unknown as Json))) throw new Error('the operator did not accept the measurement');
   update(agent, id, x => ({ ...x, measurements: [...x.measurements, m] }));
   return m;
@@ -204,7 +204,7 @@ export async function payPeriod(agent: Agent, id: HashId, k: number): Promise<Ha
   const c = contract(agent, id);
   if (!c) throw new Error('no such contract');
   if (c.ended || c.closed) throw new Error('the contract is ending or has ended');
-  const q = await agent.deals.requestQuote(c.operator, c.url, { telecom: id, period: k });
+  const url = await agent.at(c.operator, c.url, id), q = await agent.deals.requestQuote(c.operator, url, { telecom: id, period: k });
   const t = q.terms as unknown as PeriodQuoteTerms;
   if (t.telecom !== id || t.period !== k) throw new Error('the quote is not for this period');
   const mine = ownBill(agent, id, k);
@@ -214,7 +214,7 @@ export async function payPeriod(agent: Agent, id: HashId, k: number): Promise<Ha
   const res = await agent.deals.propose({ profile: PROFILE, roles: { subscriber: agent.did, operator: c.operator },
     terms: { telecom: id, period: k, payment: { mode: 'chain-escrow', chain: c.chain.did, chain_url: c.chain.url, currency: c.plan.fee.currency, plan: periodPlan(),
       keys: { subscriber: me, operator: t.deal_key }, pay_to: { subscriber: agent.payTo(), operator: t.pay_to } } } as unknown as Json,
-    quotes: [q], urls: { [c.operator]: c.url } });
+    quotes: [q], urls: { [c.operator]: url } });
   if (!res.ok) throw new Error(`the operator did not accept the payment: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   const f = await agent.deals.fund(res.id, [{ cap: mine.total, to: t.pay_to }]);
@@ -264,7 +264,7 @@ function watchFacts(agent: Agent) {
 }
 async function fetchSim(agent: Agent, id: HashId, about: string) {
   const c = contract(agent, id)!;
-  await agent.fetchDocuments(c.operator, c.url);
+  await agent.fetchDocuments(c.operator, await agent.at(c.operator, c.url, id));
   const sim = agent.documents.list(SIM_TYPE).find(h => documentDigest(h.document) === about);
   if (!sim) throw new Error('the eSIM profile does not match the digest in the network');
   const act = (Object.fromEntries(sim.disclosures.map(d => [d.name, d.value])) as Record<string, Json>).activation;
@@ -296,7 +296,7 @@ async function checkClosing(agent: Agent, id: HashId, data: Record<string, Json>
 /** Home internet: fetch from the operator the technician's act that is to be confirmed by a meeting. */
 export async function fetchAct(agent: Agent, id: HashId): Promise<{ pending: ConnectAct | null; act: ConnectAct | null }> {
   const c = contract(agent, id)!;
-  const res = await request(new HttpChannel(c.url), agent.keys, createEnvelope(agent.keys, { to: c.operator, type: 'telecom.act', body: { agreement: id } }), 'telecom.act');
+  const res = await request(agent.reach(c.operator, c.url, id), agent.keys, createEnvelope(agent.keys, { to: c.operator, type: 'telecom.act', body: { agreement: id } }), 'telecom.act');
   return res.body as unknown as { pending: ConnectAct | null; act: ConnectAct | null };
 }
 /** Meeting with the technician: the device confirms the meeting only for the connection act of its own address. null — refusal. */
@@ -317,7 +317,7 @@ export async function endService(agent: Agent, id: HashId) {
 /** The overage cap is the person's decision and takes effect at once. */
 export async function setCap(agent: Agent, id: HashId, cap: number) {
   const c = contract(agent, id)!;
-  const r = await request(new HttpChannel(c.url), agent.keys, createEnvelope(agent.keys, { to: c.operator, type: MT.cap, body: { agreement: id, cap } }), MT.capSet);
+  const r = await request(agent.reach(c.operator, c.url, id), agent.keys, createEnvelope(agent.keys, { to: c.operator, type: MT.cap, body: { agreement: id, cap } }), MT.capSet);
   update(agent, id, x => ({ ...x, cap: Number((r.body as { cap: number }).cap) }));
 }
 /** A dispute goes to the arbiter: the deposit is the arbiter fee, and a statement. */

@@ -1,6 +1,6 @@
 // Parcels at a person's agent (profile parcel/v0, ADR 0113). The sender's agent puts together a way of one to three legs, checks that everybody has put up the
 // declared value and only then hands the parcel over. The recipient's agent accepts the deal for a parcel it expects and signs the last act.
-import { withoutSeat, createEnvelope, HttpChannel, replyTo, request, seal, AccordError, type DealBehavior, type Did, type Fact, type HashId, type Json, type MessageHandler, type Offer, type ProximityLink, type Quote, seatParts, withSeat } from 'accord-core';
+import { withoutSeat, createEnvelope, replyTo, request, seal, AccordError, type DealBehavior, type Did, type Fact, type HashId, type Json, type MessageHandler, type Offer, type ProximityLink, type Quote, seatParts, withSeat } from 'accord-core';
 import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, MT, DEFAULT_FEE_CAP, MAX_LEGS, parcelPlan, payoutsOf, handsOf, legRole, samePlan, actHash, takeErrors, type Act, type LegQuoteTerms, type ParcelTerms, type RecipientQuoteTerms } from './profile.ts';
@@ -70,20 +70,20 @@ export const cancelParcel = (agent: Agent, id: HashId) => agent.deals.fact(id, '
 export async function handParcel(agent: Agent, id: HashId, now: Pick<Act, 'seal' | 'weight_g' | 'defects'>, link: ProximityLink) {
   if (!secured(agent, id)) throw new Error('not every leg has put up the declared value');
   const o = offerOf(agent, id), to = legRole(0), act: Act = { parcel: id, from: 'sender', to, ...now, at: new Date().toISOString() }, about = actHash(act);
-  await request(new HttpChannel(termsOf(o).urls[to]!), agent.keys, createEnvelope(agent.keys, { to: o.roles[to]!, type: MT.act, body: { agreement: id, act } as unknown as Json }), MT.act);
+  await request(agent.reach(o.roles[to]!, termsOf(o).urls[to]!, id), agent.keys, createEnvelope(agent.keys, { to: o.roles[to]!, type: MT.act, body: { agreement: id, act } as unknown as Json }), MT.act);
   const cosign = await agent.meet(id, link, { with: to, role: 'sender', about });
   return agent.deals.fact(id, 'passed', { about, cosign: cosign as unknown as Json }, 'sender');
 }
 /** Acts of a leg: what it took in and what it handed on — checked against the hashes in the network. */
 export async function actsOf(agent: Agent, id: HashId, leg: number): Promise<{ in: Act | null; out: Act | null }> {
-  const o = offerOf(agent, id), role = legRole(leg), r = (await request(new HttpChannel(termsOf(o).urls[role]!), agent.keys, createEnvelope(agent.keys, { to: o.roles[role]!, type: MT.act, body: { agreement: id } }), MT.act)).body as unknown as { in: Act | null; out: Act | null };
+  const o = offerOf(agent, id), role = legRole(leg), r = (await request(agent.reach(o.roles[role]!, termsOf(o).urls[role]!, id), agent.keys, createEnvelope(agent.keys, { to: o.roles[role]!, type: MT.act, body: { agreement: id } }), MT.act)).body as unknown as { in: Act | null; out: Act | null };
   const known = (a: Act | null) => a && factsOf(agent, id).some(f => f.role === a.from && (f.data as { about?: unknown } | null)?.about === actHash(a)) ? a : null;
   return { in: known(r.in), out: known(r.out) };
 }
 /** The recipient did not come or refused: take the parcel back from the last leg. */
 export async function takeBack(agent: Agent, id: HashId, link: ProximityLink, inspect: (a: Act) => string[] | Promise<string[]>) {
   const o = offerOf(agent, id), last = legRole(termsOf(o).plan.legs.length - 1);
-  const act = ((await request(new HttpChannel(termsOf(o).urls[last]!), agent.keys, createEnvelope(agent.keys, { to: o.roles[last]!, type: MT.act, body: { agreement: id } }), MT.act)).body as unknown as { out: Act | null }).out;
+  const act = ((await request(agent.reach(o.roles[last]!, termsOf(o).urls[last]!, id), agent.keys, createEnvelope(agent.keys, { to: o.roles[last]!, type: MT.act, body: { agreement: id } }), MT.act)).body as unknown as { out: Act | null }).out;
   return sign(agent, id, act, last, 'sender', link, inspect);
 }
 async function sign(agent: Agent, id: HashId, act: Act | null | undefined, from: string, to: string, link: ProximityLink, inspect: (a: Act) => string[] | Promise<string[]>) {

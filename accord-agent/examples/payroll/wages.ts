@@ -3,7 +3,7 @@
 // Not locked — the person learns it at once, not on the payday. How much of the pay comes in shares is the person's choice.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { atTime, createEnvelope, HttpChannel, request, seal, seatParts, selectDisclosures, unseal, withSeat, writeJson, type Did, type HashId, type Json, type Quote } from 'accord-core';
+import { atTime, createEnvelope, request, seal, seatParts, selectDisclosures, unseal, withSeat, writeJson, type Did, type HashId, type Json, type Quote } from 'accord-core';
 import type { Agent } from '../../src/agent.ts';
 import { gatherLot, type DealEvent, type TrustedArbiters } from '../../../accord-chain/src/index.ts';
 import { DEFAULT_FEE_CAP, MT_LEAVE, MT_NOTICE, PAYOUT, PROFILE, dayRate, jobErrors, lastAfter, payOf, payPlan, payday, payoutsOf, periodAt, periodStart, priceErrors, sameJson,
@@ -78,13 +78,14 @@ export async function claimPeriod(agent: Agent, id: HashId, k: number, o: { arbi
   const j = job(agent, id);
   if (!j) throw new Error('no such contract');
   let shares_bp = j.shares_bp;
-  const ask = () => agent.deals.requestQuote(j.employer.did, j.employer.url, { contract: id, period: k, shares_bp });
+  const url = await agent.at(j.employer.did, j.employer.url, id);
+  const ask = () => agent.deals.requestQuote(j.employer.did, url, { contract: id, period: k, shares_bp });
   const quote = await ask().catch(e => { if (!shares_bp || !/shares/.test((e as Error).message)) throw e; shares_bp = 0; return ask(); });
   const { terms: t, pay } = await checkPay(agent, id, k, quote, shares_bp);
   const { seat, terms: lot } = await gatherLot(agent.deals, PROFILE, { amount: pay.salary + pay.advance, currency: pay.currency }, o.arbiters, [t], DEFAULT_FEE_CAP);
   if (!seat) throw new Error('no common arbiter has a suitable fee');
   const parts = seatParts(seat), ref = `payroll:${quote.id}`, at = payoutsOf(pay);
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { employee: agent.did, employer: j.employer.did }, quotes: [quote], urls: { [j.employer.did]: j.employer.url },
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { employee: agent.did, employer: j.employer.did }, quotes: [quote], urls: { [j.employer.did]: url },
     terms: { contract: id, period: k, ...lot,
       payment: { mode: 'chain-escrow', chain: j.chain.did, chain_url: j.chain.url, currency: pay.currency, plan: withSeat(payPlan(j.terms, k, pay), seat),
         keys: { employee: agent.dealKey(ref), employer: t.deal_key, ...parts.keys }, pay_to: { employee: agent.payTo(), employer: t.pay_to, ...parts.pay_to } } } as unknown as Json });
@@ -134,7 +135,7 @@ export async function takeUnpaid(agent: Agent, id: HashId, k: number, days: numb
   const r = await agent.deals.fact(deal, 'less', { days }, 'employee', { salary: { value: Math.max(0, line.cap - days * dayRate(j.terms, j.salary.amount)), to: [agent.did, j.employer.did] } });
   if (!r.ok) throw new Error(r.error ?? 'the network did not accept it');
 }
-const tell = async (agent: Agent, j: Job, type: string, body: Json) => (await request(new HttpChannel(j.employer.url), agent.keys, createEnvelope(agent.keys, { to: j.employer.did, type, body }), type)).body;
+const tell = async (agent: Agent, j: Job, type: string, body: Json) => (await request(agent.reach(j.employer.did, j.employer.url), agent.keys, createEnvelope(agent.keys, { to: j.employer.did, type, body }), type)).body;
 /** Paid leave: the pay does not change, the earned days are spent. */
 export async function takeLeave(agent: Agent, id: HashId, days: number): Promise<number> {
   const j = job(agent, id)!, r = await tell(agent, j, MT_LEAVE, { contract: id, days }) as { leave_used?: unknown };

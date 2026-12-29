@@ -12,7 +12,7 @@ export interface ProgramAt { program: Program; agency: Did; url: string; kind: s
 /** The payment for the current period: resolves when it is in the network and ours. */
 export async function claimBenefit(agent: Agent, at: ProgramAt, o: { chain: ChainRef; wait_ms?: number; now?: number }): Promise<{ id: HashId; period: number }> {
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
-  const { program: p, agency, url } = at, period = periodAt(p, o.now ?? Date.now());
+  const { program: p, agency } = at, url = await agent.at(agency, at.url), period = periodAt(p, o.now ?? Date.now());
   const quote = await agent.deals.requestQuote(agency, url, { program: p.code, period }), t = quote.terms as unknown as BenefitTerms;
   if (!sameJson(t.program, p) || t.period !== period) throw new Error('the agency offers other terms than the program');
   // personal documents go only to an agency whose passport says it is one

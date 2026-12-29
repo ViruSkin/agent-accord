@@ -51,7 +51,7 @@ export async function payInstallment(agent: Agent, id: HashId, k: number | 'rest
   if (!c || c.done) throw new Error('there is no credit or it is already repaid');
   const want = k === 'rest' ? creditRest(c.schedule, c.paid) : c.schedule.amounts[k];
   if (want === undefined) throw new Error('no such payment');
-  const q = await agent.deals.requestQuote(c.bank, c.url, { installment: { credit: id, k } } as unknown as Json);
+  const url = await agent.at(c.bank, c.url, id), q = await agent.deals.requestQuote(c.bank, url, { installment: { credit: id, k } } as unknown as Json);
   const t = q.terms as unknown as InstallmentQuoteTerms;
   // the amount follows only the contract schedule: the agent does not pay any other
   if (t.credit !== id || t.k !== k || t.amount.amount !== want || t.amount.currency !== c.currency) throw new Error('the bank asks for something other than the schedule says');
@@ -59,7 +59,7 @@ export async function payInstallment(agent: Agent, id: HashId, k: number | 'rest
   const res = await agent.deals.propose({ profile: PROFILE, roles: { borrower: agent.did, creditor: c.bank },
     terms: { credit: id, k, payment: { mode: 'chain-escrow', chain: c.chain.did, chain_url: c.chain.url, currency: c.currency, plan: installmentPlan(),
       keys: { borrower: agent.dealKey(ref), creditor: t.deal_key }, pay_to: { borrower: agent.payTo(), creditor: t.pay_to } } } as unknown as Json,
-    quotes: [q], urls: { [c.bank]: c.url } });
+    quotes: [q], urls: { [c.bank]: url } });
   if (!res.ok) throw new Error(`the bank did not accept the payment: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   const f = await agent.deals.fund(res.id, [{ cap: want, to: t.pay_to }]);

@@ -5,7 +5,7 @@
 import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters } from '../../../accord-chain/src/index.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { presentDocument, request, createEnvelope, HttpChannel, type Did, type Json, type Quote, type HashId, type HeldDocument, writeJson, seatParts, withSeat } from 'accord-core';
+import { presentDocument, request, createEnvelope, type Did, type Json, type Quote, type HashId, type HeldDocument, writeJson, seatParts, withSeat } from 'accord-core';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, METER_FIELDS, utilityPlan, periodPlan, checkTariff, checkMeter, billOf, nextBase, renewBase, finalDebt, depositOf,
   started, periodEnd, type Resource, type Reading, type Tariff, type SupplierQuoteTerms, type PeriodQuoteTerms, type Money } from './profile.ts';
@@ -96,7 +96,7 @@ export async function payPeriod(agent: Agent, id: HashId, k: number): Promise<Ha
   const u = utility(agent, id);
   if (!u || u.ended) throw new Error('no such active contract');
   const r = deviceOf(agent, u).read();
-  const q = await agent.deals.requestQuote(u.supplier, u.url, { utility: id, period: k, reading: r as unknown as Json,
+  const url = await agent.at(u.supplier, u.url, id), q = await agent.deals.requestQuote(u.supplier, url, { utility: id, period: k, reading: r as unknown as Json,
     ...(u.renewal ? { meter: presentDocument(u.renewal, METER_FIELDS) as unknown as Json } : {}) });
   const t = q.terms as unknown as PeriodQuoteTerms;
   if (t.utility !== id || t.period !== k || JSON.stringify(t.reading) !== JSON.stringify(r)) throw new Error('the quote is not for this period or reading');
@@ -114,7 +114,7 @@ export async function payPeriod(agent: Agent, id: HashId, k: number): Promise<Ha
   const res = await agent.deals.propose({ profile: PROFILE, roles: { subscriber: agent.did, supplier: u.supplier },
     terms: { utility: id, period: k, payment: { mode: 'chain-escrow', chain: u.chain.did, chain_url: u.chain.url, currency: u.currency, plan: periodPlan(),
       keys: { subscriber: agent.dealKey(ref), supplier: t.deal_key }, pay_to: { subscriber: agent.payTo(), supplier: t.pay_to } } } as unknown as Json,
-    quotes: [q], urls: { [u.supplier]: u.url } });
+    quotes: [q], urls: { [u.supplier]: url } });
   if (!res.ok) throw new Error(`the supplier did not accept the payment: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   const f = await agent.deals.fund(res.id, [{ cap: bill.total, to: t.pay_to }]);
@@ -169,7 +169,7 @@ export async function closeUtility(agent: Agent, id: HashId): Promise<{ debt: nu
   const u = utility(agent, id);
   if (!u || u.ended) throw new Error('no such active contract');
   const r = deviceOf(agent, u).read();
-  const res = await request(new HttpChannel(u.url), agent.keys, createEnvelope(agent.keys, { to: u.supplier, type: MT.close, body: { agreement: id, reading: r as unknown as Json } }), MT.close);
+  const res = await request(agent.reach(u.supplier, u.url, id), agent.keys, createEnvelope(agent.keys, { to: u.supplier, type: MT.close, body: { agreement: id, reading: r as unknown as Json } }), MT.close);
   const act = res.body as unknown as { debt: number; unpaid: number; reading: Reading; tariff: Json };
   update(agent, id, x => ({ ...x, ended: true })); arm(agent, id);
   // the debt is by the regulated tariff in force now (the supplier presents it in the act)

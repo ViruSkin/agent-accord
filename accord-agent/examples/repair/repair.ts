@@ -1,7 +1,7 @@
 // Repair of belongings and dry cleaning at the client's agent (profile repair/v0, ADR 0108): a quote with a price limit, the item is handed over
 // only once the workshop has locked its value, the person decides on the price after inspection, and on "ready" the agent checks the sum
 // at once on the event and disputes it if it is wrong. Collected and satisfied — the workshop is paid at once; silent — after the deadline.
-import { request, createEnvelope, HttpChannel, type Did, type Json, type Quote, type HashId, type Fact, type MeetingToken, type ProximityLink, seatParts, withSeat } from 'accord-core';
+import { request, createEnvelope, type Did, type Json, type Quote, type HashId, type Fact, type MeetingToken, type ProximityLink, seatParts, withSeat } from 'accord-core';
 import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters, type DealEvent, type LineOpening } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, repairPlan, actHash, estimateHash, type Act, type Estimate, type QuoteTerms } from './profile.ts';
@@ -44,7 +44,7 @@ const termsOf = (agent: Agent, id: HashId) => {
 };
 async function ask<T>(agent: Agent, id: HashId, type: string): Promise<T> {
   const d = termsOf(agent, id);
-  return (await request(new HttpChannel(d.url), agent.keys, createEnvelope(agent.keys, { to: d.workshop, type, body: { agreement: id } }), type)).body as unknown as T;
+  return (await request(agent.reach(d.workshop, d.url, id), agent.keys, createEnvelope(agent.keys, { to: d.workshop, type, body: { agreement: id } }), type)).body as unknown as T;
 }
 const factOf = (agent: Agent, id: HashId, event: string, role: string) => (agent.party?.deal(id)?.facts ?? []).find(f => f.event === event && f.role === role);
 

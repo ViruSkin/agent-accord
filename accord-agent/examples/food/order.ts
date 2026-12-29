@@ -2,7 +2,7 @@
 // the courier, a composite order in one agreement — kitchens and courier; the payment is locked at once, one line per party.
 // Atomicity comes from confirmation: if not everyone confirms by the deadline, all the money comes back (spec 04 §Composite order).
 // The buyer confirms receipt of each bag by a meeting over the near channel, only for a bag of its own kitchen with its own items.
-import { unseal, seal, verifyCredentialBundle, request, createEnvelope, HttpChannel, type Did, type Json, type Quote, type HashId, type MeetingToken, type ProximityLink } from 'accord-core';
+import { unseal, seal, verifyCredentialBundle, request, createEnvelope, type Did, type Json, type Quote, type HashId, type MeetingToken, type ProximityLink } from 'accord-core';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, MAX_KITCHENS, FOOD_LICENSE, latePayout, foodPlan, kitchenRole, bagHash, committed,
   type Bag, type Item, type Geo, type FoodTiming, type KitchenQuoteTerms, type KitchenPrice, type CourierQuoteTerms, type Money } from './profile.ts';
@@ -80,7 +80,7 @@ export function isCommitted(agent: Agent, id: HashId): boolean {
 export async function bags(agent: Agent, id: HashId): Promise<(Bag | null)[]> {
   const a = agent.deals.agreement(id)!;
   const t = a.offer.terms as { courier_url: string };
-  const res = await request(new HttpChannel(t.courier_url), agent.keys, createEnvelope(agent.keys, { to: a.offer.roles.courier!, type: 'food.bags', body: { agreement: id } }), 'food.bags');
+  const res = await request(agent.reach(a.offer.roles.courier!, t.courier_url, id), agent.keys, createEnvelope(agent.keys, { to: a.offer.roles.courier!, type: 'food.bags', body: { agreement: id } }), 'food.bags');
   return (res.body as unknown as { bags: (Bag | null)[] }).bags;
 }
 /**
@@ -113,5 +113,5 @@ export async function tipCourier(agent: Agent, id: HashId, amount: Money) {
   const t = a.offer.terms as unknown as { courier_url: string; payment: { pay_to: Record<string, CourierQuoteTerms['pay_to']> } };
   const r = await agent.party!.wallet.send(t.payment.pay_to.courier!, amount.amount, amount.currency);
   if (!r.ok) throw new Error(`the transfer failed: ${r.error}`);
-  await request(new HttpChannel(t.courier_url), agent.keys, createEnvelope(agent.keys, { to: a.offer.roles.courier!, type: 'food.tip', body: { agreement: id, amount: amount as unknown as Json } }), 'food.tip');
+  await request(agent.reach(a.offer.roles.courier!, t.courier_url, id), agent.keys, createEnvelope(agent.keys, { to: a.offer.roles.courier!, type: 'food.tip', body: { agreement: id, amount: amount as unknown as Json } }), 'food.tip');
 }

@@ -4,7 +4,7 @@
 import { factBy } from '../../../accord-chain/src/index.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { unseal, request, createEnvelope, HttpChannel, fetchLog, holderProofFromQr, decryptWithKey, isKeyed, type Did, type Json, type HashId, type HeldDocument, type Quote, writeJson } from 'accord-core';
+import { unseal, request, createEnvelope, fetchLog, holderProofFromQr, decryptWithKey, isKeyed, type Did, type Json, type HashId, type HeldDocument, type Quote, writeJson } from 'accord-core';
 import type { OnBehalf } from '../../src/device.ts';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, ACCESS_TYPE, MT_PLAY, MT_KEY, mediaPlan, type MediaQuoteTerms, type AccessFields, type Money } from './profile.ts';
@@ -106,7 +106,7 @@ async function renew(agent: Agent, service: Did) {
   if (!s?.active) return;
   if (Date.parse(s.until) - Date.now() > RENEW_EARLY_MS) { arm(agent, service); return; }   // too early — the period is still running
   try {
-    const r = await purchase(agent, s.service, { plan: s.plan }, { chain: s.chain, after: s.until, maxPrice: s.max });
+    const r = await purchase(agent, { ...s.service, url: await agent.at(s.service.did, s.service.url) }, { plan: s.plan }, { chain: s.chain, after: s.until, maxPrice: s.max });
     const all = subs(agent); all[service]!.until = fieldsOf(r.access).until; saveSubs(agent, all);
     arm(agent, service);
   } catch (e) {
@@ -125,7 +125,7 @@ export async function play(agent: Agent, svc: Service, item: string): Promise<{ 
   let last = 'no valid access';
   for (const h of accessNow(agent)) {
     try {
-      const res = await request(new HttpChannel(svc.url), agent.keys, createEnvelope(agent.keys, { to: svc.did, type: MT_PLAY, body: { item, proof: holderProofFromQr(agent.holderCode(h.document.id, agent.did)) as unknown as Json } }), MT_PLAY);
+      const res = await request(agent.reach(svc.did, svc.url), agent.keys, createEnvelope(agent.keys, { to: svc.did, type: MT_PLAY, body: { item, proof: holderProofFromQr(agent.holderCode(h.document.id, agent.did)) as unknown as Json } }), MT_PLAY);
       return res.body as { title: string; content: string };
     } catch (e) { last = (e as Error).message; }
   }
@@ -136,14 +136,14 @@ export async function play(agent: Agent, svc: Service, item: string): Promise<{ 
 export async function readPosts(agent: Agent, svc: Service): Promise<{ at: string; text: string | null }[]> {
   const kf = join(agent.dir, 'media-keys.json');
   const keys = existsSync(kf) ? JSON.parse(readFileSync(kf, 'utf8')) as Record<string, string> : {};
-  const { records } = await fetchLog(new HttpChannel(svc.url), agent.keys, svc.did);
+  const { records } = await fetchLog(agent.reach(svc.did, svc.url), agent.keys, svc.did);
   const out: { at: string; text: string | null }[] = [];
   for (const r of records.filter(x => x.type === 'media.post')) {
     const b = r.body as { epoch: number; at: string; body: unknown };
     const kid = `${svc.did}#${b.epoch}`;
     if (!keys[kid]) for (const h of agent.documents.list(ACCESS_TYPE).filter(x => fieldsOf(x).kind === 'subscription')) {
       try {
-        const res = await request(new HttpChannel(svc.url), agent.keys, createEnvelope(agent.keys, { to: svc.did, type: MT_KEY, body: { epoch: b.epoch, proof: holderProofFromQr(agent.holderCode(h.document.id, agent.did)) as unknown as Json } }), MT_KEY);
+        const res = await request(agent.reach(svc.did, svc.url), agent.keys, createEnvelope(agent.keys, { to: svc.did, type: MT_KEY, body: { epoch: b.epoch, proof: holderProofFromQr(agent.holderCode(h.document.id, agent.did)) as unknown as Json } }), MT_KEY);
         keys[kid] = ((await agent.unsealForHolder((res.body as { key: unknown }).key, h.document.holder)) as { key: string }).key;
         writeJson(kf, keys);
         break;

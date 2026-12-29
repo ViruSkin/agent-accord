@@ -25,7 +25,7 @@ export interface MotionView extends PurseMotionText { id: string; by: Did; close
 interface Saved {
   motions?: Record<string, SavedMotion>;
   budgets?: Record<string, BudgetConsent>;
-  /** Purchases of devices and representatives the members know about from us; over — with the key, after the deal. */ shared?: Record<string, 'open' | 'over'>;
+  /** Purchases of devices and representatives the members know about from us; held — some of them have the key; over — all who decide have it, after the deal. */ shared?: Record<string, 'open' | 'held' | 'over'>;
   url: string | null; urls: Record<string, string>; purses: Record<string, SavedPurse>;
   forming: Record<string, Forming>; /** Invitations we accepted: what exactly we agreed to. */ accepted: Record<string, PurseCharter>;
   questions: SavedQuestion[]; outbox: Outgoing[];
@@ -95,7 +95,7 @@ export class Purses {
       for (const p of Object.values(this.s.purses)) for (const e of p.entries) if (e.escrow === escrow && !e.outcome) { e.outcome = (closure as { refunded?: boolean } | null)?.refunded ? 'returned' : 'done'; this.changed(); }
     };
     party.purseFor = async o => { const d = this.s.deals[o.escrow]; return d ? { id: d.purse, call: await this.spending(d.purse, { amount: o.amount, currency: o.currency }, d.title, o.escrow) } : null; };
-    party.on(e => { if (e.kind === 'closed') { closed(e.escrow, e.change.closure); const d = this.agent.onBehalf.get(e.escrow); if (d) this.share(d, true); } });
+    party.on(e => { if (e.kind === 'closed') closed(e.escrow, e.change.closure); const d = this.agent.onBehalf.get(e.escrow); if (d) this.share(d, e.kind === 'closed'); });
     this.unshare?.(); this.unshare = this.agent.onBehalf.on(d => this.share(d));
     for (const d of this.agent.onBehalf.list()) this.share(d);
     party.client.on(e => {
@@ -531,18 +531,21 @@ export class Purses {
   // ---------- what a common device has bought (ADR 0150) ----------
   private ofOwner(owner: string | undefined): string | undefined { return Object.entries(this.s.purses).find(([id, p]) => !p.left && this.net().purseWallet(id).address.owner === owner)?.[0]; }
   /**
-   * We were told of a deal paid with the purse's money: every member sees it. When it is over, those who decide in the purse also get the key of the buyer's
-   * role: with it any of them returns the goods or makes a claim. Not earlier: in an open deal the key could cancel or accept the order.
+   * We were told of a deal paid with the purse's money: every member sees it. Those who decide in the purse also get the key of the buyer's role and act for the
+   * purse with it: at once — whoever could have paid this sum alone by the rules, for in an open deal the key can cancel or accept the order (ADR 0154); the others
+   * when it is over, to return the goods or make a claim.
    */
   private share(d: DealForUs, closed = false): void {
     if (d.purse || d.claim) return;
     const id = this.ofOwner(this.agent.backTo(d.id).owner), was = this.s.shared?.[d.id], over = closed || this.agent.isOver(d.id);
-    if (!id || was === 'over' || (was && !over)) return;
-    const c = this.s.purses[this.current(id)]!.charter, { agreement, opened, urls, key } = d, deal = { agreement, opened, urls };
-    const decide = over && key && !isAssembly(c.change) ? c.change.of : [];
-    (this.s.shared ??= {})[d.id] = over ? 'over' : 'open';
-    this.tell(decide, { t: 'bought', purse: id, deal: { ...deal, key: key! } });
-    if (!was) this.tell(c.members.map(m => m.did).filter(x => !decide.includes(x)), { t: 'bought', purse: id, deal });
+    if (!id || was === 'over' || (was === 'held' && !over)) return;
+    const c = this.s.purses[this.current(id)]!.charter, { agreement, opened, urls, key } = d, deal = { agreement, opened, urls }, sum = this.net().putIn(d.id);
+    const alone = (who: Did) => !!sum && c.rules.some(r => r.votes === 1 && !r.only && r.of.includes(who) && (!r.max || (r.max.currency === sum.currency && r.max.amount >= sum.amount)));
+    const holders = !key || isAssembly(c.change) ? [] : over ? c.change.of : c.change.of.filter(alone);
+    if (was && !holders.length && !over) return;
+    (this.s.shared ??= {})[d.id] = over ? 'over' : holders.length ? 'held' : 'open';
+    this.tell(holders, { t: 'bought', purse: id, deal: { ...deal, key: key! } });
+    if (!was) this.tell(c.members.map(m => m.did).filter(x => !holders.includes(x)), { t: 'bought', purse: id, deal });
   }
   /** Our claim about a purchase paid by the purse: the others must not make a second one. */
   async claimed(claim: HashId): Promise<void> {
