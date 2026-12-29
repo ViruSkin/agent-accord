@@ -192,6 +192,8 @@ them has accepted. Counterparties need nothing new.
   or say that there is none. `withdrawn` — the question is no longer needed. The person's own agent votes for what they themselves ask.
 - **The account book.** `entry { entry, openings?, agreement? }` — who put in or spent how much and on what; `openings` let the others claim refunds.
   `agreement` is the signed agreement of the deal: an agent takes the parties and in whose name it was concluded from it, never from the sender's words.
+- **A claim paid by the purse** (ADR 0151). The purse MAY pay the arbiter's fee only for a claim about a deal whose address is the purse's. `agreement` in `ask` and `entry` is then the claim: it has only its
+  author's signature, and an agent MUST check it as in section 06 §Claim and MUST show the person which deal it is about and whether the ruled money comes to the purse. A rule with `only` does not cover it.
 - **What was bought for the purse** (ADR 0150). `bought { purse, deal }`, `deal` as in `power.deal` (section 04): a member who is told of a deal paid with the purse's money MUST pass it on to the others at once
   without `key`; when the deal is over, also with `key` to those in `change.of`. A claim about such a purchase is told in the same way. The receiver MUST check that the deal is signed by all, names the sender
   as the principal (for a claim — as the claimant), that its address is the purse's and that the key is the one of the role.

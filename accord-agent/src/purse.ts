@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { AccordError, HttpChannel, atTime, budgetRound, canonicalString, charterDraft, charterErrors, charterWithout, chooseSpending, createEnvelope, fromB64u, hashId, isAssembly, isDid, isSealed, leavingShare, readJson,
   replyTo, request, seal, toB64u, unseal, verifyAgreement, verifyBytes, writeJson, MT_PURSE, type Agreement, type Channel, type Did, type Json, type MessageHandler, type PurseAsk, type PurseAskAct, type PurseBudget, type PurseWinding, type PurseCharter,
   type HashId, type PurseEntry, type PurseMember, type PurseMessage, type PurseMoney, type PurseMotionText } from 'accord-core';
-import { Party, Wallet, payCm, purseLimitCm, purseVoteBytes, type LineOpening, type PayOpening, type PlanPublic, type PurseCall, type PurseLimit, type PurseMotion, type PurseState, type PurseTerms, type PurseVote, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { Party, Wallet, checkClaim, isClaim, payCm, purseLimitCm, purseVoteBytes, type LineOpening, type PayOpening, type PlanPublic, type PurseCall, type PurseLimit, type PurseMotion, type PurseState, type PurseTerms, type PurseVote, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import type { Agent } from './agent.ts';
 import type { DealForUs } from './on-behalf.ts';
 
@@ -193,7 +193,7 @@ export class Purses {
         const p = this.s.purses[m.purse], e = m.entry;
         if (!p || e?.by !== from || !p.charter.members.some(x => x.did === from) || p.entries.some(x => x.id === e.id)) return;
         const { deal: _claimed, ...said } = e;
-        p.entries.push(e.escrow ? { ...said, deal: this.shown(m.agreement, e.escrow) } : said);
+        p.entries.push(e.escrow ? { ...said, deal: this.shown(m.agreement, e.escrow, m.purse) } : said);
         if (e.escrow && Array.isArray(m.openings)) this.net().knowOpenings(e.escrow, m.openings as unknown as LineOpening[]);
         return this.changed();
       }
@@ -373,7 +373,7 @@ export class Purses {
     const p = this.s.purses[id]!;
     if (p.entries.some(e => e.id === entry.id)) return;
     const agreement = entry.escrow ? this.agent.deals.agreement(entry.escrow as never) : null;
-    p.entries.push(agreement ? { ...entry, deal: this.dealOf(agreement as unknown as Json, { escrow: entry.escrow! }, []) } : entry); this.changed();
+    p.entries.push(agreement ? { ...entry, deal: this.dealOf(agreement as unknown as Json, { escrow: entry.escrow! }, [], id) } : entry); this.changed();
     this.tell(p.charter.members.map(m => m.did), { t: 'entry', purse: id, entry, ...(agreement ? { agreement: agreement as unknown as Json } : {}), ...(openings ? { openings: openings as unknown as Json } : {}) });
   }
   private entry(kind: PurseEntry['kind'], title: string, m: PurseMoney, cms: string[], escrow?: string): PurseEntry { return { id: rid(), at: new Date().toISOString(), by: this.agent.did, kind, title, amount: m.amount, currency: m.currency, cms, ...(escrow ? { escrow } : {}) }; }
@@ -399,7 +399,8 @@ export class Purses {
     const have = this.balance(id, m.currency);
     if (have < m.amount) throw new Error(`in the purse: ${money({ amount: have, currency: m.currency })}, needed: ${money(m)}`);
     const free = (i: number) => { const per = p.charter.rules[i]!.per; return !per || (st.used[String(i)] ?? []).filter(t => t > Date.now() - per.ms).length < per.count; };
-    const party = escrow ? Object.values(this.agent.deals.agreement(escrow as never)?.offer.roles ?? {}) : [];
+    // money set aside for a deal with somebody does not pay for a claim against them
+    const about = escrow ? this.agent.deals.agreement(escrow as never)?.offer : undefined, party = about && !isClaim(about) ? Object.values(about.roles) : [];
     const c = chooseSpending(p.charter, this.agent.did, m, i => free(i) && (!p.charter.rules[i]!.only || party.includes(p.charter.rules[i]!.only!)));
     if (!c) throw new Error('no rule of the purse allows this now');
     const rule = p.charter.rules[c.rule]!, need = purseTerms(p.charter).rules[c.rule]!;
@@ -461,7 +462,7 @@ export class Purses {
       } else if (act?.act === 'lock') {
         const lines = x.lines as unknown as LineOpening[], cms = (act.line_cm ?? []).filter((_, i) => act.line_index![i] !== 99);
         if (!Array.isArray(lines) || lines.length !== cms.length || !lines.every((l, i) => l.cm === cms[i] && l.escrow === act.escrow && l.payer.owner === w.address.owner && l.currency === lines[0]!.currency && Wallet.checkOpening(l, cms[i]!))) throw new Error('the lines are not the ones described');
-        out.push({ lock: money({ amount: lines.reduce((s, l) => s + l.cap, 0), currency: lines[0]!.currency }), ...this.dealOf(a.agreement, act, lines) });
+        out.push({ lock: money({ amount: lines.reduce((s, l) => s + l.cap, 0), currency: lines[0]!.currency }), ...this.dealOf(a.agreement, act, lines, a.purse) });
       } else if (act?.act === 'change') {
         const c = x.charter;
         if (a.kind === 'leave' ? !c || !same(purseAct(this.windUp(next, c)), x.act) : !c || charterErrors(c).length || !same(purseAct(purseTerms(c)), x.act)) throw new Error('the change is not the one described');
@@ -472,18 +473,21 @@ export class Purses {
     return out;
   }
   /** The deal behind a payment: signed by both sides, with this plan and these recipients — or only the words of the one who asks. */
-  private dealOf(raw: Json | undefined, act: { escrow?: string; terms?: string }, lines: LineOpening[]): Record<string, Json> {
+  private dealOf(raw: Json | undefined, act: { escrow?: string; terms?: string }, lines: LineOpening[], purse: string): Record<string, Json> {
     if (!raw) return { deal: 'no agreement was shown: only the words of the one who asks' };
-    const v = verifyAgreement(raw as unknown as Agreement);
-    if (!v.ok || !v.complete || v.id !== act.escrow) throw new Error('the agreement shown is not of this deal');
+    // a claim is signed only by its author (spec 06 §Claim): it is checked by the first deal
+    const claim = isClaim((raw as unknown as Agreement).offer) ? checkClaim(raw) : null, a = claim ? null : verifyAgreement(raw as unknown as Agreement);
+    const v = claim ?? (a?.ok && a.complete ? a : null);
+    if (!v || v.id !== act.escrow) throw new Error('the agreement shown is not of this deal');
     const pay = (v.offer.terms as { payment?: { plan: PlanPublic; keys: Record<string, Did>; pay_to?: Record<string, ShieldedAddress> } } | null)?.payment;
     if (!pay || (act.terms && hashId({ plan: pay.plan, keys: pay.keys } as unknown as Json) !== act.terms)) throw new Error('the agreement has another payment plan');
     if (act.terms && lines.some(l => { const to = pay.pay_to?.[pay.plan.payouts[l.index]?.to ?? '']; return to && to.owner !== l.recipient.owner; })) throw new Error('the money does not go to the parties of the agreement');
-    return { deal: v.offer.profile, parties: Object.fromEntries(Object.entries(v.offer.roles)) as unknown as Json,
+    const to = claim?.terms.payment.pay_to.claimant?.owner, known = to !== undefined ? this.idOf(to) : null;
+    return { deal: v.offer.profile, ...(claim ? { claim_about: claim.about, ruled_money_goes_to: known && known === this.current(purse) ? 'this purse' : 'an address that is not known as this purse\'s' } : {}), parties: Object.fromEntries(Object.entries(v.offer.roles)) as unknown as Json,
       ...(v.offer.principals ? { in_the_name_of: Object.fromEntries(Object.entries(v.offer.principals).map(([role, x]) => [role, x.principal])) as unknown as Json } : {}) };
   }
   /** For the account book: an agreement that does not check is as good as none. */
-  private shown(raw: Json | undefined, escrow: string): Json { try { return this.dealOf(raw, { escrow }, []); } catch (e) { return { deal: (e as Error).message }; } }
+  private shown(raw: Json | undefined, escrow: string, purse: string): Json { try { return this.dealOf(raw, { escrow }, [], purse); } catch (e) { return { deal: (e as Error).message }; } }
   private async asked(from: Did, m: Extract<PurseMessage, { t: 'ask' }>) {
     const a = m.ask, p = this.get(a?.purse);
     if (!p.charter.members.some(x => x.did === from) || !Array.isArray(a.acts) || !a.acts.length) throw new AccordError('forbidden', 'the question is not from a member');

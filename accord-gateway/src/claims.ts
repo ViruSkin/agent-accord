@@ -43,12 +43,15 @@ export function claimTools(gw: Gateway): Tool[] {
     description: 'The deal is closed, but the other side does not keep what it promised in it (does not accept a return, does not honour a warranty): a claim to an arbiter from that deal; the other side\'s consent is not needed. While a deal is open, open a dispute in it instead. The person pays the arbiter\'s fee; it can be made a part of the amount. If the purchase was paid from a principal\'s allowance, what is ruled goes to the principal, and from_allowance pays the fee from it too. Called again for the same deal, it goes on with a claim that was interrupted.',
     input: z.object({ agreement: z.string(), role: z.string().describe('the other side\'s role in the deal, see accord_deals'),
       amount: z.number().int().positive().describe('how much to ask for, in minor units'), statement: z.string().min(1).describe('what was promised and what happened, in the person\'s words'),
-      from_allowance: z.string().optional().describe('pay the arbiter\'s fee from this allowance of the principal the purchase was for (accord_powers)') }),
+      from_allowance: z.string().optional().describe('pay the arbiter\'s fee from this allowance of the principal the purchase was for (accord_powers)'),
+      from_purse: z.boolean().optional().describe('the purchase was paid from a joint purse: pay the arbiter\'s fee from it too, by its rules; other members may have to agree') }),
     async run(x) {
       const id = String(x.agreement) as HashId, role = String(x.role), amount = Number(x.amount), statement = String(x.statement);
       const held = x.from_allowance ? a.allowancesHeld().find(h => h.escrow === x.from_allowance) : undefined;
       if (x.from_allowance && !held?.principal) throw new Error('there is no such allowance from a principal');
-      const from = held ? { principal: held.principal!, allowance: held.escrow } : undefined;
+      const purse = x.from_purse ? a.purses.idOf(a.backTo(id).owner) : null;
+      if (x.from_purse && (!purse || held)) throw new Error(held ? 'either from_allowance or from_purse' : 'this purchase was not paid from a joint purse of the person');
+      const from = purse ? { purse } : held ? { principal: held.principal!, allowance: held.escrow } : undefined;
       const deal = a.agreementOf(id);
       if (isClaim(deal.offer)) throw new Error('this is a claim itself: its ruling is final');
       if (!a.isOver(id)) throw new Error('the deal is still open: open a dispute in it');
@@ -67,7 +70,7 @@ export function claimTools(gw: Gateway): Tool[] {
       }
       const { currency } = (deal.offer.terms as unknown as { payment: { currency: string } }).payment, fee = seat.fee.amount, url = a.deals.urlOf(id, to) ?? a.onBehalf.get(id)?.urls[to];
       return askHuman(gw, `Claim ${amount / 100} ${currency} from ${gw.who(to)}; the arbiter's fee is ${fee / 100} ${currency}`,
-        { agreement: id, against: gw.who(to), amount, currency, arbiter_fee: fee, statement, ...paidTo(gw, id), ...(from ? { fee_from_allowance: from.allowance } : {}), ...(url ? {} : { note: 'the address of the other side is not known: the arbiter cannot tell it about the claim' }) }, async () => {
+        { agreement: id, against: gw.who(to), amount, currency, arbiter_fee: fee, statement, ...paidTo(gw, id), ...(purse ? { fee_from: `the joint purse "${a.purses.charter(purse).name}"` } : held ? { fee_from_allowance: held.escrow } : {}), ...(url ? {} : { note: 'the address of the other side is not known: the arbiter cannot tell it about the claim' }) }, async () => {
           const r = await fileClaim(a, { deal: id, role, amount, statement, ...(url ? { url } : {}), ...(from ? { from } : {}) });
           return { claim: r.id, case: r.case.status, next: NEXT };
         });

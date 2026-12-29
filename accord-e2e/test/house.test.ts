@@ -105,7 +105,7 @@ describe('the common house', () => {
     expect(c.members.map(x => x.name).sort()).toEqual(['Ann', 'Bob', 'Dan']);
     expect((c.change as { weights: Record<string, number> }).weights[dan.did]).toBe(25);
     const mo = await dan.purses.motion(id, { title: 'Quiet hours after ten' });
-    await answer(ann, 'Quiet hours'); 
+    await answer(bob, 'Quiet hours');                                         // ann may have used up her operations of this minute
     expect(await decided(dan, mo)).toBe('adopted');
   });
 });

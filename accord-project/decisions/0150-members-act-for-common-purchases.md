@@ -20,7 +20,7 @@ member could return the goods or complain: the deal names them and nobody else.
 ## Consequences
 - The same goes for a representative who buys with an allowance out of a joint purse.
 - What members buy themselves is as before: the others see the sum and the parties, not the goods.
-- The arbiter's fee is paid by the member who complains, from their own money.
+- The arbiter's fee is paid by the member who complains, from their own money. *(Since [0151](0151-purse-pays-for-its-claim.md) it can be paid from the purse.)*
 - If the agent of the member who connected the device is offline when the deal ends, the others get the key when it is back.
 - In a purse decided by an assembly (0130) nobody gets the key: only the member who connected the device acts.
 - Whoever joins the purse later does not see earlier purchases of devices.
