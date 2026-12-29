@@ -80,7 +80,7 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
 
   // an arbiter is required in property deals: a stake in the network, accreditation
   accreditor.setConfig({ chain, arbiter_min_stake: { amount: 100_000, currency: CUR } });
-  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Property Arbitration Court', tariff: { currency: CUR, brackets: [{ upto: 100_000, fee: 2_000 }, { upto: 1_000_000, fee: 20_000 }, { upto: null, fee: 50_000 }] } });
+  const arbiter = await Arbiter.init(d('arbiter'), { dispute_answer_ms: 0, name: 'Property Arbitration Court', tariff: { currency: CUR, brackets: [{ upto: 100_000, fee: 2_000 }, { upto: 1_000_000, fee: 20_000 }, { upto: null, fee: 50_000 }] } });
   const ars = arbiterServe(arbiter, 0); stops.push(ars);
   arbiter.node.setConfig({ public_url: url(ars) });
   parties.push(await arbiter.node.connectChain(chain));

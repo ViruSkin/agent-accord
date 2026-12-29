@@ -105,7 +105,7 @@ export async function startStocksWorld(o: { dir: string; assets: string[]; tax_b
   };
 
   accreditor.setConfig({ chain, arbiter_min_stake: { amount: 100_000, currency: CUR } });
-  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Securities Arbitration Court', tariff: { currency: CUR, brackets: [{ upto: null, fee: 1_000 }] } });
+  const arbiter = await Arbiter.init(d('arbiter'), { dispute_answer_ms: 0, name: 'Securities Arbitration Court', tariff: { currency: CUR, brackets: [{ upto: null, fee: 1_000 }] } });
   const ars = arbiterServe(arbiter, 0); stops.push(ars);
   arbiter.node.setConfig({ public_url: url(ars) });
   parties.push(await arbiter.node.connectChain(chain));
