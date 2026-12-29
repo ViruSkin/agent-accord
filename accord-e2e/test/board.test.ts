@@ -243,13 +243,19 @@ describe('classifieds board', () => {
     const move = (body: object) => request(new HttpChannel(drawn.url!), liar, createEnvelope(liar, { to: arb.did, type: MT_MOVED, body: body as Json }), MT_MOVED);
     expect((await move({ url: buyer.url, quotes: [...quotes, '../../keys', 'A'.repeat(22)] })).body).toEqual({ known: 1 });
     await expect(move({ url: 'file:///etc/passwd', quotes })).rejects.toThrow('url');
-    expect(arb.case(c.id)!.claim!.told).toBeNull();
+    const waits = arb.case(c.id)!.claim!, DAY = 86_400_000;
+    expect(waits.told).toBeNull();
+    expect((Date.parse(waits.answer_until) - Date.now()) / DAY).toBeCloseTo(14, 1);          // so long the arbiter tries to reach the seller
+    await expect(arb.rule(c.id, { amounts: { claimant: 10_000 }, reason: 'silent' })).rejects.toThrow('may answer until');
 
     seller.gw = await Gateway.open(dir);
     seller.srv = await startGateway(seller.gw, { port: 0, chain: w.chain, spheres: [boardSphere({ chain: w.chain })] });
     seller.url = seller.srv.url;
     expect(seller.url).not.toBe(old);
     let seq = 0; for (;;) { const e = await seller.gw.nextEvent(seq); seq = e.seq; if (e.kind === 'claim.received') { expect(e.data).toMatchObject({ claim: c.id, state: 'to_answer' }); break; } }
+    // and the time for the answer runs from now, not from when the claim was made
+    expect((Date.parse(seller.gw.agent.claims.get(c.id)!.answer_until) - Date.now()) / DAY).toBeCloseTo(3, 1);
+    await seller.gw.agent.whereabouts.at(seller.url);
     expect(seller.gw.agent.whereabouts.pending()).not.toContain(arb.did);
   });
 

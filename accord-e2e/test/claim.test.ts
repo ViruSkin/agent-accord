@@ -69,7 +69,7 @@ describe('a claim after a closed deal', () => {
     const { id, price } = await purchase();
     await receive(id);
     const arb = w.arbiters[0]!.a;
-    writeJson(join(arb.node.dir, 'arbiter.json'), { ...arb.config(), answer_ms: 1 });
+    writeJson(join(arb.node.dir, 'arbiter.json'), { ...arb.config(), answer_ms: 1, reach_ms: 0 });
     const c = await fileClaim(w.agent, { deal: id, role: 'seller', amount: price, statement: 'no answer to a return', url: 'http://127.0.0.1:9' });   // the shop cannot be reached
     expect((await pursueClaim(w.agent, c.id)).agreement).toBe(c.id);          // asked again — the same case
     await arb.rule(c.id, { amounts: { claimant: price }, reason: 'the shop has not kept its rules' });
