@@ -118,7 +118,7 @@ Older clients (2025) also work.
   - money (ADR 0102): `accord_money` — the wallet and the bank account; `accord_bank_set` — the issuing bank where the person has an account (from
     then on whatever is missing for a payment is minted from the account automatically), `accord_bank_fund` — top up the wallet from the account, `accord_cash_out` —
     cash out to the account. The person confirms setting the bank, topping up and cashing out;
-  - `accord_claim` — a claim after a deal is closed (ADR 0138, 0139): to an arbiter of that deal, the person confirms the sum, the words and the fee; `from_allowance` — the fee from the allowance of the principal who paid (ADR 0147);
+  - `accord_claim` — a claim after a deal is closed (ADR 0138, 0139): to an arbiter of that deal, the person confirms the sum, the words and the fee; `from_allowance` — the fee from the allowance of the principal who paid (ADR 0147), `from_purse` — from the joint purse that paid (ADR 0151);
   - `accord_purchases_for_me` — what representatives and devices have bought with the person's money, and what nobody has told about (ADR 0148); the event is
     `purchase.for_you`. The person can return it or complain by themselves. What a common device has bought from a joint purse is seen by all
     its members (ADR 0150), also in `accord_purses`;
