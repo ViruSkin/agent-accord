@@ -3,7 +3,7 @@
 // the near channel under this bag (delivered_k). Only the courier sees the address.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, unseal, AccordError, replyTo, request, createEnvelope, HttpChannel, type Did, type Json, type HashId, type MessageHandler, type ProximityLink, type TrustView, writeJson } from 'accord-core';
+import { seal, unseal, AccordError, replyTo, request, createEnvelope, type Did, type Json, type HashId, type MessageHandler, type ProximityLink, type TrustView, writeJson } from 'accord-core';
 import type { DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -98,7 +98,7 @@ export class Courier {
     const f = this.dealFile(id);
     if (!d || !f) throw new Error('no such order');
     const offer = d.agreement.offer, role = kitchenRole(k), url = (offer.terms as { kitchen_urls: Record<string, string> }).kitchen_urls[role]!;
-    const res = await request(new HttpChannel(url), this.node.keys, createEnvelope(this.node.keys, { to: offer.roles[role]!, type: 'food.bag', body: { agreement: id } }), 'food.bag');
+    const res = await request(this.node.reach(offer.roles[role]!, url, id), this.node.keys, createEnvelope(this.node.keys, { to: offer.roles[role]!, type: 'food.bag', body: { agreement: id } }), 'food.bag');
     const bag = (res.body as unknown as { bag: Bag }).bag;
     if (bag.part !== k || bag.kitchen !== offer.roles[role]) throw new Error('the bag is from another kitchen');
     const r = await this.node.fact(id, ev('picked', k), { about: bagHash(bag) }, 'courier');

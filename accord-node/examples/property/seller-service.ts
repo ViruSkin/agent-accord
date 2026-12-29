@@ -201,7 +201,7 @@ export class Seller {
 
   /** Application to the registry: the price on our line is fully locked — we ask to record the transfer. */
   async requestRegistration(id: HashId) {
-    const res = await request(new HttpChannel(this.opts.registry.url), this.node.keys, createEnvelope(this.node.keys, { to: this.opts.registry.did, type: 'property.register', body: { agreement: id } }), 'property.register');
+    const res = await request(this.node.reach(this.opts.registry.did, this.opts.registry.url, id), this.node.keys, createEnvelope(this.node.keys, { to: this.opts.registry.did, type: 'property.register', body: { agreement: id } }), 'property.register');
     this.save(id, { ...this.deal(id)!, requested: true });
     this.opts.log?.(`sale ${id}: application is with the registry`);
     return res.body as { accepted: boolean; term_ms: number };

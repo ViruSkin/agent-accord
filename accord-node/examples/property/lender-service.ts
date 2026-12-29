@@ -7,7 +7,7 @@
 // records the bank's pledge at the same registration; after it the credit is on the buyer — the item can be resold with a payoff.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, AUCTION_PROFILE, verifyQuote, selectDisclosures, request, createEnvelope, HttpChannel, type Did, type Json, type HashId, type Quote, writeJson, atTime, reconnectPause, withoutSeat } from 'accord-core';
+import { AccordError, AUCTION_PROFILE, verifyQuote, selectDisclosures, request, createEnvelope, type Did, type Json, type HashId, type Quote, writeJson, atTime, reconnectPause, withoutSeat } from 'accord-core';
 import { factBy, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import { nodeAuctioneer } from '../../src/auction.ts';
@@ -212,7 +212,7 @@ export class Lender {
     // by auction — the minimum price is at least the debt plus one unit: the owner's remainder and the debt to the bank are covered
     const price = 'price' in how ? how.price : Math.max(how.auction.min_price ?? 0, l.payoff.amount + 1);
     if (price <= l.payoff.amount) throw new Error('the price is below the debt — the sale would not cover the debt (outside the example)');
-    const res = await request(new HttpChannel(l.credit.registry_url), this.node.keys, createEnvelope(this.node.keys, { to: l.credit.registry, type: 'property.foreclose', body: { warrant } }), 'property.foreclose');
+    const res = await request(this.node.reach(l.credit.registry, l.credit.registry_url), this.node.keys, createEnvelope(this.node.keys, { to: l.credit.registry, type: 'property.foreclose', body: { warrant } }), 'property.foreclose');
     const body = res.body as { accepted?: boolean; statement?: Statement };
     if (!body.accepted || !body.statement) throw new Error('the registry did not accept the warrant');
     this.disarm(property);
@@ -276,7 +276,7 @@ export class Lender {
     if (l.sale?.auction) await this.auction.bought(l.sale.auction);
     if (l.sale?.requested === e.escrow) return;                          // the application is already submitted
     if (l.sale) this.save({ ...l, sale: { ...l.sale, requested: e.escrow } });
-    await request(new HttpChannel(l.credit.registry_url), this.node.keys, createEnvelope(this.node.keys, { to: l.credit.registry, type: 'property.register', body: { agreement: e.escrow } }), 'property.register');
+    await request(this.node.reach(l.credit.registry, l.credit.registry_url), this.node.keys, createEnvelope(this.node.keys, { to: l.credit.registry, type: 'property.register', body: { agreement: e.escrow } }), 'property.register');
   }
 
   /**
@@ -330,7 +330,7 @@ export class Lender {
   private async liftPledge(property: string, attempt = 0): Promise<void> {
     const l = this.loan(property), c = l?.credit;
     if (!l?.lifting || !c || this.stopped) return;
-    const err = await request(new HttpChannel(c.registry_url), this.node.keys, createEnvelope(this.node.keys, { to: c.registry, type: 'property.lift', body: { property, kind: 'pledge' } }), 'property.lift').then(() => null, e => e as Error);
+    const err = await request(this.node.reach(c.registry, c.registry_url), this.node.keys, createEnvelope(this.node.keys, { to: c.registry, type: 'property.lift', body: { property, kind: 'pledge' } }), 'property.lift').then(() => null, e => e as Error);
     // "no pledge" — it was lifted, only the answer was lost
     if (err && !/you have no pledge/.test(err.message)) {
       this.opts.log?.(`credit for ${property}: the pledge is not lifted yet: ${err.message}`);
