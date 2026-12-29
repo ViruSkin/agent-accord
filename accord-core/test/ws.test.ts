@@ -1,6 +1,6 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync, mkdirSync } from 'node:fs';
-import { closeOnSilence, subscribeStream, generateKeyPair, Log, MemoryLogStorage, FileLogStorage, serveParticipant, subscribeLog, type SignedRecord } from '../src/index.ts';
+import { keepTrying, closeOnSilence, subscribeStream, generateKeyPair, Log, MemoryLogStorage, FileLogStorage, serveParticipant, subscribeLog, type SignedRecord } from '../src/index.ts';
 
 const dir = new URL('../.test-data/ws/', import.meta.url).pathname;
 rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true });
@@ -134,5 +134,22 @@ describe('a held subscription', () => {
     closeOnSilence(ws, 200);
     await new Promise(r => { ws.onclose = r; });
     await srv.stop(true);
+  });
+});
+
+describe('keepTrying', () => {
+  const pause = () => 1;
+  test('again until it gets through; a hopeless error or stop() ends it', async () => {
+    let n = 0;
+    await new Promise<void>(done => { keepTrying(async () => { if (++n < 3) throw new Error('out of reach'); done(); }, { pause }); });
+    expect(n).toBe(3);
+
+    let refused = 0;
+    await keepTrying(async () => { refused++; throw new Error('no'); }, { pause, hopeless: () => true }).first;
+    let stopped = 0;
+    const k = keepTrying(async () => { stopped++; throw new Error('out of reach'); }, { pause: () => 5 });
+    await k.first; k.stop();
+    await new Promise(r => setTimeout(r, 30));
+    expect([refused, stopped]).toEqual([1, 1]);
   });
 });

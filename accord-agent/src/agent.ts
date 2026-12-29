@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  createKeyFile, loadKeyFile, rotateParticipantKeys, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, RT_REVIEW_HIDDEN, dealKeyBinding, generateKeyPair,
+  keepTrying, refusedByIndexer, readJson, createKeyFile, loadKeyFile, rotateParticipantKeys, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, RT_REVIEW_HIDDEN, dealKeyBinding, generateKeyPair,
   requestCredentialCopies, requestUserCredential, createPresentation, keyPairFromSeed, fromB64u, toB64u as b64u, type Envelope as CopyEnvelope, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, nextPageQuery, seamErrors, hitSortKey, compareHits, type SortValue,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, MT_INDEXER_FREE, MT_INDEXER_PASS_ISSUED, verifySearchPass, toHex, requestMeeting, answerMeeting, askMirror, keepMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
@@ -623,8 +623,25 @@ export class Agent {
     // the indexer must see the same journal we have (as Node.receive)
     const mine = await this.log.get(v.receipt.seq);
     if (!mine || recordId(mine) !== v.receipt.head) throw new Error('the indexer sees a different journal history');
+    writeJson(this.registrationsFile, { ...this.registrations(), [indexer]: { disclose } });
     return v.receipt;
   }
+  private get registrationsFile() { return join(this.dir, 'registrations.json'); }
+  /** Indexers that hold our records, and what of the passport was disclosed to each. */
+  registrations(): Record<Did, { disclose: string[] }> { return readJson<Record<Did, { disclose: string[] }>>(this.registrationsFile, {}); }
+  private introductions: { first: Promise<void>; stop(): void }[] = [];
+  /**
+   * We answer at this address now; called at every start (spec 03 §Registration and synchronization, ADR 0143): the indexers that hold our records are told,
+   * with the same claims as before, so that whoever finds a record reaches us. One out of reach is told when it is back.
+   */
+  async introduce(publicUrl: string): Promise<void> {
+    this.stopIntroducing();
+    const known = new Set(this.indexers().map(i => i.did));
+    this.introductions = (Object.entries(this.registrations()) as [Did, { disclose: string[] }][]).filter(([did]) => known.has(did))
+      .map(([did, r]) => keepTrying(() => this.registerAt(did, publicUrl, r.disclose), { hopeless: refusedByIndexer }));
+    await Promise.all(this.introductions.map(i => i.first));
+  }
+  stopIntroducing(): void { for (const i of this.introductions.splice(0)) i.stop(); }
 
   /** Connect to the Accord Network. Closure certificates of deals are saved automatically (for reviews). */
   async connectChain(o: { url: string; chain: string }): Promise<Party> {
@@ -763,7 +780,7 @@ export class Agent {
   }
   /** Close all subscriptions of the agent: the network, the own node list. */
   private mirrorKeepers = new Map<Did, { stop(): void }>();
-  close() { this.disconnectChain(); this.own?.stop(); this.closedSync?.stop(); this.closedSync = null; for (const k of this.mirrorKeepers.values()) k.stop(); this.mirrorKeepers.clear(); }
+  close() { this.stopIntroducing(); this.disconnectChain(); this.own?.stop(); this.closedSync?.stop(); this.closedSync = null; for (const k of this.mirrorKeepers.values()) k.stop(); this.mirrorKeepers.clear(); }
 
   // ---------- reviews and reputation ----------
 

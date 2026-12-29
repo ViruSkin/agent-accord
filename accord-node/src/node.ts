@@ -3,7 +3,7 @@ import { TaxBack } from './tax.ts';
 import { Claims } from './claims.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { rotateParticipantKeys,
+import { keepTrying, refusedByIndexer, rotateParticipantKeys,
   requestMeeting, answerMeeting as answerMeetingCore, type MeetingRequest, type MeetingDeal, type MeetingToken, type ProximityLink, askMirror, keepMirror, mirrorsOf, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester,
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
   validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, applyForCredential, awaitCredential as awaitVerifierDecision, type Envelope, rolesOf,
@@ -253,12 +253,19 @@ export class Node {
     await sub.ready.catch(() => {});
   }
 
-  /** At node start: introduce ourselves again to the indexers where the node is registered — they resubscribe to the journal. */
+  /**
+   * At node start: introduce ourselves again to the indexers where the node is registered — they resubscribe to the journal and learn our address, if it
+   * is new. One out of reach is told when it is back (ADR 0143). Resolves after the first attempts.
+   */
   async reconnectIndexers(disclose: string[] = ['organization']): Promise<void> {
-    for (const ix of this.indexers()) if (ix.registered_at) await this.register(ix.did, ix.disclose ?? disclose).catch(e => console.error(`indexer ${ix.did}: ${(e as Error).message}`));
+    for (const i of this.introductions.splice(0)) i.stop();
+    this.introductions = this.indexers().filter(ix => ix.registered_at).map(ix => keepTrying(() => this.register(ix.did, ix.disclose ?? disclose),
+      { hopeless: refusedByIndexer, onError: e => console.error(`indexer ${ix.did}: ${e.message}`) }));
+    await Promise.all(this.introductions.map(i => i.first));
   }
+  private introductions: { first: Promise<void>; stop(): void }[] = [];
 
-  stopIndexers(): void { for (const s of this.indexerSubs.values()) s.close(); this.indexerSubs.clear(); }
+  stopIndexers(): void { for (const i of this.introductions.splice(0)) i.stop(); for (const s of this.indexerSubs.values()) s.close(); this.indexerSubs.clear(); }
 
   private async receive(ix: IndexerState, env: { body: Json }): Promise<Receipt> {
     const v = verifyReceipt(env.body);

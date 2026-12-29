@@ -152,6 +152,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
   base = `http://${srv.hostname}:${srv.port}`;
   gw.url = base;
   gw.agent.whereabouts.at(base);
+  void gw.agent.introduce(base);
   const purses = o.chain ? watchPurses(gw) : null, will = o.chain ? watchWill(gw) : null, claims = o.chain ? watchClaims(gw) : null;
   if (o.chain) { gw.agent.purses.online(base); await gw.devices.start(); }
   return {
@@ -162,6 +163,6 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
     docUrl: `${base}/accord.md`,
     /** For the person only. Every reading gives a new link: it works once. */
     get confirmUrl() { return ownerLink(base, gw.ownerToken); },
-    stop(force?: boolean) { purses?.(); will?.(); claims?.(); gw.agent.whereabouts.stop(); void mcp.close(); gw.stop(); srv.stop(force); },
+    stop(force?: boolean) { purses?.(); will?.(); claims?.(); gw.agent.whereabouts.stop(); gw.agent.stopIntroducing(); void mcp.close(); gw.stop(); srv.stop(force); },
   };
 }

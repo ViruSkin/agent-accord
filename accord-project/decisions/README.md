@@ -160,3 +160,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0140. An organization notices a claim and answers it](0140-claims-noticed-by-organization.md) — accepted
 - [0141. A person learns of a claim against them and answers it](0141-claims-against-a-person.md) — accepted
 - [0142. A new address is told to the arbiters of one's deals](0142-new-address-for-arbiters.md) — accepted
+- [0143. A person's gateway tells the indexers its address at every start](0143-new-address-for-indexers.md) — accepted

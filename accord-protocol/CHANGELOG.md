@@ -27,6 +27,7 @@
 - Profile `travel/v0` (spec/domains/travel, ADR 0112): flights, trains, coaches — station calls, compensation steps, connections.
 - Profile `parcel/v0` (spec/domains/parcel, ADR 0113): parcels through several hands — message `parcel.act`, facts `passed`, `returned`, `ready`.
 - A side that has moved tells the arbiters of its deals its new address (spec 06 §Claim, ADR 0142): `arbiter.moved`.
+- On restart a person's gateway, too, introduces itself again to the indexers that hold its records, until it gets through (spec 03, ADR 0143).
 - One-time blind tokens (ADR 0114): spec 09 §One-time tokens.
 - hire/v0: a job board (ADR 0126) — anonymous candidate cards, invitations; record `jobs.rules`, messages `jobs.*`; the application field `card`. **Breaking:** schema `jobs` 0.2 —
   `requires` of a vacancy is a list `{ type, fields, match }`, a required `status`, new `employment` and `text`.

@@ -72,8 +72,9 @@ a size — the agent sees models and patterns, and the size is chosen later.
    `indexer.watch` subscription. If the history provably contradicts the known one, the subscription is closed, the participant
    is excluded from search, and a repeated registration gives the error `chain_mismatch`. A failure of the connection or a
    malformed answer is not such a proof: the indexer tries again.
-7. On restart the node introduces itself to the indexers again (`indexer.register`), and they
-   resubscribe from the head they hold.
+7. On restart a participant — a node or a person's gateway — SHOULD introduce itself again (`indexer.register`) to the indexers that hold
+   its records, with the claims it disclosed to them before. They take the new `url` and resubscribe from the head they hold. An indexer that is out
+   of reach is tried again after a growing pause; the refusals `forbidden` and `chain_mismatch` end the attempts (ADR 0143).
 8. **The author is offline.** If the subscription to a participant's journal broke off and the participant has mirrors
    (`accord.storage`, section 13), the indexer SHOULD immediately, on the disconnect event, subscribe to the journal
    through a mirror and continue from its own head: the storefront stays in search, and anything new that the mirror
