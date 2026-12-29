@@ -12,6 +12,9 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
                                            the tariff is brackets "up to amount:fee" (in minor units; an empty amount —
                                            no limit): one fee for the whole bracket, so it does not reveal the deal amount;
                                            each limit is at least twice the previous one; the loser pays
+                                           --answer-hours 72 — how long the sides may answer before a ruling
+  list --indexer <did>=<url> [--profile <profile> …] [--language en …] [--country TH] [--about <text>]
+                                           our listing at an indexer that takes arbiters: people find us there
   apply-accreditation --accreditor <did>=<url> --stake <amount> [--currency THB] --name <name>   (the stake is in the Accord Network from the node settings)
                                            a stake in the ledger in favor of the accreditor and an application for accreditation
   accreditation-wait                       wait for the accreditor's decision (it arrives by itself)
@@ -29,14 +32,14 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
                                            the rest is returned. The ledger pays out at once.
 `;
 const { values: o, positionals: [cmd, arg] } = parseArgs({ allowPositionals: true, options: {
-  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, name: { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' }, 
+  data: { type: 'string' }, indexer: { type: 'string' }, profile: { type: 'string', multiple: true }, language: { type: 'string', multiple: true }, country: { type: 'string' }, about: { type: 'string' }, 'answer-hours': { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, name: { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' }, 
   pay: { type: 'string' }, accreditor: { type: 'string' }, ledger: { type: 'string' }, stake: { type: 'string' }, reason: { type: 'string' }, unpaid: { type: 'boolean' }, forfeit: { type: 'string' }, bracket: { type: 'string', multiple: true }, currency: { type: 'string' } } });
 /** --bracket 100000:2000 → { upto: 100000, fee: 2000 }; --bracket :80000 → { upto: null, fee: 80000 }. */
 const bracket = (s: string) => { const [u, f] = s.split(':'); if (f === undefined || !/^\d+$/.test(f) || (u !== '' && !/^\d+$/.test(u!))) throw new Error(`--bracket <up to amount>:<fee>, got "${s}"`); return { upto: u === '' ? null : Number(u), fee: Number(f) }; };
 const dir = o.data ?? process.env.ACCORD_DATA ?? 'data';
 try {
   switch (cmd) {
-    case 'init': console.log(`arbiter created: ${(await Arbiter.init(dir, { public_url: o['public-url'] ?? null, ...(o.name ? { name: o.name } : {}), ...(o.bracket?.length ? { tariff: { currency: o.currency ?? 'RUB', brackets: o.bracket.map(bracket) } } : {}) })).did}`); break;
+    case 'init': console.log(`arbiter created: ${(await Arbiter.init(dir, { public_url: o['public-url'] ?? null, ...(o['answer-hours'] ? { answer_ms: Number(o['answer-hours']) * 3_600_000, dispute_answer_ms: Number(o['answer-hours']) * 3_600_000 } : {}), ...(o.name ? { name: o.name } : {}), ...(o.bracket?.length ? { tariff: { currency: o.currency ?? 'RUB', brackets: o.bracket.map(bracket) } } : {}) })).did}`); break;
     case 'apply-accreditation': {
       const pair = (s: string | undefined, what: string) => { if (!s?.includes('=')) throw new Error(what); return { did: s.slice(0, s.indexOf('=')) as never, url: s.slice(s.indexOf('=') + 1) }; };
       const acc = pair(o.accreditor, '--accreditor <did>=<url>');
@@ -47,6 +50,14 @@ try {
       const st = await a.applyForAccreditation({ accreditor: acc.did, url: acc.url, stake: Number(o.stake ?? 0), currency: o.currency ?? 'THB', name: o.name ?? 'Arbiter' });
       a.node.stopWatching();
       console.log(`application submitted: ${st.application_id}; stake of ${o.stake} ${o.currency ?? 'THB'} locked (transaction ${st.stake.id})`);
+      process.exit(0);
+    }
+    case 'list': {
+      if (!o.indexer?.includes('=')) throw new Error('--indexer <did>=<url>');
+      const a = await Arbiter.open(dir), i = o.indexer.indexOf('=');
+      await a.list(o.indexer.slice(0, i) as Did, o.indexer.slice(i + 1), { ...(o.profile?.length ? { profiles: o.profile } : {}), ...(o.language?.length ? { languages: o.language } : {}), ...(o.country ? { country: o.country } : {}), ...(o.about ? { about: o.about } : {}) });
+      a.node.stopWatching();
+      console.log('listed');
       process.exit(0);
     }
     case 'accreditation-wait': { console.log('waiting for the accreditor\'s decision…'); console.log(`decision: ${await (await Arbiter.open(dir)).awaitAccreditation()}`); process.exit(0); }
