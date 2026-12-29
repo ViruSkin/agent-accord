@@ -15,5 +15,6 @@ export function startServer(a: Arbiter, port: number, hostname = '127.0.0.1') {
   const b = a.behavior();
   const off = n.onEscrow(e => { void b.escrow?.(e); }, { replay: true });   // what happened while the service was off comes at startup
   a.resume();
-  return { ...srv, stop(force?: boolean) { w.close(); off(); n.stopWatching(); srv.stop(force); } };
+  const told = a.introduce();
+  return { ...srv, stop(force?: boolean) { w.close(); off(); told(); n.stopWatching(); srv.stop(force); } };
 }

@@ -15,6 +15,7 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
   apply-accreditation --accreditor <did>=<url> --stake <amount> [--currency THB] --name <name>   (the stake is in the Accord Network from the node settings)
                                            a stake in the ledger in favor of the accreditor and an application for accreditation
   accreditation-wait                       wait for the accreditor's decision (it arrives by itself)
+  address <url>                            a new address: takes effect when the service is started again (the accreditor is told)
   serve [--port 7800] [--host 127.0.0.1]
                                            quotes, receiving statements and evidence
   cases                                    cases
@@ -48,6 +49,13 @@ try {
       process.exit(0);
     }
     case 'accreditation-wait': { console.log('waiting for the accreditor\'s decision…'); console.log(`decision: ${await (await Arbiter.open(dir)).awaitAccreditation()}`); process.exit(0); }
+    case 'address': {
+      const u = new URL(arg ?? '');
+      if (!/^https?:$/.test(u.protocol)) throw new Error('an http(s) address is required');
+      (await Arbiter.open(dir)).node.setConfig({ public_url: u.href.replace(/\/$/, '') });
+      console.log('address saved: restart the service');
+      break;
+    }
     case 'serve': {
       const a = await Arbiter.open(dir);
       const c = a.node.config().chain;
