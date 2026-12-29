@@ -70,7 +70,7 @@ bun test
 - Finding arbiters through an indexer.
 
 ## Claims after a deal is closed
-A claim (ADR 0138) comes with the same `arbiter.dispute`. The arbiter tells the other side itself and waits for its answer (`answer_ms` in `arbiter.json`, three days by default).
+A claim (ADR 0138) comes with the same `arbiter.dispute`. The arbiter tells the other side itself and waits for its answer: three days from the delivery (`answer_ms` in `arbiter.json`); a claim that cannot be delivered waits for 14 days (`reach_ms`, ADR 0145).
 The ruling: `rule <claim-id> --pay claimant=<amount> --reason <text>`; whether the sum is secured by a deposit, the arbiter checks itself.
 
 ## License

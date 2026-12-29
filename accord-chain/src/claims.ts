@@ -59,7 +59,9 @@ export class ClaimsAgainstUs {
       if (c.respondent !== this.host.keys.did || !this.host.deal(c.about as HashId)) throw new AccordError('not_found', 'we have no such deal');
       if (typeof b!.answer_until !== 'string' || !Number.isFinite(Date.parse(b!.answer_until))) throw new AccordError('bad_request', 'answer_until');
       if (!party) throw new AccordError('unavailable', 'not connected to the Accord Network');
-      if (this.get(id)) return ok();
+      const known = this.get(id);
+      // our reply may have been lost: the arbiter tells us again, with a later deadline
+      if (known) { if (env.from === known.arbiter.did && Date.parse(b!.answer_until) > Date.parse(known.answer_until)) this.put({ ...known, answer_until: b!.answer_until }); return ok(); }
       // only the arbiter the network has drawn for this claim may bring it
       const arbiter = c.seat.candidates.find(x => x.did === env.from), e = await party.client.proven(['pescrow', id]) as unknown as { drawn?: Did } | null;
       if (!arbiter || e?.drawn !== arbiter.key) throw new AccordError('forbidden', 'the network has not drawn you for this claim');
