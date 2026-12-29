@@ -104,6 +104,9 @@ A side of a closed deal says that the other one does not keep what outlives the 
   this arbiter's quotes in those deals (no more than 500 in a message), with growing pauses until it gets through. The reply is `arbiter.moved { known }`, the number of quotes the arbiter has given. The
   arbiter MUST keep the address only for the sender's did and only under its own quotes, and a message with an earlier `created_at` MUST NOT replace a later one. For a claim the arbiter
   MUST prefer such an address of the respondent to `respondent_url`, and SHOULD deliver at once a claim that could not be delivered before. The address is not published.
+- **Asking for it** (ADR 0144). A side of a deal that does not find another side at the address it knows MAY ask the arbiters of the deal: `arbiter.where { quote, side }`, `quote` — the id of
+  this arbiter's quote in the deal, `side` — the did. The reply is `arbiter.where { url }`, `null` if that side has told nothing. The arbiter MUST answer only the one the quote was given to (`to`),
+  otherwise `not_found`. The one who asks MUST use the address only if the side itself answers at it with its signed card (section 10).
 - **The answer** — `arbiter.evidence`. The respondent MAY make a deposit for payout 1 (the claimed sum and the fee) and SHOULD attach the opening of its line sealed for the arbiter (`data.deposit`): from it the arbiter sees how much is secured.
 - **The ruling** has `amounts.claimant`. If it is above zero, `forfeit` is `["respondent"]`; if it is more than what is secured, also `unpaid: ["respondent"]`. The arbiter SHOULD add the fee to the sum if the claim is justified, and SHOULD refuse a claim about what has already been ruled on when it is shown the earlier closure.
 - What the ruling means for reputation — section 07 §Lost claims.

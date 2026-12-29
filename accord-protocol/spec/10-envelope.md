@@ -160,6 +160,7 @@ Spheres add their own types (with the sphere's prefix); the core does not know t
 | `accreditor.anchor` → `accreditor.anchor_value` | 09 | Reputation anchor by document: `{ sphere, blinded }` → `{ evaluated }`, blindly (OPRF) |
 | `accord.document.fetch` → `accord.documents` | 09 | A holder collects its documents |
 | `arbiter.moved` → `arbiter.moved` | 06 | A side's new address, for the arbiters of its deals |
+| `arbiter.where` → `arbiter.where` | 06 | Where another side of the deal is now, for the one who holds the arbiter's quote |
 | `arbiter.dispute`, `arbiter.evidence` → `arbiter.case`; `arbiter.watch` (subscription) | 06 | A case with the arbiter and its progress |
 | `issuer.fund` → `issuer.funded`; `issuer.cashout` → `issuer.cashed` | 12 | Payment from an issuer account and withdrawal to the account (§Issuer account) |
 | `audit.disclose` → `audit.shares` | 11 | Disclosure of a share by warrant |
