@@ -20,8 +20,8 @@ refused, so that the money would not come to the wrong hands (0139, item 5).
 ## Consequences
 - Returns after the allowance is closed or the power of attorney is revoked still work: the money can only go to the principal.
 - A representative who pays the fee themselves does not get it back when the arbiter adds it to the ruled sum: that sum is the principal's.
-- The principal cannot return the goods or complain without the representative: the deal is not theirs.
-- That the money goes to the principal is kept by the representative's agent; the shop pays where the agreement of the return says.
+- The principal cannot return the goods or complain without the representative: the deal is not theirs. *(Replaced by [0148](0148-principal-is-told.md): they can.)*
+- That the money goes to the principal is kept by the representative's agent; the shop pays where the agreement of the return says. *(Since [0148](0148-principal-is-told.md) the shop and the arbiter check it too.)*
 - Goods for a principal can now be bought from an allowance through the gateway too (`commerce_prepare_purchase`, `from_allowance`).
 
 ## Rejected

@@ -165,3 +165,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0145. The time for an answer to a claim runs from its delivery](0145-answer-time-from-delivery.md) — accepted
 - [0146. An arbiter that has moved is found by its accreditor's journal](0146-arbiter-has-moved.md) — accepted
 - [0147. Returns and claims for a purchase paid by somebody else](0147-return-and-claim-with-anothers-money.md) — accepted
+- [0148. The principal is told what was bought with their money](0148-principal-is-told.md) — accepted
