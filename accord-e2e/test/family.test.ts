@@ -9,6 +9,7 @@ import { Agent, Device, type PurseQuestion } from '../../accord-agent/src/index.
 import { shutdownZk } from '../../accord-chain/src/index.ts';
 import { Gateway, startGateway } from '../../accord-gateway/src/index.ts';
 import { HitBook, coreTools } from '../../accord-gateway/src/tools.ts';
+import { paidTo } from '../../accord-gateway/src/claims.ts';
 import { bringBack, commerceTools, returnsSection } from '../../accord-gateway/examples/commerce/purchase.ts';
 import { buy } from '../../accord-agent/examples/commerce/buy.ts';
 import { askReturn, startReturn, handBack } from '../../accord-agent/examples/commerce/returns.ts';
@@ -185,9 +186,23 @@ describe('family', () => {
     fridge.need({ id: 'n1', service: 'commerce', want: { filters: [{ path: 'category', op: 'eq', value: 'lighting.bulbs' }], quantity: 1 } as unknown as Record<string, Json> });
     const done = await fridge.until('n1');
     expect(done).toMatchObject({ state: 'done' });
+    await w.shop.node.fact(done.agreement as HashId, 'handed_over');                  // otherwise the order is cancelled by its deadline and the money comes back
     const own = mom.party!.wallet.balance(CUR);
     await gw.devices.revoke(fridge.agent.did);
     await leftIs(kid, before - done.amount!.amount);
     expect(mom.party!.wallet.balance(CUR)).toBe(own);
-  });
+
+    const [courier, near] = proximityPair(), [cosign] = await Promise.all([w.carrier.node.meet(done.agreement as HashId, courier, { with: 'buyer' }), fridge.answerMeeting(near)]);
+    expect((await w.carrier.node.fact(done.agreement as HashId, 'delivered', { cosign: cosign as unknown as Json })).ok).toBe(true);
+    // mom returns what it has bought: the money goes to the purse, not to her (ADR 0149)
+    const bought = mom.onBehalf.list().find(d => d.id === done.agreement)!, buyer = (bought.agreement.offer.terms as any).payment.pay_to.buyer, shop = { did: w.shop.node.did, url: bought.urls[w.shop.node.did]! };
+    expect(buyer).toEqual(mom.purses.address(id));
+    expect(paidTo(gw, bought.id)).toEqual({ money_goes_to: 'the joint purse "Home"' });
+    await new Promise<void>(r => { const t = () => { if (w.shop.node.party!.deal(bought.id)?.closed) { off(); r(); } }, off = w.shop.node.party!.on(t); t(); });
+    const o = await askReturn(mom, shop, bought.id), rid = await startReturn(mom, shop, bought.id, o, w.chain), [phone, till] = proximityPair();
+    await new Promise<void>(r => { const t = () => { if (mom.party!.myLines(rid).length) { off(); r(); } }, off = mom.party!.on(t); t(); });
+    await Promise.all([handBack(mom, rid, phone), acceptReturnAtCounter(w.shop.node, rid, till)]);
+    await leftIs(dad, before - done.amount!.amount + o.refund.amount);
+    expect(mom.party!.wallet.balance(CUR)).toBe(own);
+  }, 60_000);
 });
