@@ -2,7 +2,7 @@
 // The shop seals the contents and prices for the buyer; it does not see the buyer's address, nor the delivery payment.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, canonicalString, distanceM, verifyDocumentPresentation, offerId, principalsOf, type Json, type Quote, type Offer, type HashId, type TrustView, type Document, type DocumentPresentation, type PresentedDocument, type ProximityLink, readJson, writeJson } from 'accord-core';
+import { AccordError, actsByKey, canonicalString, distanceM, verifyDocumentPresentation, offerId, principalsOf, type Json, type Quote, type Offer, type HashId, type TrustView, type Document, type DocumentPresentation, type PresentedDocument, type ProximityLink, readJson, writeJson } from 'accord-core';
 import { TAX_PARTS, returnFits, factBy, seatOf, taxTerms, taxTermsCm, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { refundOf, type Refund, type ReturnItem } from './refund.ts';
 import { Node, payBy, startServer, type DealBehavior } from '../../src/index.ts';
@@ -96,7 +96,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
     ...(opts.trust ? { powers: node.powerCheck(opts.trust) } : {}),
 
     async quote(req) {
-      if ((req.body as Body | null)?.return_of !== undefined) return returnQuote(node, opts, req.from, req.id, (req.body as Body).return_of, (req.body as Body).items);
+      if ((req.body as Body | null)?.return_of !== undefined) return returnQuote(node, opts, req.from, req.id, (req.body as Body).return_of, (req.body as Body).items, (req.body as Body).acting);
       const b = req.body as { items?: { product_code: string; sku: string; quantity: number }[]; ship_from?: string; fulfillment?: Fulfillment; near?: { lat_e6: number; lon_e6: number }; documents?: DocumentPresentation[] };
       if (!Array.isArray(b?.items) || !b.items.length) throw new AccordError('bad_request', 'items: [{ product_code, sku, quantity }], fulfillment?: delivery | pickup, near?: geo');
       const how: Fulfillment = b.fulfillment ?? 'delivery';
@@ -385,12 +385,13 @@ const goodsOf = async (node: Node, purchase: HashId): Promise<GoodsPart> => {
 };
 
 /**
- * Return quote: only to the buyer of this purchase (or to the principal they bought it for, ADR 0148), by the rules from our quote, within the term after the deal closed,
+ * Return quote: only to the buyer of this purchase, to the principal they bought it for (ADR 0148) or to whoever holds the buyer's key in it (ADR 0150), by the rules from our quote, within the term after the deal closed,
  * everything except goods by weight; `items` — a part of the purchase (ADR 0137). Bring the goods to a shop location (not a warehouse).
  */
-async function returnQuote(node: Node, opts: ShopOptions, from: Did, reqId: string, id: unknown, items: unknown) {
+async function returnQuote(node: Node, opts: ShopOptions, from: Did, reqId: string, id: unknown, items: unknown, acting: unknown) {
   const d = typeof id === 'string' ? node.deals().deal(id as HashId) : null;
-  if (!d || d.agreement.offer.profile !== PROFILE || (d.agreement.offer.roles.buyer !== from && principalsOf(d.agreement).buyer !== from)) throw new AccordError('not_found', 'we have no such purchase with you');
+  const key = ((d?.agreement.offer.terms as Body | undefined)?.payment as unknown as ChainPayment | undefined)?.keys.buyer;
+  if (!d || d.agreement.offer.profile !== PROFILE || (d.agreement.offer.roles.buyer !== from && principalsOf(d.agreement).buyer !== from && !actsByKey(key, acting, { deal: d.id, did: from }))) throw new AccordError('not_found', 'we have no such purchase with you');
   const mine = d.agreement.offer.quotes.find(q => q.issuer === node.did);
   const rules = (mine?.terms as Body | undefined)?.returns as unknown as ReturnPolicy | undefined;
   if (!rules) throw new AccordError('not_offered', 'this purchase cannot be returned');
