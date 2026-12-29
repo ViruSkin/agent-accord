@@ -414,12 +414,14 @@ nor people; it only marks which line can be claimed.
 - **A payout line** is `H([cap, asset, escrow, index, recipient, payer, blind], LINE)`: the ceiling, currency, deal,
   payout number in the plan, receiving owner, paying owner, randomness. The paying side passes the opening of the line to
   the recipient encrypted (the `openings` field), and the recipient checks it before fulfilling.
+  `copies` (optional, one per line, `null` — none) in `shield.escrow.open` and `shield.escrow.deposit` is the same opening encrypted for one more reader: a side of the deal
+  whose money goes to somebody else (a principal, a joint purse; ADR 0147). It gives no right to the money. The network keeps it in the line as `copy` and returns it together with `opening`.
 - **The lock circuit** (`lock`) spends up to two of one's own notes and creates change and four lines (an empty line has
   number 99). Public values: `root, nf[2], cm_change, line_cm[4], escrow, line_index[4], total_min, cond`. It proves
   that the input notes exist and belong to the one locking, `input = change + Σ cap`, the paying side in the lines is the one
   locking, `Σ cap ≥ total_min`; if `cond ≠ 0` — `cond = H([min, asset, salt], COND)` and `Σ cap ≥ min` (a hidden deposit
   condition: the currency of the lines and the minimum amount; `min` and `salt` are private, ADR 0087).
-- `shield.escrow.open { escrow, plan, keys, proof, inputs, notes[1], openings }` — `plan` is the open part of the
+- `shield.escrow.open { escrow, plan, keys, proof, inputs, notes[1], openings, copies? }` — `plan` is the open part of the
   plan without amounts `{ payer, payouts[1..8], refund_all, forfeit_from?, dispute_event?, settlement_event?, draw? }`,
   a payout is `{ to, release, cancel?, amount_from?, from_deposit?, from_deposits? }`; `keys` are the role keys. The plan
   MUST pass the checks of section 05; the sender is the payer's key; the payer locks exactly its own payouts
@@ -529,8 +531,8 @@ A representative spends the principal's money (section 04 §Deal by power of att
   unchanged. The network MUST reject `spend` on a payout without `delegate`.
 - The destination lines and the remainder are the payer's money: refunds on them (cancellation of the destination deal,
   closing of the allowance) are claimed by the payer. So that the payer knows them, the transaction carries openings for the
-  payer too: `payer_openings` (one per destination line) and `rem_payer_opening`, encrypted for the payer's did; the network
-  stores them in the line as `payer_opening` and returns them in events together with `opening`.
+  payer too: `copies` (one per destination line) and `rem_copy`, encrypted for the payer's did; the network
+  stores them in the line as `copy` and returns them in events together with `opening`.
 - It is not possible to spend more than the line (the remainder is non-negative in the proof); where to spend is named by the
   representative's fact, and that may include a deal where they themselves are the recipient. The limit is therefore the
   amount of the allowance; the principal sees each spend (the `moved` event) and closes the allowance with a single fact.
