@@ -50,7 +50,7 @@ This is a framework: the `Node` class, a service and a command line. Specific no
   `behavior.escrow` and `node.onEscrow` at the moment of the block. The node never asks again.
 - **The node claims payouts itself:** as soon as the network marks a line "to be paid out" or "to be
   refunded", `Party` claims it into the shielded wallet.
-- **Claims** (`node.claims`, ADR 0138): a claim after a closed deal comes from the arbiter; `on` — new and unanswered ones, `answer(id, { text, deposit })`.
+- **Claims** (`node.claims`, ADR 0138): a claim after a closed deal comes from the arbiter; `on` — new and unanswered ones and a reminder before the deadline, `answer(id, { text, deposit })`, `state` — how it ended. Every service prints them (ADR 0140).
 - **Tax back** (`node.taxBack`, ADR 0136): a purchase was taxed and its money has been returned — the node asks the treasury for the tax by itself.
 - **Arbiters** come from the journals of trusted accreditors (`--accreditor <did>=<url>`,
   `followAccreditedArbiters`): once revoked, an arbiter drops out at once.
@@ -85,6 +85,8 @@ bun run cli chain --data data/org --url http://127.0.0.1:7600 --id accord-local 
 bun run cli serve --data data/org --port 7400
 bun run cli deals --data data/org
 bun run cli fact <id> <event> [--payload '<json>'] [--role <role>] --data data/org
+bun run cli claims --data data/org                  # claims against us: state, sum, answer before when; `claim <id>` — one in full
+bun run cli claim-answer <id> --text "…" [--deposit] [--node http://127.0.0.1:7400] --data data/org   # through the running service
 bun run cli review <id> --role <role> --rating 1..5 --text "…" --data data/org
 ```
 Starting from code: `startServer(node, port, host, { behavior, extra })`.

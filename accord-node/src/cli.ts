@@ -3,6 +3,7 @@ import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { Node } from './node.ts';
 import { startServer } from './server.ts';
+import { answerThrough } from './claims.ts';
 import { meetingFromQr, type Did, type Json } from 'accord-core';
 
 const HELP = `accord-node — an Accord organization node
@@ -26,6 +27,10 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
 
   deals                                        the node's agreements
   review <agreement-id> --role <role> --rating 1..5 --text <text>   review of a party of a closed deal
+  claims                                       claims against us after closed deals: who, how much, answer before when, how it ended
+  claim <claim-id>                             the whole claim: what the other side says, the deal, the arbiter
+  claim-answer <claim-id> --text <text> [--deposit] [--node http://127.0.0.1:7400]   answer the arbiter through the running service;
+                                               --deposit — secure the claimed sum and the arbiter's fee: what is not ruled away comes back
   chain --url <network node url> --id <network name>   connect to the Accord network (remembered)
   fact <agreement-id> <event> [--payload <json>] [--role <role>] [--meeting <meeting code>]   fulfillment fact to the network;
                                     --meeting — a ready meeting proof as a string (debugging; plans with near will not accept it — ADR 0026)
@@ -36,7 +41,7 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
 const { values: o, positionals: [cmd, a1, a2] } = parseArgs({
   allowPositionals: true,
   options: {
-    data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' }, 
+    data: { type: 'string' }, node: { type: 'string' }, deposit: { type: 'boolean' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' }, 
     verifier: { type: 'string' }, claims: { type: 'string' }, kind: { type: 'string' }, indexer: { type: 'string' }, schema: { type: 'string' },
     type: { type: 'string' }, file: { type: 'string' }, url: { type: 'string' }, id: { type: 'string' }, disclose: { type: 'string' }, role: { type: 'string' }, payload: { type: 'string' }, meeting: { type: 'string' }, rating: { type: 'string' }, text: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
@@ -106,6 +111,23 @@ try {
     case 'log': { for (const r of await (await Node.open(dir)).log.list()) console.log(`#${r.seq}  ${r.created_at}  ${r.type}  ${JSON.stringify(r.body).slice(0, 160)}`); break; }
     case 'review': { const r = await (await Node.open(dir)).review({ agreement: need(a1, 'agreement id'), role: need(o.role, '--role'), rating: Number(need(o.rating, '--rating')), text: o.text ?? '' }); console.log(`review recorded: #${r.seq}`); process.exit(0); }
     case 'deals': for (const d of (await Node.open(dir)).deals().deals()) console.log(`${d.id}  ${d.status}  roles: ${Object.entries(d.agreement.offer.roles).map(([r, x]) => r + (x === d.agreement.offer.author ? '*' : '')).join(', ')}  ${d.updated_at}`); break;
+    case 'claims': {
+      const n = await Node.open(dir), order = { to_answer: 0, late: 0, answered: 1, won: 2, lost: 2, unpaid: 2, expired: 2 };
+      for (const { c, s } of n.claims.list().map(c => ({ c, s: n.claims.state(c) })).sort((x, y) => order[x.s] - order[y.s] || Date.parse(x.c.answer_until) - Date.parse(y.c.answer_until)))
+        console.log(`${c.id}  ${s}${s === 'to_answer' ? ` before ${c.answer_until}` : ''}  ${c.ask.amount} ${c.ask.currency}  ${JSON.stringify(c.ask.statement.slice(0, 120))}`);
+      break;
+    }
+    case 'claim': {
+      const n = await Node.open(dir), c = n.claims.get(need(a1, 'claim id'));
+      if (!c) throw new Error('there is no such claim');
+      console.log(JSON.stringify({ ...c, state: n.claims.state(c), deposit_to_secure: c.ask.amount + c.fee, closure: n.closure(c.id), deal: n.deals().deal(c.about)?.agreement.offer }, null, 2));
+      break;
+    }
+    case 'claim-answer': {
+      const r = await answerThrough(await Node.open(dir), o.node ?? `http://127.0.0.1:${o.port ?? 7400}`, { claim: need(a1, 'claim id'), text: need(o.text, '--text'), ...(o.deposit ? { deposit: true } : {}) });
+      console.log(`the arbiter has our answer; ${r === null ? 'no deposit: if we lose, everybody will see that the ruling is not paid' : `deposit ${r}`}`);
+      break;
+    }
     case 'fact': {
       const n = await Node.open(dir);
       const c = n.config().chain;
