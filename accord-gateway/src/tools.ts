@@ -171,11 +171,11 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
     },
     {
       name: 'accord_report', title: 'Report a fact about a deal',
-      description: 'A fulfilment fact in the person\'s name about their deal; the vocabulary of events is set by the deal\'s profile (accord_deals). A fact can release a payout immediately. The person confirms it.',
+      description: 'A fulfilment fact in the person\'s name about their deal, or one a representative or a device has made for them (accord_purchases_for_me; e.g. cancel, received); the vocabulary of events is set by the deal\'s profile (accord_deals). A fact can release a payout immediately. The person confirms it.',
       input: z.object({ agreement: z.string(), event: z.string(), data: z.record(z.string(), z.any()).optional() }),
       async run(x) {
         const id = String(x.agreement), event = String(x.event), data = (x.data ?? {}) as Record<string, Json>;
-        if (!a.deals.agreement(id as never)) throw new Error('no such deal');
+        a.agreementOf(id);
         return askHuman(gw, `Report "${event}" on deal ${id.slice(0, 18)}…`, { agreement: id, event, data }, async () => {
           const r = await a.deals.fact(id as never, event, data);
           if (!r.ok) throw new Error(r.error ?? 'the network did not accept the fact');

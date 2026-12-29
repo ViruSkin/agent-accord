@@ -121,7 +121,8 @@ Older clients (2025) also work.
   - `accord_claim` — a claim after a deal is closed (ADR 0138, 0139): to an arbiter of that deal, the person confirms the sum, the words and the fee; `from_allowance` — the fee from the allowance of the principal who paid (ADR 0147), `from_purse` — from the joint purse that paid (ADR 0151);
   - `accord_purchases_for_me` — what representatives and devices have bought with the person's money, and what nobody has told about (ADR 0148); the event is
     `purchase.for_you`. The person can return it or complain by themselves. What a common device has bought from a joint purse is seen by all
-    its members (ADR 0150), also in `accord_purses`;
+    its members (ADR 0150), also in `accord_purses`. While the order is open, the person can cancel it, confirm it or open a
+    dispute themselves (ADR 0152): `accord_report`, `commerce_dispute`;
   - `accord_claims_received`, `accord_claim_answer` — claims against the person (ADR 0141): events `claim.received` and `claim.reminder`, open ones are also on the
     person's page; the person confirms the answer and the deposit;
   - secret ballot (ADR 0100): `accord_ballot_open`, `accord_ballot`, `accord_vote` — the person confirms opening and voting;

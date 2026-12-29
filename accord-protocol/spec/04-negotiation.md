@@ -175,6 +175,11 @@ son for his mother at her request.
 - The principal's agent SHOULD show the deals an allowance was spent into (`moves` of the `spend` facts) that nobody has told about.
 - **The principal acts themselves.** Whoever serves a side after the deal — a return, a claim — MUST accept the principal of the side like the side itself. The money still goes only to the address in the deal.
 
+### The principal acts (ADR 0152)
+- With the `key` from `power.deal` the principal MAY sign in the open deal everything the role can: facts, a deposit, a settlement, a meeting. For the network and for the other sides these are the
+  steps of the role. The representative MAY go on acting too.
+- The principal MUST NOT replace the key of the role (section 12, `keys.rotate`): the next secret is the representative's.
+
 ### Acting by the key of the role (ADR 0150)
 - Whoever is not named in a deal but holds the key of a role in it MAY act for this role after the deal is over, under their own did, by showing
   `acting` — a signature by that key over `"accord/acting/v1\n" ‖ JCS({ deal, did })`, `did` — the one who acts. Whoever serves a side after the deal MUST accept them like the side itself, if the

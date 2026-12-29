@@ -122,12 +122,11 @@ export function commerceTools(o: CommerceOptions) {
     },
   }, {
     name: 'commerce_dispute', title: 'Open a dispute about a deal',
-    description: 'Something is wrong with the order (wrong item, defect, not delivered) — a dispute: payouts to the shop and the carrier are stopped and a statement goes to the arbiter; the ruling arrives as an escrow.fact ruling event. Without an arbiter only a settlement is possible (commerce_settle).',
+    description: 'Something is wrong with the order (wrong item, defect, not delivered), the person\'s own or one made for them (accord_purchases_for_me) — a dispute: payouts to the shop and the carrier are stopped and a statement goes to the arbiter; the ruling arrives as an escrow.fact ruling event. Without an arbiter only a settlement is possible (commerce_settle).',
     input: z.object({ agreement: z.string(), reason: z.string().describe('what is wrong, in the person\'s words') }),
     async run(x) {
       const id = String(x.agreement) as HashId;
-      const a = gw.agent.deals.agreement(id);
-      if (!a) throw new Error('no such deal');
+      const a = gw.agent.agreementOf(id);
       const fee = gw.agent.arbiterSeat(id)?.fee, fee0 = fee?.amount ?? 0;
       // a dispute stops the payout and places a deposit from the person's money — only with their confirmation
       return askHuman(gw, `Open a dispute about deal ${id.slice(0, 18)}…${fee0 ? ` (deposit ${fee0 / 100} ${fee!.currency} — it returns if you are right)` : ''}`, { agreement: id, reason: String(x.reason), deposit: fee0 }, async () => {
@@ -145,11 +144,10 @@ export function commerceTools(o: CommerceOptions) {
     input: z.object({ agreement: z.string(), seller: z.number().int().min(0), carrier: z.number().int().min(0).optional() }),
     async run(x) {
       const id = String(x.agreement) as HashId, seller = Number(x.seller), carrier = Number(x.carrier ?? 0);
-      const a = gw.agent.deals.agreement(id);
-      if (!a) throw new Error('no such deal');
+      const a = gw.agent.agreementOf(id);
       // the amounts are hidden: the three parties to the settlement receive their openings
       const withCarrier = !!a.offer.roles.carrier;
-      const all = [a.offer.roles.buyer!, a.offer.roles.seller!, ...(withCarrier ? [a.offer.roles.carrier!] : [])];
+      const all = [...new Set([a.offer.roles.buyer!, gw.agent.did]), a.offer.roles.seller!, ...(withCarrier ? [a.offer.roles.carrier!] : [])];
       return askHuman(gw, `Settlement: to the shop ${seller / 100}${withCarrier ? `, to the carrier ${carrier / 100}` : ''}, the rest to you`, { agreement: id, seller, ...(withCarrier ? { carrier } : {}) }, async () => {
         const e = await gw.agent.deals.fact(id, 'settlement', {}, undefined, { seller: { value: seller, to: all }, ...(withCarrier ? { carrier: { value: carrier, to: all } } : {}) });
         if (!e.ok) throw new Error(e.error ?? 'the network did not accept the proposal');

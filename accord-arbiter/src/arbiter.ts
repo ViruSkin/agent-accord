@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import {
   replyTo, AccordError, readJson, writeJson, withFileLock, type Envelope, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, MT_ARBITER_WHERE, MT_ACCREDITOR_ADDRESS, keepTrying, RULING_EVENT, ARBITER_ROLE,
   tariffFee, tariffErrors, arbiterRequestTotal, type DealTotal, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff,
-  RESPONDENT_ROLE, verifyAgreement, partiesOf, offerId, ARBITER_PROFILE, type Agreement, type Quote, type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal, unseal, atTime, reconnectPause, type Sealed,
+  RESPONDENT_ROLE, verifyAgreement, partiesOf, principalsOf, offerId, ARBITER_PROFILE, type Agreement, type Quote, type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal, unseal, atTime, reconnectPause, type Sealed,
 } from 'accord-core';
 import { MAX_MOVED_QUOTES, MT_MOVED, CLAIM_PAYOUT, MT_CLAIM, Wallet, checkClaim, isClaim, type Claim, type ClaimTerms, type LineOpening, factBy, seatOf, type DealEvent, type PlanPublic, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 
@@ -53,6 +53,9 @@ export const answerUntil = (told: number, limit: number, answer_ms: number): num
 const MAX_MOVED = 16;
 /** No tariff — free for any amount. */
 const FREE_TARIFF: ArbiterTariff = { currency: 'RUB', brackets: [{ upto: null, fee: 0 }] };
+
+/** Roles held in the name of this participant by a representative (spec 04 §The principal acts, ADR 0152). */
+const rolesInNameOf = (a: Agreement, who: Did): string[] => Object.entries(principalsOf(a)).filter(([, d]) => d === who).map(([r]) => r);
 
 export class Arbiter {
   private listeners = new Set<(c: ArbiterCase) => void>();
@@ -153,7 +156,7 @@ export class Arbiter {
   private deal(id: HashId, from: Did): { offer: Offer; roles: string[] } {
     const d = this.node.deals().deal(id);
     if (!d || d.status !== 'concluded') throw new AccordError('not_found', 'there is no concluded deal with us as the arbiter');
-    const roles = rolesOf(d.agreement.offer, from);
+    const own = rolesOf(d.agreement.offer, from), roles = own.length ? own : rolesInNameOf(d.agreement, from);
     if (!roles.length) throw new AccordError('forbidden', 'you are not a party to this deal');
     return { offer: d.agreement.offer, roles };
   }
@@ -184,7 +187,7 @@ export class Arbiter {
     if (isClaim(deal?.offer)) return this.takeClaim(from, id, deal!);
     const v = verifyAgreement(deal);
     if (!v.ok || !v.complete || offerId(v.offer) !== id) throw new AccordError('bad_request', 'deal: the concluded agreement of this deal');
-    if (!partiesOf(v.offer).includes(from)) throw new AccordError('forbidden', 'you are not a party to this deal');
+    if (!partiesOf(v.offer).includes(from) && !rolesInNameOf(deal!, from).length) throw new AccordError('forbidden', 'you are not a party to this deal');
     const party = this.node.party, { quote, key } = this.promised(v.offer);
     if (!party) throw new AccordError('unavailable', 'the arbiter is not connected to the Accord Network');
     let seat: ReturnType<typeof seatOf>;

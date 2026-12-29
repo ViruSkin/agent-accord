@@ -92,6 +92,7 @@ export class DealsOnBehalf {
       const m = await unseal(sealed, this.agent.keys).catch(() => null) as unknown as PowerDeal | null, d = this.check(env.from, m);
       if (!this.s.deals[d.id]) {
         this.s.deals[d.id] = d; this.save();
+        if (d.key) this.party.useKey(d.id, d.key);
         const closed = this.party.missedClosure(d.id); if (closed) this.agent.saveClosure(closed as never);
         for (const f of [...this.listeners]) f(d);
       }
@@ -113,7 +114,7 @@ export class DealsOnBehalf {
     const power = (first.offer.principals?.[role]?.power as { document?: { id?: string } } | undefined)?.document?.id;
     if (!this.agent.powersGranted().some(p => p.document.id === power) && !this.party!.putIn(id)) throw new AccordError('unavailable', 'we do not see our money in this deal yet');
     if (m.key && this.keyOf(m.key)?.did !== pay?.keys?.[role]) throw no('the key is not the one of this role');
-    return this.saved(from, id, m, claim);
+    return { ...this.saved(from, id, m, claim), role };
   }
   private saved(from: Did, id: string, m: PowerDeal, claim: boolean): DealForUs {
     const strings = (x: unknown) => Object.fromEntries(Object.entries((x ?? {}) as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string'));
@@ -150,6 +151,8 @@ export class DealsOnBehalf {
   on(f: (d: DealForUs) => void): () => void { this.listeners.add(f); return () => { this.listeners.delete(f); }; }
   list(): DealForUs[] { return Object.values(this.s.deals); }
   get(id: string): DealForUs | null { return this.s.deals[id] ?? null; }
+  /** A deal made in our own name with our money, and our role in it: we hold its key and act in it like the representative (ADR 0152). */
+  mine(id: string): { agreement: Agreement; role: string } | null { const d = this.get(id); return d?.key && d.role && !d.purse && !d.claim ? { agreement: d.agreement, role: d.role } : null; }
   /** The key of our role in the deal: it signs that the goods are returned, for the tax (spec 12 §Tax back). */
   key(id: string): KeyPair | null { const k = this.get(id)?.key; return k ? this.keyOf(k) : null; }
   /** The terms with every sealed part the representative could open. */

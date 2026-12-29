@@ -84,6 +84,8 @@ How a dispute under an agreement is resolved if the parties disagree.
   from the same role (`conflict`).
 - The network applies the ruling at the moment it is received, and the parties learn of it by subscription.
 
+**The principal of a side** (section 04 §The principal acts, ADR 0152) MAY bring the dispute and give statements in its place: the arbiter MUST accept them if the agreement names them in `principals`.
+
 ## Claim after a deal is closed (v1, ADR 0138)
 A side of a closed deal says that the other one does not keep what outlives the deal: rules of return, a warranty. Profile `claim/v1`.
 - **The agreement** has the roles `claimant` (the author) and `respondent` and only the author's signature: `acceptances` is empty. The respondent has accepted these arbiters in the first deal. The terms: `{ deal, role, ask, respondent_url, arbiter_quotes, arbiter_urls, payment }`:

@@ -271,10 +271,11 @@ export async function fundPurchase(agent: Agent, id: HashId, onBehalf?: OnBehalf
 
 /** The arbiter fee under our agreement and the buyer's dispute deposit: a line to the arbiter (the loser pays). */
 export async function disputeDeposit(agent: Agent, id: HashId) {
-  const a = agent.deals.agreement(id);
-  if (!a) throw new Error('no such agreement');
-  const seat = seatOf(a.offer);
+  const a = agent.agreementOf(id), seat = seatOf(a.offer);
   if (!seat) throw new Error('the deal has no arbiter');
+  // our device has bought it with the money of our joint purse: the deposit is from there too
+  const purse = agent.onBehalf.mine(id) && agent.purses.idOf(agent.backTo(id).owner);
+  if (purse) agent.purses.use(purse, id, 'dispute: the fee of the arbiter');
   return agent.deals.deposit(id, [{ payout: arbiterPayout((a.offer.terms as Body).fulfillment === 'pickup' ? 'pickup' : 'delivery'), cap: seat.fee.amount, to: seat.pay_to }]);
 }
 
