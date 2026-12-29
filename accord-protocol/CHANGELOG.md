@@ -36,6 +36,7 @@
 - A deal paid from an allowance names the address of the allowance's payer (spec 04 §Deal by power of attorney, ADR 0149): `back` in `device.grant` (spec 01).
 - Acting by the key of the role after a deal (spec 04, ADR 0150): `acting` in the request for a return (commerce) and in the terms of a claim (spec 06); `bought` among the messages of a joint purse (spec 01).
 - A joint purse pays the fee for a claim about its purchase (spec 01, spec 06, ADR 0151).
+- The principal acts in an open deal made for them (spec 04 §The principal acts, spec 06, ADR 0152).
 - One-time blind tokens (ADR 0114): spec 09 §One-time tokens.
 - hire/v0: a job board (ADR 0126) — anonymous candidate cards, invitations; record `jobs.rules`, messages `jobs.*`; the application field `card`. **Breaking:** schema `jobs` 0.2 —
   `requires` of a vacancy is a list `{ type, fields, match }`, a required `status`, new `employment` and `text`.
