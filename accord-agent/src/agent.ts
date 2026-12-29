@@ -72,9 +72,9 @@ export class Agent {
   readonly whereabouts: Whereabouts;
   private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) { this.purses = new Purses(this, channel); this.will = new Will(this, channel);
     const me = this;
-    this.whereabouts = new Whereabouts({ dir, keys, agreements: () => [...me.deals.agreements(), ...me.provided().deals()].map(d => d.agreement) }, channel);
+    this.whereabouts = new Whereabouts({ dir, keys, agreements: () => [...me.deals.agreements(), ...me.provided().deals()].map(d => d.agreement), arbiterUrl: d => me.arbiterUrl(d) }, channel);
     this.claims = new ClaimsAgainstUs({ dir, keys, get party() { return me.party; }, closure: id => me.closure(id),
-      deal: id => me.deals.agreement(id) ?? me.provided().deal(id)?.agreement ?? null, keep: a => { me.provided().keep(a); } }, channel);
+      deal: id => me.deals.agreement(id) ?? me.provided().deal(id)?.agreement ?? null, keep: a => { me.provided().keep(a); }, arbiterUrl: d => me.arbiterUrl(d) }, channel);
   }
 
   static paths(dir: string) {
@@ -531,9 +531,14 @@ export class Agent {
   get nodes(): OwnNodes { return this.own ??= new OwnNodes(Agent.paths(this.dir).own, this.keys, this.channel, () => this.accreditors()); }
   /** Live trust view over the person's accreditors: passports and their revocations, by subscription. */
   trust() { return this.nodes.trustFeed(); }
+  /** Where an arbiter is now, by the journals of the person's accreditors; null — not known there or they are out of reach (ADR 0146). */
+  async arbiterUrl(arbiter: Did): Promise<string | null> {
+    if (!Object.keys(this.accreditors()).length) return null;
+    return this.trust().then(f => f.view.arbiterUrl(arbiter), () => null);
+  }
 
   /** Deals: quotes, agreements, payment through the network. */
-  get deals(): AgentDeals { return new AgentDeals(this.dir, this.keys, this.channel, this.party); }
+  get deals(): AgentDeals { return Object.assign(new AgentDeals(this.dir, this.keys, this.channel, this.party), { arbiterUrl: (d: Did) => this.arbiterUrl(d) }); }
 
   // ---------- dispute (spec 06 §Dispute, ADR 0122) ----------
   /** A deal of ours, whichever side proposed it. */
@@ -545,11 +550,11 @@ export class Agent {
   /** The arbiter's seat in our deal: the fee for a deposit and where to; null — the deal has no arbiter. */
   arbiterSeat(id: string): ArbiterSeat | null { return seatOf(this.agreementOf(id).offer); }
   /** The arbiter the network has drawn (waits for the lot after the dispute). */
-  drawnArbiter(id: string): Promise<ArbiterCandidate> { if (!this.party) throw new Error('the agent is not connected to the Accord Network'); return drawnArbiter(this.party, this.agreementOf(id).offer); }
+  drawnArbiter(id: string): Promise<ArbiterCandidate> { if (!this.party) throw new Error('the agent is not connected to the Accord Network'); return drawnArbiter(this.party, this.agreementOf(id).offer, d => this.arbiterUrl(d)); }
   /** Hand our dispute to the drawn arbiter; the fact of the dispute is already on the network. */
   openDispute(id: string, reason: string, data: Json = null): Promise<ArbiterCase> {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
-    return disputeWithDrawn(this.party, this.keys, this.agreementOf(id), reason, data, this.channel);
+    return disputeWithDrawn(this.party, this.keys, this.agreementOf(id), reason, data, this.channel, d => this.arbiterUrl(d));
   }
 
   // ---------- the person as provider (sells, rents out, provides a service) ----------

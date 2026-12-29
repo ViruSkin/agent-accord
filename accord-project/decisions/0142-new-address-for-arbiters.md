@@ -16,7 +16,7 @@ A claim can come long after a deal. The arbiter tells the other side at the addr
 ## Consequences
 - The arbiter learns that the sender takes part in a deal with this quote. It learns neither what the deal is nor its other sides.
 - The time for the answer runs from when the claim was made, not from when it was delivered (changed by [0145](0145-answer-time-from-delivery.md)).
-- An arbiter that has itself moved is not found this way.
+- An arbiter that has itself moved is not found this way (solved by [0146](0146-arbiter-has-moved.md)).
 
 ## Rejected
 - Addresses on the network: they would stay there forever and be seen by everybody.

@@ -163,3 +163,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0143. A person's gateway tells the indexers its address at every start](0143-new-address-for-indexers.md) — accepted
 - [0144. The other side of a deal that has moved is found through the arbiter of the deal](0144-other-side-found-through-arbiter.md) — accepted
 - [0145. The time for an answer to a claim runs from its delivery](0145-answer-time-from-delivery.md) — accepted
+- [0146. An arbiter that has moved is found by its accreditor's journal](0146-arbiter-has-moved.md) — accepted

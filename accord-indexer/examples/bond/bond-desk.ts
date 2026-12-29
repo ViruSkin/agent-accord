@@ -89,7 +89,7 @@ export class BondDesk {
     if (!dep.ok) throw new Error(`the arbiter's fee was not deposited: ${dep.error}`);
     const f = await this.party.fact(id, 'host', 'disputed', { complaint: c.id });
     if (!f.ok) throw new Error(`the network did not accept the dispute: ${f.error}`);
-    await disputeWithDrawn(this.party, this.ix.keys, d.agreement, statement, { complaint: c } as unknown as Json);
+    await disputeWithDrawn(this.party, this.ix.keys, d.agreement, statement, { complaint: c } as unknown as Json, undefined, async a => (await this.ix.trustView().catch(() => null))?.arbiterUrl(a) ?? null);
     this.saveComplaint({ ...c, status: 'disputed' });
   }
 

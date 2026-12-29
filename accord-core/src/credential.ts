@@ -14,6 +14,8 @@ export const RT = {
   accreditation: 'accord.accreditation',
   /** Arbiter accreditation: { arbiter, valid_from, valid_until, url, name, stake }. */
   arbiterAccreditation: 'accord.accreditation.arbiter',
+  /** An accredited arbiter has moved: { arbiter, url } (ADR 0146). */
+  arbiterAddress: 'accord.accreditation.arbiter.address',
   accreditationRevoke: 'accord.accreditation.revoke',
   credentialRevoke: 'accord.credential.revoke',
 } as const;
@@ -186,6 +188,9 @@ export class TrustView {
   private pending(id: RecordId, author: Did): number | null { return this.pendingRevokes.get(`${id} ${author}`) ?? null; }
   private revoked = new Map<string, Set<string>>(); // issuer → passport ids
   private arbiters = new Map<RecordId, ArbiterEntry>();
+  /** Accreditor → arbiter → its latest address in this accreditor's journal. */
+  private addresses = new Map<Did, Map<Did, { url: string; at: number }>>();
+  private address(r: SignedRecord, arbiter: Did, url: string) { (this.addresses.get(r.author) ?? this.addresses.set(r.author, new Map()).get(r.author)!).set(arbiter, { url, at: Date.parse(r.created_at) }); }
 
   constructor(trustRoots: Did[]) { this.roots = new Set(trustRoots); }
 
@@ -207,6 +212,12 @@ export class TrustView {
         const b = r.body as Partial<ArbiterAccreditationBody>;
         if (!isDid(b?.arbiter) || !isTime(b.valid_from) || !isTime(b.valid_until) || typeof b.url !== 'string') { skipped.push('arbiter accreditation: invalid body'); continue; }
         this.arbiters.set(v.id, { id: v.id, accreditor: r.author, body: b as ArbiterAccreditationBody, revokedSince: this.pending(v.id, r.author) });
+        this.address(r, b.arbiter, b.url);
+      } else if (r.type === RT.arbiterAddress) {
+        const b = r.body as { arbiter?: unknown; url?: unknown } | null;
+        if (!this.roots.has(r.author)) { skipped.push('an arbiter\'s address from an untrusted accreditor'); continue; }
+        if (!isDid(b?.arbiter) || typeof b!.url !== 'string') { skipped.push('an arbiter\'s address: invalid body'); continue; }
+        this.address(r, b!.arbiter as Did, b!.url);
       } else if (r.type === RT.accreditationRevoke) {
         const b = r.body as Partial<AccreditationRevokeBody>;
         if (typeof b?.accreditation !== 'string' || !isTime(b.since)) { skipped.push('accreditation revocation: invalid body'); continue; }
@@ -245,9 +256,16 @@ export class TrustView {
       if (a.body.arbiter !== arbiter) continue;
       if (t < Date.parse(a.body.valid_from) || t >= Date.parse(a.body.valid_until)) continue;
       if (a.revokedSince !== null && t >= a.revokedSince) continue;
-      return { id: a.id, accreditor: a.accreditor, url: a.body.url, name: a.body.name };
+      return { id: a.id, accreditor: a.accreditor, url: this.addresses.get(a.accreditor)?.get(arbiter)?.url ?? a.body.url, name: a.body.name };
     }
     return null;
+  }
+
+  /** The latest known address of an arbiter, whether or not it is still accredited: it goes on judging the deals it was drawn for. */
+  arbiterUrl(arbiter: Did): string | null {
+    let last: { url: string; at: number } | null = null;
+    for (const m of this.addresses.values()) { const x = m.get(arbiter); if (x && (!last || x.at > last.at)) last = x; }
+    return last?.url ?? null;
   }
 
   /** All arbiters accredited by trusted accreditors at the moment at, with addresses. */

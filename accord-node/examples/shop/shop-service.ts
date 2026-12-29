@@ -340,6 +340,7 @@ if (import.meta.main) {
   const accreditors = Object.fromEntries(o.accreditor.map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]));
   const feed = new TrustFeed(node.keys, accreditors as Record<Did, string>, { verifiers: true });
   await feed.start();
+  node.arbiterUrl = d => feed.view.arbiterUrl(d);
   const arbiters: Did[] = [];
   followAccreditedArbiters(feed, arbiters);
   const s = startServer(node, Number(o.port ?? 7400), o.host ?? '127.0.0.1', { behavior: shopBehavior(node, { chains: [chainDid], arbiters, trust: () => feed.view, log: console.log,

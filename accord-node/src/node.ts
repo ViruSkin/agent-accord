@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { keepTrying, refusedByIndexer, rotateParticipantKeys,
   requestMeeting, answerMeeting as answerMeetingCore, type MeetingRequest, type MeetingDeal, type MeetingToken, type ProximityLink, askMirror, keepMirror, mirrorsOf, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester,
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
-  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, applyForCredential, awaitCredential as awaitVerifierDecision, type Envelope, rolesOf,
+  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, applyForCredential, awaitCredential as awaitVerifierDecision, type Envelope, rolesOf, type ArbiterUrl,
   writeReview, sendReview, type Closure,
   type HashId, type StreamSubscription, MT_INDEXER_RECEIPT, recordId,
   type KeyPair, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord, type Receipt,
@@ -70,10 +70,12 @@ export class Node {
   readonly claims: Claims;
   /** Our address, for the arbiters of our deals (ADR 0142). */
   readonly whereabouts: Whereabouts;
+  /** Where an arbiter is now: the service sets it from its trust view (`d => feed.view.arbiterUrl(d)`). Without it — the address in the deal (ADR 0146). */
+  arbiterUrl: ArbiterUrl = () => null;
   private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, private readonly channel: ChannelFactory) {
     this.taxBack = new TaxBack(dir, channel, () => this.payTo());
     this.claims = new Claims(this, channel);
-    this.whereabouts = new Whereabouts({ dir, keys, agreements: () => [...this.deals().deals(), ...this.client().agreements()].map(d => d.agreement) }, channel);
+    this.whereabouts = new Whereabouts({ dir, keys, agreements: () => [...this.deals().deals(), ...this.client().agreements()].map(d => d.agreement), arbiterUrl: d => this.arbiterUrl(d) }, channel);
   }
 
   static paths(dir: string) {
@@ -464,9 +466,9 @@ export class Node {
   /** The arbiter's seat in our deal: the fee for a deposit and where to; null — the deal has no arbiter. */
   arbiterSeat(id: string): ArbiterSeat | null { return seatOf(this.agreementOf(id).offer); }
   /** The arbiter the network has drawn (waits for the lot after the dispute). */
-  drawnArbiter(id: string): Promise<ArbiterCandidate> { return drawnArbiter(this.chain(), this.agreementOf(id).offer); }
+  drawnArbiter(id: string): Promise<ArbiterCandidate> { return drawnArbiter(this.chain(), this.agreementOf(id).offer, d => this.arbiterUrl(d)); }
   /** Hand our dispute to the drawn arbiter; the fact of the dispute is already on the network. */
-  openDispute(id: string, reason: string, data: Json = null): Promise<ArbiterCase> { return disputeWithDrawn(this.chain(), this.keys, this.agreementOf(id), reason, data, this.channel); }
+  openDispute(id: string, reason: string, data: Json = null): Promise<ArbiterCase> { return disputeWithDrawn(this.chain(), this.keys, this.agreementOf(id), reason, data, this.channel, d => this.arbiterUrl(d)); }
 
   /** Make a role's deposit: lines for the payouts it secures (arbiter's fee, premium, cover). */
   async deposit(agreementId: HashId, role: string, currency: string, lines: (LineTo & { payout: number })[], cond?: { min: number; salt: string }): Promise<TxResult> {
@@ -583,7 +585,7 @@ export class Node {
 
   /** Node deals: quotes and agreements with the behavior of a specific node. */
   /** Deal client (core): the node itself offers an agreement and pays — for example, a bid in an auction (ADR 0084). */
-  client(): DealClient<Party> { return new DealClient(join(this.dir, 'client'), this.keys, url => new HttpChannelX(url), this.party); }
+  client(): DealClient<Party> { return Object.assign(new DealClient(join(this.dir, 'client'), this.keys, url => new HttpChannelX(url), this.party), { arbiterUrl: (d: Did) => this.arbiterUrl(d) }); }
 
   /** A power of attorney from the organization to a person who buys or sells in its name (spec 04 §Deal by power of attorney), signed with its passport. */
   grantPower(representative: Did, scope: PowerScope, o: { ttlMs: number; disclose?: string[] }): HeldDocument {

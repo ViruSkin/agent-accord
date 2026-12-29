@@ -4,7 +4,7 @@
 import { appendFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  replyTo, AccordError, readJson, writeJson, withFileLock, type Envelope, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, MT_ARBITER_WHERE, RULING_EVENT, ARBITER_ROLE,
+  replyTo, AccordError, readJson, writeJson, withFileLock, type Envelope, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, MT_ARBITER_WHERE, MT_ACCREDITOR_ADDRESS, keepTrying, RULING_EVENT, ARBITER_ROLE,
   tariffFee, tariffErrors, arbiterRequestTotal, type DealTotal, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff,
   RESPONDENT_ROLE, verifyAgreement, partiesOf, offerId, ARBITER_PROFILE, type Agreement, type Quote, type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal, unseal, atTime, reconnectPause, type Sealed,
 } from 'accord-core';
@@ -116,6 +116,17 @@ export class Arbiter {
         onClose: () => { if (!done) reject(new Error('the connection was closed before the decision')); },
       });
     });
+  }
+
+  /**
+   * Our accreditor learns where we are, at every start and until it gets through: those who have us in their deals look for us in its journal (ADR 0146).
+   * Returns a stop function.
+   */
+  introduce(): () => void {
+    const a = this.accreditation(), url = this.node.config().public_url;
+    if (a?.status !== 'approved' || !url) return () => {};
+    return keepTrying(() => request(new HttpChannel(a.url), this.node.keys, createEnvelope(this.node.keys, { to: a.accreditor, type: MT_ACCREDITOR_ADDRESS, body: { url } }), MT_ACCREDITOR_ADDRESS),
+      { hopeless: e => e instanceof AccordError && e.code === 'forbidden', onError: e => console.error(`accreditor ${a.accreditor}: ${e.message}`) }).stop;
   }
 
   // ---------- cases ----------

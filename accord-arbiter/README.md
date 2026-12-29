@@ -12,6 +12,7 @@ Specification: `accord-protocol/spec/06-arbitration.md`.
    a stake in favor of the accreditor (an open network transaction `stake.lock`) and an application. The accreditor
    sees the stake over its subscription to the network.
 3. `cli accreditation-wait` — the decision arrives by itself.
+4. After a move: `cli address <url>` and restart the service. The accreditor is told and writes the address into its journal (ADR 0146).
 
 ## How it is chosen
 An arbiter is optional, if the parties want one. Each party states which arbiters it accepts; the common ones with a suitable fee

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { join } from 'node:path';
 import { ChainClient } from '../../accord-chain/src/index.ts';
 import {
-  Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AccordError, RT, MT_LOG_GET, isDid, recordId, toB64u, fromB64u, evaluateAnchor, type AnchorValue, anchorKey, ANCHOR_SPHERE_RE,
+  MT_ACCREDITOR_ADDRESS, Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AccordError, RT, MT_LOG_GET, isDid, recordId, toB64u, fromB64u, evaluateAnchor, type AnchorValue, anchorKey, ANCHOR_SPHERE_RE,
   TrustView, CREDENTIAL_KINDS, readJson, writeJson, withFileLock, MT_ANCHOR_REQUEST, MT_ANCHOR,
   type StreamHandler, type KeyPair, type Envelope, type MessageHandler, type CredentialKind, type Did, type RecordId, type Json,
 } from 'accord-core';
@@ -40,6 +40,8 @@ export interface Application {
 
 /** Anyone may apply with a fresh key: how many applications wait for a decision at most, how many refused ones are kept, text length. */
 const MAX_PENDING = 1000, MAX_REJECTED = 1000, MAX_TEXT = 500;
+/** An arbiter's address goes into the journal for ever: not more often than this. */
+const ADDRESS_PAUSE_MS = 3_600_000;
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as { code?: string }).code === 'EPERM'; } };
 
 const KINDS: readonly CredentialKind[] = CREDENTIAL_KINDS;
@@ -205,6 +207,26 @@ export class Accreditor {
     return a;
   }
 
+  private readonly moving = new Set<Did>();
+  /** An arbiter accredited by us tells its address (ADR 0146). A new one goes into the journal: everybody who trusts us learns it at once. */
+  async address(arbiter: Did, body: unknown, now = new Date()): Promise<{ url: string }> {
+    const url = (body as { url?: unknown } | null)?.url;
+    if (typeof url !== 'string' || url.length > MAX_TEXT || !URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) throw new AccordError('bad_request', 'url: an http(s) address');
+    if (this.moving.has(arbiter)) throw new AccordError('limit', 'the address is being changed');
+    this.moving.add(arbiter);
+    try {
+      const records = await this.log.list(), view = new TrustView([this.did]);
+      view.ingest(records);
+      const a = view.arbiterAccreditation(arbiter, now);
+      if (!a) throw new AccordError('forbidden', 'you have no accreditation as an arbiter here');
+      if (a.url === url) return { url };
+      const last = records.filter(r => r.type === RT.arbiterAddress && (r.body as { arbiter?: unknown }).arbiter === arbiter).at(-1);
+      if (last && now.getTime() - Date.parse(last.created_at) < ADDRESS_PAUSE_MS) throw new AccordError('limit', 'the address has just been changed: try again later');
+      await this.log.append({ type: RT.arbiterAddress, created_at: now.toISOString(), body: { arbiter, url } });
+      return { url };
+    } finally { this.moving.delete(arbiter); }
+  }
+
   /** Decision by the rules at the moment an application arrives. */
   async decideOnArrival(a: Application): Promise<Application> {
     if (a.status !== 'pending') return a;
@@ -317,6 +339,7 @@ export class Accreditor {
     return {
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
       [MT_APPLY]: async env => this.reply(env, await this.decideOnArrival(await this.apply(env.from, env.body))),
+      [MT_ACCREDITOR_ADDRESS]: async env => replyTo(this.keys, env, { type: MT_ACCREDITOR_ADDRESS, body: await this.address(env.from, env.body) }),
       [MT_ANCHOR_REQUEST]: async env => replyTo(this.keys, env, { type: MT_ANCHOR, body: await this.anchor(env.from, env.body) as unknown as Json }),
     };
   }

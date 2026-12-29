@@ -65,6 +65,24 @@ describe('a claim after a closed deal', () => {
     expect((await cli('claim-answer', c.id, '--text', 'one more thing', '--node', w.shop.url)).err).toContain('the claim is over');
   });
 
+  test('the arbiter has moved: both sides find it by the journal of the accreditor', async () => {
+    const { id, price } = await purchase(), arb = w.arbiters[0]!, old = arb.url;
+    await receive(id);
+    w.agent.addAccreditor(w.accreditor.did, w.accreditorUrl);
+    expect(await w.agent.arbiterUrl(arb.a.did)).toBe(old);
+    const learnt = Promise.all([(async () => { const f = await w.agent.trust(); await new Promise<void>(r => { const off = f.onChange(() => { off(); r(); }); }); })(), new Promise<void>(r => { const off = w.onTrustChange(() => { if (w.trustView().arbiterUrl(arb.a.did) !== old) { off(); r(); } }); })]);
+    await arb.move();
+    expect(arb.url).not.toBe(old);
+    await learnt;
+    expect(await w.agent.arbiterUrl(arb.a.did)).toBe(arb.url);
+    expect(w.trustView().accreditedArbiters().find(x => x.did === arb.a.did)!.url).toBe(arb.url);    // new deals go there too
+
+    const news = told(), c = await fileClaim(w.agent, { deal: id, role: 'seller', amount: price, statement: 'no return', url: w.shop.url });
+    await news;
+    await w.shop.node.claims.answer(c.id, { text: 'the can was opened' });
+    expect(arb.a.case(c.id)!.evidence.map(e => e.from)).toEqual([w.shop.node.did]);
+  });
+
   test('the shop keeps silent: the ruling comes without it, the unpaid claim is in its reputation', async () => {
     const { id, price } = await purchase();
     await receive(id);
