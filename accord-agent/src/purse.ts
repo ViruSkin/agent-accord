@@ -400,12 +400,12 @@ export class Purses {
     if (have < m.amount) throw new Error(`in the purse: ${money({ amount: have, currency: m.currency })}, needed: ${money(m)}`);
     const free = (i: number) => { const per = p.charter.rules[i]!.per; return !per || (st.used[String(i)] ?? []).filter(t => t > Date.now() - per.ms).length < per.count; };
     // money set aside for a deal with somebody does not pay for a claim against them
-    const about = escrow ? this.agent.deals.agreement(escrow as never)?.offer : undefined, party = about && !isClaim(about) ? Object.values(about.roles) : [];
+    const deal = escrow ? this.agent.deals.agreement(escrow as never) ?? this.agent.onBehalf.get(escrow)?.agreement ?? null : null, about = deal?.offer, party = about && !isClaim(about) ? Object.values(about.roles) : [];
     const c = chooseSpending(p.charter, this.agent.did, m, i => free(i) && (!p.charter.rules[i]!.only || party.includes(p.charter.rules[i]!.only!)));
     if (!c) throw new Error('no rule of the purse allows this now');
     const rule = p.charter.rules[c.rule]!, need = purseTerms(p.charter).rules[c.rule]!;
     return { rule: c.rule, limit: limitOf(rule), ask: async (act, seen) => {
-      const agreement = escrow ? this.agent.deals.agreement(escrow as never) : null;
+      const agreement = deal;
       const [votes] = await this.collect({ purse: id, kind: escrow ? 'spend' : budget ? 'budget' : 'pay', ...(budget ? { budget: budget.ask, until: budget.until } : {}), title: `${title} — ${money(m)}`, ...(agreement ? { agreement: agreement as unknown as Json } : {}),
         acts: [{ act, n: st.n, ...(seen.lines ? { lines: seen.lines as unknown as Json } : {}), ...(seen.pay ? { pay: seen.pay as unknown as Json } : {}) }] }, [need]);
       const cms = seen.lines ? seen.lines.map(l => l.cm) : [payCm(seen.pay!)];

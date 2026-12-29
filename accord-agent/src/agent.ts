@@ -562,7 +562,7 @@ export class Agent {
   }
 
   /** Deals: quotes, agreements, payment through the network. */
-  get deals(): AgentDeals { return Object.assign(new AgentDeals(this.dir, this.keys, this.channel, this.party), { arbiterUrl: (d: Did) => this.arbiterUrl(d) }); }
+  get deals(): AgentDeals { return Object.assign(new AgentDeals(this.dir, this.keys, this.channel, this.party), { arbiterUrl: (d: Did) => this.arbiterUrl(d), forUs: (id: HashId) => this.onBehalf.mine(id) }); }
 
   // ---------- dispute (spec 06 §Dispute, ADR 0122) ----------
   /** A deal of ours, whichever side proposed it, or one a representative has made for us. */
@@ -781,7 +781,11 @@ export class Agent {
       const role = rolesOf(d.agreement.offer, this.did)[0];
       const peers = ((d.agreement.offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys) ?? {};
       return s && !s.closed && role ? [{ escrow: d.id, role, key: p.keyFor(d.id), peers }] : [];
-    });
+    }).concat(this.onBehalf.list().flatMap(d => {
+      // made for us by a representative: we can meet the courier ourselves (ADR 0152)
+      const m = this.deals.agreement(d.id) ? null : this.onBehalf.mine(d.id), s = p.deal(d.id);
+      return m && s && !s.closed ? [{ escrow: d.id, role: m.role, key: p.keyFor(d.id), peers: (d.agreement.offer.terms as { payment?: { keys?: Record<string, Did> } }).payment?.keys ?? {} }] : [];
+    }));
   }
   /**
    * Answer a meeting challenge over the near channel (Bluetooth LE, NFC): find the deal, check that its party is calling and
