@@ -1,7 +1,7 @@
 // Claims after a deal is closed (spec 06 §Claim, ADR 0138) for AI agents. The person's own: the AI writes it down, the person confirms the words and the arbiter's
 // fee. Against the person (ADR 0141): the AI explains it, the person confirms the answer and the deposit.
 import { z } from 'zod';
-import { offerId, type HashId, type Json } from 'accord-core';
+import { offerId, principalsOf, type HashId, type Json } from 'accord-core';
 import { fileClaim, pursueClaim } from '../../accord-agent/src/index.ts';
 import { isClaim, type ClaimAgainstUs, type ClaimTerms } from '../../accord-chain/src/index.ts';
 import type { Gateway } from './gateway.ts';
@@ -12,9 +12,10 @@ const NEXT = 'The arbiter tells the other side and gives it a few days to answer
 
 /** For a confirmation: the money goes to somebody else than the person, to whoever paid for the deal (ADR 0147). */
 export function paidTo(gw: Gateway, deal: HashId): Record<string, Json> {
-  const to = gw.agent.backTo(deal);
-  if (gw.agent.paysUs(to.owner)) return {};
-  const who = gw.agent.powersHeld().find(p => gw.agent.principalPayTo(p.principal)?.owner === to.owner)?.principal ?? to.did;
+  const a = gw.agent, to = a.backTo(deal), purse = a.purses.byOwner(to.owner);
+  if (purse) return { money_goes_to: `the joint purse "${purse}"` };
+  if (a.paysUs(to.owner)) return {};
+  const x = a.agreementOf(deal), who = Object.entries(principalsOf(x)).find(([r]) => x.offer.roles[r] === a.did)?.[1] ?? to.did;
   return { money_goes_to: gw.who(who) };
 }
 /** A claim against the person in full: what it is about, what is asked for, before when to answer. */

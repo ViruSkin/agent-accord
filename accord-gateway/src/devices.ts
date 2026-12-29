@@ -73,7 +73,7 @@ export class Devices {
     const profiles = policy.otherwise === 'ask' ? p.services : [...new Set(policy.rules.filter(r => r.mode !== 'refuse').map(r => r.service))];
     const power = a.grantPowerKit(link.did, { profiles, roles: ['*'] }, { ttlMs: Date.parse(policy.until) - Date.now() });
     const escrow = await a.openAllowance(p, { ...allowance, power: power.power, ...(purse ? { purse: { id: purse, title: name } } : {}) });
-    const g: DeviceGrant = { name, policy, power, allowance: escrow, ref: p.ref, place: { zone: owner.zone, address: owner.address } };
+    const g: DeviceGrant = { name, policy, power, allowance: escrow, ref: p.ref, place: { zone: owner.zone, address: owner.address }, ...(purse ? { back: a.purses.address(purse) } : {}) };
     try { await this.send(link.url, link.did, MT_DEVICE_GRANT, { sealed: await seal(g as unknown as Json, [link.did]) } as unknown as Json); }
     catch (e) { await a.revokePower(power.power.document.id); throw e; }                 // the allowance closes with it
     this.all = this.all.filter(x => x !== old);
