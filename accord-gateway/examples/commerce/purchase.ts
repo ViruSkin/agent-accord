@@ -2,8 +2,8 @@
 import { z } from 'zod';
 import { canonicalString, unseal, type Json, type Did, type HashId, type DocumentPresentation, type ProximityLink } from 'accord-core';
 import { PROFILE, quotePurchase, executePurchase, disputeDeposit, type ArbiterChoice, type ChainRef } from '../../../accord-agent/examples/commerce/buy.ts';
-import { RETURN_PROFILE, type PlanPolicy, type ReturnPolicy } from '../../../accord-agent/examples/commerce/plan.ts';
-import { askReturn, startReturn, handBack, type ReturnItem, type ReturnOffer } from '../../../accord-agent/examples/commerce/returns.ts';
+import { RETURN_PROFILE, RETURN_COURIER_PROFILE, EXCHANGE_PROFILE, type PlanPolicy, type ReturnPolicy } from '../../../accord-agent/examples/commerce/plan.ts';
+import { askReturn, askCourierReturn, startReturn, handBack, takeExchange, type CourierReturn, type ExchangeItem, type Refund, type ReturnItem, type ReturnOffer } from '../../../accord-agent/examples/commerce/returns.ts';
 import { paidTo } from '../../src/claims.ts';
 import { esc } from '../../src/html.ts';
 import type { Gateway } from '../../src/gateway.ts';
@@ -19,17 +19,19 @@ export interface CommerceOptions {
 }
 
 /** Returns the shop has locked the money for: the goods are still to be brought. */
-const openReturns = (gw: Gateway) => gw.agent.deals.agreements().filter(d => d.agreement.offer.profile === RETURN_PROFILE).flatMap(d => {
+const openReturns = (gw: Gateway) => gw.agent.deals.agreements().filter(d => [RETURN_PROFILE, RETURN_COURIER_PROFILE, EXCHANGE_PROFILE].includes(d.agreement.offer.profile)).flatMap(d => {
   const s = gw.agent.party?.deal(d.id), sum = s && !s.closed ? gw.agent.party!.myLines(d.id).find(l => l.payout === 0 && l.state === 'locked')?.opening : null;
-  const t = d.agreement.offer.quotes[0]!.terms as unknown as { at: { name?: string; address?: string }; refund: unknown };
-  return sum ? [{ id: d.id, at: t.at, refund: t.refund, sum: { amount: sum.cap, currency: sum.currency } }] : [];
+  const { roles, quotes, profile } = d.agreement.offer, t = quotes.find(q => q.issuer === roles.seller)!.terms as unknown as { at: { name?: string; address?: string }; refund: unknown };
+  // the goods are given back already: with an exchange the other ones are still to come, but that is one visit
+  if (s?.facts.some(f => f.event === 'handed_back')) return [];
+  return sum ? [{ id: d.id, courier: profile === RETURN_COURIER_PROFILE, exchange: profile === EXCHANGE_PROFILE, at: t.at, refund: t.refund, sum: { amount: sum.cap, currency: sum.currency } }] : [];
 });
 const placeOf = (at: { name?: string; address?: string }) => [at.name, at.address].filter(x => typeof x === 'string').join(', ');
 
 /** Section of the person's page: what to bring back and where. */
 export function returnsSection(gw: Gateway): string {
   const list = openReturns(gw);
-  return list.length ? `<h2>Returns</h2><p>The shop has locked the money. At the counter hold your phone to the terminal and confirm here.</p><ul>${list.map(r => `<li>${r.sum.amount / 100} ${esc(r.sum.currency)} · ${esc(placeOf(r.at))}</li>`).join('')}</ul>` : '';
+  return list.length ? `<h2>Returns</h2><p>The shop has locked the money. At the counter (or to the courier) hold your phone to the terminal and confirm here.</p><ul>${list.map(r => `<li>${r.sum.amount / 100} ${esc(r.sum.currency)} · ${r.courier ? 'a courier will come' : esc(placeOf(r.at))}${r.exchange ? ' · exchange' : ''}</li>`).join('')}</ul>` : '';
 }
 
 /**
@@ -39,12 +41,19 @@ export function returnsSection(gw: Gateway): string {
 export async function bringBack(gw: Gateway, link: ProximityLink, id?: string) {
   const all = openReturns(gw), list = id ? all.filter(r => r.id === id) : all, r = list[0];
   if (!r || list.length > 1) throw new Error(r ? 'there are several returns: choose one' : 'there is no return with the money locked');
-  const { items } = await unseal(r.refund as never, gw.agent.keys) as unknown as { items: ReturnItem[] };
+  const { items, swap } = await unseal(r.refund as never, gw.agent.keys) as unknown as Refund;
   return new Promise<Awaited<ReturnType<typeof handBack>> | null>((resolve, reject) => {
-    gw.requestConfirmation(`Give the goods back at "${placeOf(r.at)}" for ${r.sum.amount / 100} ${r.sum.currency}`, { agreement: r.id, items, refund: r.sum } as unknown as Json, async () => {
+    gw.requestConfirmation(swap ? `Exchange at "${placeOf(r.at)}" for ${swap.map(s => `${s.title} × ${s.quantity}`).join(', ')}` : `Give the goods back ${r.courier ? 'to the courier' : `at "${placeOf(r.at)}"`} for ${r.sum.amount / 100} ${r.sum.currency}`, { agreement: r.id, items, ...(swap ? { instead: swap, pledge: r.sum } : { refund: r.sum }) } as unknown as Json, async () => {
       try { const x = await handBack(gw.agent, r.id, link); resolve(x); return { accepted: x.ok } as Json; } catch (e) { reject(e as Error); throw e; }
     }, () => resolve(null));
   });
+}
+
+/** The second half of an exchange, on the same visit: the person has the other goods in their hands and confirms it. */
+export function takeInstead(gw: Gateway, link: ProximityLink, id: string) {
+  return takeExchange(gw.agent, id as HashId, link, () => new Promise<boolean>(resolve => {
+    gw.requestConfirmation('You have looked at the other goods and take them', { agreement: id } as unknown as Json, async () => { resolve(true); return { taken: true } as Json; }, () => resolve(false));
+  }));
 }
 
 export function commerceTools(o: CommerceOptions) {
@@ -100,24 +109,28 @@ export function commerceTools(o: CommerceOptions) {
     },
   }, {
     name: 'commerce_return', title: 'Return a purchase or a part of it',
-    description: 'A purchase of the person, or one made for them by a representative (accord_purchases_for_me). After the deal is closed, by the shop\'s rules of return: asks the shop how much comes back, where to bring the goods and by when; after the person confirms, the shop locks the money. Before the order is handed over there is nothing to return — report "cancel" with accord_report. If the shop refuses against its own rules or does not answer — accord_claim.',
-    input: z.object({ agreement: z.string(), items: z.array(z.object({ sku: z.string(), quantity: z.number().int().positive() })).min(1).optional().describe('what to return; without it — everything that is left of the purchase') }),
+    description: 'A purchase of the person, or one made for them by a representative (accord_purchases_for_me). After the deal is closed, by the shop\'s rules of return: asks the shop how much comes back, where to bring the goods and by when; after the person confirms, the shop locks the money. by_courier — a courier comes for the goods to the person\'s address, the shop pays for it if its rules say so. items[].for — exchange for another variant (sku) of the same product at the same price. Before the order is handed over there is nothing to return — report "cancel" with accord_report. If the shop refuses against its own rules or does not answer — accord_claim.',
+    input: z.object({ agreement: z.string(), items: z.array(z.object({ sku: z.string(), quantity: z.number().int().positive(), for: z.string().optional().describe('sku to get instead; then for all items') })).min(1).optional().describe('what to return; without it — everything that is left of the purchase'), by_courier: z.boolean().optional() }),
     async run(x) {
-      const id = String(x.agreement) as HashId, items = x.items as ReturnItem[] | undefined, a = gw.agent.agreementOf(id), did = a.offer.roles.seller;
+      const id = String(x.agreement) as HashId, items = x.items as ReturnItem[] | ExchangeItem[] | undefined, exchange = !!items?.some(i => 'for' in i), a = gw.agent.agreementOf(id), did = a.offer.roles.seller;
       if (!did || a.offer.profile !== PROFILE) throw new Error('no such purchase');
       const at = async () => { const url = await gw.agent.locate(id, did); if (!url) throw new Error('the shop\'s address is unknown'); return { did, url }; };
       let shop = await at();
+      const from = gw.owner().zone;
+      if (x.by_courier && exchange) throw new Error('an exchange is only at the counter');
+      if (x.by_courier && !from) throw new Error('the person has not set where they live: the courier has nowhere to come');
       const goods = ((gw.agent.onBehalf.get(id) ? (await gw.agent.onBehalf.terms(id) as { goods: unknown }).goods : await unseal((a.offer.terms as { goods: unknown }).goods as never, gw.agent.keys)) as unknown as { items: { sku: string; title: string; quantity: number }[] }).items;
       const bought = goods.map(g => ({ sku: g.sku, title: g.title, quantity: g.quantity }));
-      const ask = () => askReturn(gw.agent, shop, id, items).catch(e => { throw new Error(`the shop did not arrange the return: ${(e as Error).message}. Bought: ${JSON.stringify(bought)}. If this is against its own rules, the person can make a claim: accord_claim`); });
-      const terms = (o: ReturnOffer) => ({ refund: { amount: o.refund.amount, currency: o.refund.currency }, items: o.refund.items, bring_to: o.at, bring_within_hours: Math.floor(o.bring_ms / 3_600_000) }) as unknown as Json;
+      const ask = (): Promise<ReturnOffer | CourierReturn> => (x.by_courier ? askCourierReturn(gw.agent, shop, id, { from: from!, arbiters: o.arbiters, ...(items ? { items } : {}), ...(o.schema ? { schema: o.schema } : {}) }) : askReturn(gw.agent, shop, id, items)).catch(e => { throw new Error(`the shop did not arrange the return: ${(e as Error).message}. Bought: ${JSON.stringify(bought)}. If this is against its own rules, the person can make a claim: accord_claim`); });
+      const terms = (r: ReturnOffer | CourierReturn) => ({ items: r.refund.items, ...(r.refund.swap ? { instead: r.refund.swap, pledge_until_you_get_it: { amount: r.refund.amount, currency: r.refund.currency } } : { refund: { amount: r.refund.amount, currency: r.refund.currency } }),
+        ...('carrier' in r ? { courier: gw.who(r.carrier.did), courier_within_hours: Math.floor(r.rules.pickup_ms / 3_600_000), carriage: 'paid by the shop' } : { bring_to: r.at, bring_within_hours: Math.floor(r.bring_ms / 3_600_000) }) }) as unknown as Json;
       const o1 = await ask(), names = o1.refund.items.map(i => `${bought.find(b => b.sku === i.sku)?.title ?? i.sku} × ${i.quantity}`).join(', ');
-      return askHuman(gw, `Return ${names}: ${o1.refund.amount / 100} ${o1.refund.currency} back`, { agreement: id, shop: gw.who(did), ...terms(o1) as object, ...paidTo(gw, id), bought } as unknown as Json, async () => {
+      return askHuman(gw, o1.refund.swap ? `Exchange ${names} for ${o1.refund.swap.map(s => s.title).join(', ')}` : `Return ${names}${x.by_courier ? ' by courier' : ''}: ${o1.refund.amount / 100} ${o1.refund.currency} back`, { agreement: id, shop: gw.who(did), ...terms(o1) as object, ...paidTo(gw, id), bought } as unknown as Json, async () => {
         shop = await at();
         const now = await ask();                                    // the person may think longer than a quote lives
         if (canonicalString(terms(now)) !== canonicalString(terms(o1))) throw new Error('the shop\'s terms of the return have changed: ask again');
-        const rid = await startReturn(gw.agent, shop, id, now, o.chain);
-        return { return: rid, ...terms(now) as object, next: 'An escrow.opened event for this return means that the shop has locked the money; only then bring the goods. At the counter the person holds their phone to the terminal and confirms on their page; escrow.closed — the money is back with whoever paid for the purchase.' } as unknown as Json;
+        const rid = await startReturn(gw.agent, shop, id, 'carrier' in now ? { ...now, address: (gw.owner().address ?? {}) as Json } : now, o.chain);
+        return { return: rid, ...terms(now) as object, next: 'An escrow.opened event for this return means that the shop has locked the money; only then bring the goods or give them to the courier. At the counter (or to the courier) the person holds their phone to the terminal and confirms on their page; escrow.closed — the money is back with whoever paid for the purchase.' } as unknown as Json;
       });
     },
   }, {
