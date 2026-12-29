@@ -149,7 +149,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
   ];
   for (const [i, brackets] of [[1, tariffs[0]!], [2, tariffs[1]!]] as const) {
     const name = `${['Andaman', 'Siam Trade'][i - 1]} Arbitration`;
-    const a = await Arbiter.init(d(`arbiter${i}`), { name, tariff: { currency: cur, brackets } });
+    const a = await Arbiter.init(d(`arbiter${i}`), { dispute_answer_ms: 0, name, tariff: { currency: cur, brackets } });
     const s = arbiterServe(a, 0); stops.push(s);
     a.node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
     joined(a.did, await a.node.connectChain(chain));
