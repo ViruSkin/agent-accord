@@ -253,6 +253,31 @@ describe('classifieds board', () => {
     expect(seller.gw.agent.whereabouts.pending()).not.toContain(arb.did);
   });
 
+  test('the seller has moved: the board shows the listing with the new address, and it can be bought; a board that was off learns it when it is back', async () => {
+    const seller = await w.person('Rita', 'D-1590', 100_000), buyer = await w.person('Yan', 'D-1595', 500_000), me = seller.gw.agent.did;
+    const l = await post(seller, 'Barometer'), old = seller.url, dir = seller.gw.dir;
+    expect(seller.gw.agent.registrations()[w.boardRef.did]).toEqual({ disclose: ['human', 'anchor_board'] });
+    seller.srv.stop(true); seller.gw.agent.close();
+
+    seller.gw = await Gateway.open(dir);
+    // the board is out of reach at the first attempt
+    const real = seller.gw.agent.registerAt.bind(seller.gw.agent);
+    let tries = 0;
+    seller.gw.agent.registerAt = (...a) => ++tries === 1 ? Promise.reject(new Error('fetch failed')) : real(...a);
+    const told = new Promise<void>(res => { const off = w.board.ix.onReceipt(r => { if (r.author === me) { off(); res(); } }); });
+    seller.srv = await startGateway(seller.gw, { port: 0, chain: w.chain, spheres: [boardSphere({ chain: w.chain })] });
+    seller.url = seller.srv.url;
+    expect(seller.url).not.toBe(old);
+    await step('the board learns the new address', told);
+    expect(tries).toBe(2);
+
+    const [hit] = await visible(buyer, 'barometer');
+    expect(hit).toMatchObject({ author: me, url: seller.url + '/' });
+    const peer = { did: me, url: seller.url };
+    const deal = await buyListing(buyer.gw.agent, peer, await quoteListing(buyer.gw.agent, peer, l.code, 'safe'), { chain: w.chain });
+    expect(mySales(seller.gw.agent).map(d => d.id)).toContain(deal.id);
+  });
+
   test('haggling: the seller\'s AI answers by itself under the person\'s rule — a counter-price, the last price; the purchase is at the haggled price', async () => {
     const sel = await w.person('Nina', 'D-2400', 100_000), buy = await w.person('Oleg', 'D-2500', 500_000);
     const peer = { did: sel.gw.agent.did, url: sel.url };
