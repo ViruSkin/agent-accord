@@ -29,6 +29,7 @@ Statuses: ⬜ not started · 🟨 in progress · ✅ done · ⏸ waiting on some
 - ✅ Shielded wallets and shielded escrow on zero-knowledge proofs
 - ✅ Audit by warrant, several jurisdictions, audit tags, turnover report (ADR 0023, 0049, 0051, 0052)
 - ✅ Payment from an account with an issuer: issuing the shortfall at the moment of locking, withdrawing a payout to the account (ADR 0102)
+- ✅ Returns and claims through the person's AI: the person confirms, the money comes back to whoever paid (ADR 0139)
 - ✅ Claims after a deal is closed: the arbiters of the deal hear them, a ruling that is not paid is seen in the reputation (ADR 0138)
 - ✅ Tax in the deal: jurisdiction rates on the network, withholding at payout by proof, the tax goes to the treasury (ADR 0099), sealed for it by the proof itself (ADR 0134); several kinds with their own rates in one payout, hidden from the network (ADR 0135); the tax of a returned purchase comes back to the seller (ADR 0136)
 - ✅ Secret ballot: one passport — one vote, a vote cannot be linked to a person, the result comes at the deadline (ADR 0100)

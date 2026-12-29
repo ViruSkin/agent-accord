@@ -156,3 +156,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0136. Tax back when a purchase is returned](0136-tax-back.md) — accepted
 - [0137. Return of a part of a purchase](0137-partial-return.md) — accepted
 - [0138. A claim after a deal is closed](0138-claim-after-closing.md) — accepted
+- [0139. Returns and claims through the person's AI](0139-return-and-claim-through-ai.md) — accepted
