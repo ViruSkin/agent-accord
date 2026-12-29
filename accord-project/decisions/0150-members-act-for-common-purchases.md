@@ -12,6 +12,7 @@ member could return the goods or complain: the deal names them and nobody else.
 1. **Every member is told.** The agent of the member who was told passes the deal on to the others at once: `bought` among the messages of the purse, with the keys of the sealed parts.
 2. **Any of those who decide in the purse acts for it**: the ones who may change its members and rules. In a family these are the adults. A child sees the purchase, but cannot return it.
 3. **The right is the key of the buyer's role.** They get it from the same agent, and only when the deal is over: in an open deal the key could cancel or accept the order.
+   *(Changed by [0154](0154-purse-members-act-in-open-deals.md): at once, if they could have paid this sum alone.)*
 4. **The holder of the key signs for their own did.** The shop and the arbiter check this signature by the key in the deal. They need to know nothing about the purse or its members, and the
    signature is of no use to anybody else.
 5. **The money still goes only to the address in the deal**, which is the purse's.

@@ -23,7 +23,7 @@ could not be returned and nobody could complain.
 - A purchase the representative paid for with their own money is not told: the money is not the principal's.
 - If the representative and the principal both want to return the goods, the shop counts what is left; for a second claim the first one is shown.
 - A power of attorney given before this change has no address in it: the principal gives a new one. The same if the principal has moved.
-- If the shop has moved, the principal does not find it: the arbiters tell its new address only to those they gave a quote to (0144).
+- If the shop has moved, the principal does not find it: the arbiters tell its new address only to those they gave a quote to (0144). *(Changed by [0153](0153-everybody-finds-a-side-that-moved.md): the principal can ask too.)*
 - An allowance out of a joint purse: a return goes to the address in the power of attorney, which is the person's own, not the purse's. *(Changed by [0149](0149-allowance-goes-back-to-whoever-paid.md): it goes to the purse.)*
 
 ## Rejected

@@ -27,8 +27,7 @@ the file away and answer for it only when asked.
 - A storage that manages to download the file from another one will pass. The defence is a distinct copy at each storage
   (a private file is encrypted for each with its own key). For public files the proof means "the file is available", not
   "the copy is its own".
-- A storage contract with the `held` fact is not implemented in code yet: in the concept, proofs are delivered by
-  subscription.
+- A storage contract with the `held` fact is in `accord-agent/examples/storage` and `accord-storage/examples/contract`.
 
 ## Alternatives considered
 - **Random checks by the owner on a timer.** Polling: a window between checks and a load on the owner.
