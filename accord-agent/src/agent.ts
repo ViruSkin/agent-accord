@@ -16,7 +16,7 @@ import {
 } from 'accord-core';
 
 import { payFromAccount, cashOut, fundFromAccount, type IssuerRef } from '../../accord-issuer/src/index.ts';
-import { isClaim, type ClaimTerms, Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { ClaimsAgainstUs, isClaim, type ClaimTerms, Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
 import { DocumentWallet } from './documents.ts';
@@ -66,7 +66,13 @@ export class Agent {
   readonly purses: Purses;
   /** The person's will (ADR 0133). */
   readonly will: Will;
-  private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) { this.purses = new Purses(this, channel); this.will = new Will(this, channel); }
+  /** Claims against the person after closed deals (ADR 0141). */
+  readonly claims: ClaimsAgainstUs;
+  private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) { this.purses = new Purses(this, channel); this.will = new Will(this, channel);
+    const me = this;
+    this.claims = new ClaimsAgainstUs({ dir, keys, get party() { return me.party; }, closure: id => me.closure(id),
+      deal: id => me.deals.agreement(id) ?? me.provided().deal(id)?.agreement ?? null, keep: a => { me.provided().keep(a); } }, channel);
+  }
 
   static paths(dir: string) {
     return { keys: join(dir, 'keys.json'), next: join(dir, 'next-key.json'), trust: join(dir, 'trust.json'), own: join(dir, 'own'), indexers: join(dir, 'indexers'), evidence: join(dir, 'evidence'), credential: join(dir, 'credential.json'), copies: join(dir, 'credential-copies.json'), documents: join(dir, 'documents.json'), log: join(dir, 'log.jsonl'), closures: join(dir, 'closures'), circle: join(dir, 'circle.json'), bank: join(dir, 'bank.json') };
@@ -527,7 +533,8 @@ export class Agent {
   get deals(): AgentDeals { return new AgentDeals(this.dir, this.keys, this.channel, this.party); }
 
   // ---------- dispute (spec 06 §Dispute, ADR 0122) ----------
-  private agreementOf(id: string): Agreement {
+  /** A deal of ours, whichever side proposed it. */
+  agreementOf(id: string): Agreement {
     const a = this.deals.agreement(id as HashId) ?? this.provided().deal(id as HashId)?.agreement;
     if (!a) throw new Error('no such deal');
     return a;
@@ -630,6 +637,8 @@ export class Agent {
       for (const fn of this.dealListeners.keys()) this.deliver(fn, e);
     });
     for (const d of this.provided().deals()) if (d.status === 'accepted' && p.deal(d.id)) this.concludeOpened(d.id);
+    // the outcome of deals that closed while we were away
+    for (const d of [...this.deals.agreements(), ...this.provided().deals()]) { const c = p.missedClosure(d.id); if (c) this.saveClosure(c as unknown as Closure); }
     // what was missed goes to those that tolerate a replay
     for (const [fn, o] of this.dealListeners) if (o.replay) p.replay(e => this.deliver(fn, e));
     // allowances close the moment the power of attorney is revoked, by a network event; what was revoked while we were away — by a one-time check
