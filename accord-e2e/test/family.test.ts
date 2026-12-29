@@ -5,7 +5,7 @@ setDefaultTimeout(25_000);
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { proximityPair, serveParticipant, type Did, type HashId, type Json, type PurseMember } from '../../accord-core/src/index.ts';
-import { Agent, Device, type PurseQuestion } from '../../accord-agent/src/index.ts';
+import { Agent, Device, fileClaim, type PurseQuestion } from '../../accord-agent/src/index.ts';
 import { shutdownZk } from '../../accord-chain/src/index.ts';
 import { Gateway, startGateway } from '../../accord-gateway/src/index.ts';
 import { HitBook, coreTools } from '../../accord-gateway/src/tools.ts';
@@ -169,7 +169,7 @@ describe('family', () => {
     mom.backTo = () => mom.payTo();
     await expect(startReturn(mom, shop, deal, await askReturn(mom, shop, deal), w.chain)).rejects.toThrow('the address in the purchase');
     mom.backTo = right;
-    await expect(askReturn(dad, shop, deal)).rejects.toThrow('no such purchase');
+    await expect(dad.deals.requestQuote(shop.did, shop.url, { return_of: deal })).rejects.toThrow('no such purchase');
     await gran.party!.wallet.flush();
     const before = gran.party!.wallet.balance(CUR), o = await askReturn(gran, shop, deal), last = await startReturn(gran, shop, deal, o, w.chain);
     await seen(gran, () => gran.party!.myLines(last).length > 0);
@@ -192,17 +192,33 @@ describe('family', () => {
     await leftIs(kid, before - done.amount!.amount);
     expect(mom.party!.wallet.balance(CUR)).toBe(own);
 
+    // everybody in the family sees what it has bought; the key comes when the deal is over, and only to the adults (ADR 0150)
+    const about = (a: Agent, ok: () => unknown) => new Promise<void>(r => { const off = a.onBehalf.on(t), net = a.party!.on(t); function t() { if (ok()) { queueMicrotask(() => { off(); net(); }); r(); } } t(); });
+    const dealId = done.agreement as HashId;
+    await Promise.all([dad, kid].map(a => about(a, () => a.onBehalf.get(dealId))));
+    for (const a of [dad, kid]) { expect(a.onBehalf.key(dealId)).toBeNull(); expect((await a.onBehalf.terms(dealId) as any).goods.items[0].quantity).toBe(1); }
     const [courier, near] = proximityPair(), [cosign] = await Promise.all([w.carrier.node.meet(done.agreement as HashId, courier, { with: 'buyer' }), fridge.answerMeeting(near)]);
     expect((await w.carrier.node.fact(done.agreement as HashId, 'delivered', { cosign: cosign as unknown as Json })).ok).toBe(true);
-    // mom returns what it has bought: the money goes to the purse, not to her (ADR 0149)
-    const bought = mom.onBehalf.list().find(d => d.id === done.agreement)!, buyer = (bought.agreement.offer.terms as any).payment.pay_to.buyer, shop = { did: w.shop.node.did, url: bought.urls[w.shop.node.did]! };
+    // dad returns what it has bought, though it is mom who has connected it: the money goes to the purse (ADR 0149, 0150)
+    const bought = mom.onBehalf.get(dealId)!, buyer = (bought.agreement.offer.terms as any).payment.pay_to.buyer, shop = { did: w.shop.node.did, url: dad.onBehalf.get(dealId)!.urls[w.shop.node.did]! };
     expect(buyer).toEqual(mom.purses.address(id));
-    expect(paidTo(gw, bought.id)).toEqual({ money_goes_to: 'the joint purse "Home"' });
-    await new Promise<void>(r => { const t = () => { if (w.shop.node.party!.deal(bought.id)?.closed) { off(); r(); } }, off = w.shop.node.party!.on(t); t(); });
-    const o = await askReturn(mom, shop, bought.id), rid = await startReturn(mom, shop, bought.id, o, w.chain), [phone, till] = proximityPair();
-    await new Promise<void>(r => { const t = () => { if (mom.party!.myLines(rid).length) { off(); r(); } }, off = mom.party!.on(t); t(); });
-    await Promise.all([handBack(mom, rid, phone), acceptReturnAtCounter(w.shop.node, rid, till)]);
-    await leftIs(dad, before - done.amount!.amount + o.refund.amount);
+    expect(paidTo(gw, dealId)).toEqual({ money_goes_to: 'the joint purse "Home"' });
+    await new Promise<void>(r => { const t = () => { if (w.shop.node.party!.deal(dealId)?.closed) { off(); r(); } }, off = w.shop.node.party!.on(t); t(); });
+    await dad.purses.until(() => dad.onBehalf.key(dealId) ?? undefined);
+    await expect(askReturn(kid, shop, dealId)).rejects.toThrow('those who decide in the purse');
+    const right = dad.acting(dealId)!;
+    await expect(kid.deals.requestQuote(shop.did, shop.url, { return_of: dealId, acting: right })).rejects.toThrow('no such purchase');   // the right is dad's, not whoever's
+    const cash = dad.party!.wallet.balance(CUR), o = await askReturn(dad, shop, dealId), rid = await startReturn(dad, shop, dealId, o, w.chain), [phone, till] = proximityPair();
+    await new Promise<void>(r => { const t = () => { if (dad.party!.myLines(rid).length) { off(); r(); } }, off = dad.party!.on(t); t(); });
+    await Promise.all([handBack(dad, rid, phone), acceptReturnAtCounter(w.shop.node, rid, till)]);
+    await leftIs(kid, before - done.amount!.amount + o.refund.amount);
+    expect(dad.party!.wallet.balance(CUR)).toBe(cash);
     expect(mom.party!.wallet.balance(CUR)).toBe(own);
-  }, 60_000);
+
+    // he can complain too, and the others know of it; a child cannot
+    await expect(fileClaim(kid, { deal: dealId, role: 'seller', amount: 1_000, statement: 'broken' })).rejects.toThrow('those who decide in the purse');
+    const claim = await fileClaim(dad, { deal: dealId, role: 'seller', amount: 1_000, statement: 'it came broken', url: shop.url });
+    expect(claim.case.status).toBe('open');
+    await about(mom, () => mom.onBehalf.get(claim.id)?.claim);
+  }, 90_000);
 });
