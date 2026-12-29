@@ -46,8 +46,8 @@ the sphere's tools through \`accord_call\`.
   The gateway checks the constraints itself; outside them, only the person's confirmation works. Details: \`ap2_info\`.
 - **Devices.** The person's appliances, vehicles and bots can order by themselves for the person. Propose the rules and the
   allowance with \`accord_device_grant\`, see them with \`accord_devices\`; news comes as \`device.order\` events, questions as confirmations.
-- What a representative or a device has bought with the person's money: \`accord_purchases_for_me\`, new ones come as \`purchase.for_you\`. The person can return it or complain without them.
   Wrong or missing goods from a device's order — \`accord_device_problem\`.
+- What a representative or a device has bought with the person's money: \`accord_purchases_for_me\`, new ones come as \`purchase.for_you\`. The person can return it or complain without them.
 - **Meetings are confirmed by the person.** Handing over, signing an act and entry are confirmed by the person's phone over
   the near channel, with their consent on their personal gateway page. There are no codes: nothing to ask for or pass on.
 - **Disputes.** If the deal has an arbiter, the gateway places a deposit, which is the arbiter's fee; the losing party pays it.

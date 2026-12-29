@@ -160,6 +160,7 @@ Spheres add their own types (with the sphere's prefix); the core does not know t
 | `ap2.surface.watch` (stream: `ap2.surface.hello`, then `ap2.surface.request`), `ap2.surface.answer` → `ap2.surface.answered` | 14 | The person's device at the gateway: delegation requests and signed mandates |
 | `accreditor.anchor` → `accreditor.anchor_value` | 09 | Reputation anchor by document: `{ sphere, blinded }` → `{ evaluated }`, blindly (OPRF) |
 | `accord.document.fetch` → `accord.documents` | 09 | A holder collects its documents |
+| `power.deal` | 04 | A representative tells the principal about a deal made with their money |
 | `arbiter.moved` → `arbiter.moved` | 06 | A side's new address, for the arbiters of its deals |
 | `arbiter.where` → `arbiter.where` | 06 | Where another side of the deal is now, for the one who holds the arbiter's quote |
 | `arbiter.dispute`, `arbiter.evidence` → `arbiter.case`; `arbiter.watch` (subscription) | 06 | A case with the arbiter and its progress |
