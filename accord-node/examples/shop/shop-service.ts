@@ -2,7 +2,7 @@
 // The shop seals the contents and prices for the buyer; it does not see the buyer's address, nor the delivery payment.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, canonicalString, distanceM, verifyDocumentPresentation, offerId, type Json, type Quote, type Offer, type HashId, type TrustView, type Document, type DocumentPresentation, type PresentedDocument, type ProximityLink, readJson, writeJson } from 'accord-core';
+import { AccordError, canonicalString, distanceM, verifyDocumentPresentation, offerId, principalsOf, type Json, type Quote, type Offer, type HashId, type TrustView, type Document, type DocumentPresentation, type PresentedDocument, type ProximityLink, readJson, writeJson } from 'accord-core';
 import { TAX_PARTS, returnFits, factBy, seatOf, taxTerms, taxTermsCm, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { refundOf, type Refund, type ReturnItem } from './refund.ts';
 import { Node, payBy, startServer, type DealBehavior } from '../../src/index.ts';
@@ -385,12 +385,12 @@ const goodsOf = async (node: Node, purchase: HashId): Promise<GoodsPart> => {
 };
 
 /**
- * Return quote: only to the buyer of this purchase, by the rules from our quote, within the term after the deal closed,
+ * Return quote: only to the buyer of this purchase (or to the principal they bought it for, ADR 0148), by the rules from our quote, within the term after the deal closed,
  * everything except goods by weight; `items` — a part of the purchase (ADR 0137). Bring the goods to a shop location (not a warehouse).
  */
 async function returnQuote(node: Node, opts: ShopOptions, from: Did, reqId: string, id: unknown, items: unknown) {
   const d = typeof id === 'string' ? node.deals().deal(id as HashId) : null;
-  if (!d || d.agreement.offer.profile !== PROFILE || d.agreement.offer.roles.buyer !== from) throw new AccordError('not_found', 'we have no such purchase with you');
+  if (!d || d.agreement.offer.profile !== PROFILE || (d.agreement.offer.roles.buyer !== from && principalsOf(d.agreement).buyer !== from)) throw new AccordError('not_found', 'we have no such purchase with you');
   const mine = d.agreement.offer.quotes.find(q => q.issuer === node.did);
   const rules = (mine?.terms as Body | undefined)?.returns as unknown as ReturnPolicy | undefined;
   if (!rules) throw new AccordError('not_offered', 'this purchase cannot be returned');
@@ -420,9 +420,11 @@ async function acceptReturn(node: Node, opts: ShopOptions, offer: Offer, myQuote
   const got = closedDeals(node)[qt.return_of]?.got;
   if (!got || !sameRefund(refund, refundNow(node, qt.return_of, await goodsOf(node, qt.return_of), got, refund.items))) throw new AccordError('forbidden', 'another return of this purchase has been arranged meanwhile: ask for a new quote');
   if (!same(p.plan, returnPlan(qt.bring_ms)) || p.keys.seller !== qt.deal_key || !p.pay_to.buyer) throw new AccordError('forbidden', 'the return plan does not follow our rules');
+  const bought = (node.deals().deal(qt.return_of)?.agreement.offer.terms as Body | undefined)?.payment as unknown as ChainPayment | undefined, buyer = bought?.keys.buyer;
+  // whoever brings the goods, the money goes to whoever paid (ADR 0147)
+  if (!bought || p.pay_to.buyer.owner !== bought.pay_to.buyer?.owner) throw new AccordError('forbidden', 'the money goes back to the address in the purchase');
   if (refund.tax) {
     // without the buyer's signature the treasury does not give the tax back
-    const bought = node.deals().deal(qt.return_of)?.agreement.offer.terms as Body | undefined, buyer = (bought?.payment as unknown as ChainPayment | undefined)?.keys.buyer;
     if (!buyer || !returnFits(buyer, t.tax_sig, { chain: node.party!.client.chain, purchase: { escrow: qt.return_of, payout: refund.tax.payout }, key: p.keys.buyer!, to: p.pay_to.buyer.owner, parts: refund.tax.parts })) throw new AccordError('forbidden', 'the return of the tax is not signed by the buyer');
   }
 }
