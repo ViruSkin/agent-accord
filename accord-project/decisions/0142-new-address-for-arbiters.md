@@ -15,7 +15,7 @@ A claim can come long after a deal. The arbiter tells the other side at the addr
 
 ## Consequences
 - The arbiter learns that the sender takes part in a deal with this quote. It learns neither what the deal is nor its other sides.
-- The time for the answer runs from when the claim was made, not from when it was delivered.
+- The time for the answer runs from when the claim was made, not from when it was delivered (changed by [0145](0145-answer-time-from-delivery.md)).
 - An arbiter that has itself moved is not found this way.
 
 ## Rejected
