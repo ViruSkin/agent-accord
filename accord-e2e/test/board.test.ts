@@ -5,14 +5,15 @@ import { drawnArbiter } from '../../accord-chain/src/index.ts';
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
 import { proximityPair, principalsOf, type HashId, type Json } from '../../accord-core/src/index.ts';
-import type { Agent } from '../../accord-agent/src/index.ts';
+import { fileClaim, type Agent } from '../../accord-agent/src/index.ts';
 import { complain, bondEvidence } from '../../accord-agent/examples/bond/bond.ts';
 import { quoteLot, placeBid, onBidOutcome, stopBidTimers, type BidOutcome } from '../../accord-agent/src/auction.ts';
 import { startAuction } from '../../accord-agent/examples/board/board.ts';
 import { saleFor } from '../../accord-agent/examples/board/board.ts';
 import { postListing, withdrawListing, quoteListing, buyListing, handOver, mySales, disputeSale, saleEvidence } from '../../accord-agent/examples/board/board.ts';
 import { SCHEMA, LISTING } from '../../accord-agent/examples/board/profile.ts';
-import { HitBook } from '../../accord-gateway/src/tools.ts';
+import { HitBook, coreTools } from '../../accord-gateway/src/tools.ts';
+import { claimsSection } from '../../accord-gateway/src/claims.ts';
 import { boardTools } from '../../accord-gateway/examples/board/board.ts';
 import { startBoardWorld, type BoardWorld, type Person } from '../src/board-world.ts';
 
@@ -188,6 +189,38 @@ describe('classifieds board', () => {
     await buyer.gw.agent.party!.wallet.waitUntil(() => w.bal(buyer.gw.agent.party) === b1 + 100_000);     // the rest of the price and their own arbiter's fee come back
   });
   const step = <T,>(label: string, p: Promise<T>, ms = 40_000) => Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`haggling: timed out waiting — ${label}`)), ms))]);
+  test('a claim against a person who sold: their gateway tells them, they answer with a deposit; the ruling takes a part, the rest comes back', async () => {
+    const seller = await w.person('Vera', 'D-1550', 100_000), buyer = await w.person('Gleb', 'D-1560', 500_000);
+    const l = await post(seller, 'Film camera'), peer = { did: seller.gw.agent.did, url: seller.url };
+    const deal = await buyListing(buyer.gw.agent, peer, await quoteListing(buyer.gw.agent, peer, l.code, 'safe'), { chain: w.chain }), id = deal.id as HashId;
+    const s0 = w.bal(seller.gw.agent.party), event = async (p: Person, fits: (e: { kind: string; data: any }) => boolean) => { let seq = 0; for (;;) { const e = await p.gw.nextEvent(seq); seq = e.seq; if (fits(e)) return e.data as Record<string, any>; } };
+    await meet(seller.gw.agent, id, x => buyer.gw.agent.answerMeeting(x, q => q.escrow === id));
+    expect((await buyer.gw.agent.deals.fact(id, 'received')).ok).toBe(true);
+    await Promise.all([buyer, seller].map(p => event(p, e => e.kind === 'escrow.closed' && e.data.agreement === id)));
+    await seller.gw.agent.party!.wallet.waitUntil(() => w.bal(seller.gw.agent.party) === s0 + 150_000);
+
+    const c = await fileClaim(buyer.gw.agent, { deal: id, role: 'seller', amount: 60_000, statement: 'The shutter was <b>glued</b>, the listing said it works', url: seller.url });
+    const got = await event(seller, e => e.kind === 'claim.received');
+    expect(got).toMatchObject({ claim: c.id, agreement: id, state: 'to_answer', amount: 60_000, what: { title: 'Film camera' }, their_words: expect.stringContaining('glued') });
+    expect(claimsSection(seller.gw)).not.toContain('<b>glued');                 // seen without any AI, and somebody else's words are only text
+    expect(claimsSection(buyer.gw)).toBe('');
+
+    const run = (nm: string, a: Record<string, unknown>) => coreTools(seller.gw, new HitBook()).find(t => t.name === nm)!.run(a) as Promise<Record<string, any>>;
+    const ask = await run('accord_claim_answer', { claim: c.id, text: 'It worked at the meeting, the buyer tried it', deposit: true });
+    expect(ask.summary.deposit).toBe(got.deposit_to_secure);
+    expect(seller.gw.agent.claims.get(c.id)!.answered).toBeUndefined();              // nothing goes out before the person agrees
+    await seller.gw.decide(ask.confirmation, true);
+    const done = await event(seller, e => (e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === ask.confirmation);
+    expect(done.result).toMatchObject({ state: 'answered', deposit: got.deposit_to_secure });
+    const drawn = await buyer.gw.agent.drawnArbiter(c.id), arb = w.arbiters.find(x => x.a.did === drawn.did)!;
+    expect(arb.a.case(c.id)!.evidence.map(e => e.text)).toContain('It worked at the meeting, the buyer tried it');
+    await arb.a.rule(c.id, { amounts: { claimant: 40_000 }, reason: 'the defect was hidden; the camera is still worth something' });
+    await event(seller, e => e.kind === 'escrow.closed' && e.data.agreement === c.id);
+    await seller.gw.agent.party!.wallet.waitUntil(() => w.bal(seller.gw.agent.party) === s0 + 150_000 - 40_000);
+    expect((await run('accord_claims_received', {}))[0]).toMatchObject({ claim: c.id, state: 'lost' });     // lost and paid
+    await expect(run('accord_claim_answer', { claim: c.id, text: 'more', deposit: false })).rejects.toThrow('the claim is over');
+  });
+
   test('haggling: the seller\'s AI answers by itself under the person\'s rule — a counter-price, the last price; the purchase is at the haggled price', async () => {
     const sel = await w.person('Nina', 'D-2400', 100_000), buy = await w.person('Oleg', 'D-2500', 500_000);
     const peer = { did: sel.gw.agent.did, url: sel.url };

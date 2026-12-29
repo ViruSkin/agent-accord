@@ -158,3 +158,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0138. A claim after a deal is closed](0138-claim-after-closing.md) — accepted
 - [0139. Returns and claims through the person's AI](0139-return-and-claim-through-ai.md) — accepted
 - [0140. An organization notices a claim and answers it](0140-claims-noticed-by-organization.md) — accepted
+- [0141. A person learns of a claim against them and answers it](0141-claims-against-a-person.md) — accepted

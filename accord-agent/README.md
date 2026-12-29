@@ -65,6 +65,7 @@ a check of the car's passport and the driver's shift, a booking with a no-show d
   - `deals.fact(id, 'received')` — confirm receipt (or `disputed`);
   - `deals.deposit(id, lines, role)` — a deposit, for example in a dispute;
   - `fileClaim(agent, { deal, role, amount, statement, url })` — a claim after a deal is closed (ADR 0138), `pursueClaim` — go on after a failure.
+  - `agent.claims` — claims against the person (ADR 0141): `on`, `list`, `state`, `answer(id, { text, deposit })`; the same as at an organization's node.
 - **Changes arrive by themselves** (`deals.watch`, on the command line `watch`): facts from the
   shop and the courier ("handed over", "delivered"), lines "to be paid out" and "to be refunded", at the
   moment of the block. The agent collects a refund into the wallet itself. The buyer sees at once that the
