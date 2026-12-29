@@ -4,11 +4,13 @@ import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from '
 setDefaultTimeout(25_000);
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { serveParticipant, type Did, type HashId, type Json, type PurseMember } from '../../accord-core/src/index.ts';
+import { proximityPair, serveParticipant, type Did, type HashId, type Json, type PurseMember } from '../../accord-core/src/index.ts';
 import { Agent, Device, type PurseQuestion } from '../../accord-agent/src/index.ts';
 import { shutdownZk } from '../../accord-chain/src/index.ts';
 import { Gateway, startGateway } from '../../accord-gateway/src/index.ts';
 import { buy } from '../../accord-agent/examples/commerce/buy.ts';
+import { askReturn, startReturn, handBack } from '../../accord-agent/examples/commerce/returns.ts';
+import { acceptReturnAtCounter, handOut } from '../../accord-node/examples/shop/shop-service.ts';
 import { goodsForDevice } from '../../accord-agent/examples/commerce/device.ts';
 import { familyCharter } from '../../accord-agent/examples/family/family.ts';
 import { startWorld, REPO, CUR, type World } from '../src/world.ts';
@@ -84,12 +86,30 @@ describe('family', () => {
     const q = await question(dad, 'lamp for my room');
     expect(JSON.stringify(q.details)).toContain(w.shop.node.did);             // the parties of the signed agreement, not the child's words
     await dad.purses.answer(q.id, true);
-    expect((await buying).ok).toBe(true);
+    const lamps = await buying;
+    expect(lamps.ok).toBe(true);
+    bought = lamps.agreementId as HashId;
     const out = kid.purses.pay(id, kid.payTo(), m(50_000), 'a gift').then(() => 'paid', e => (e as Error).message);
     await dad.purses.answer((await question(dad, 'a gift')).id, false);
     expect(await Promise.race([out, Bun.sleep(300).then(() => 'waiting')])).toBe('waiting');      // mom may still agree
     await page('a gift', false);
     expect(await out).toContain('declined');
+  });
+
+  let bought: HashId;
+  test('the child returns what was bought from the purse: the money goes back to the purse, not to the child (ADR 0139)', async () => {
+    const shop = { did: w.shop.node.did, url: w.shop.url }, over = (e: string) => new Promise<void>(r => { const t = () => !!kid.party!.deal(e)?.closed; const off = kid.party!.on(() => { if (t()) { off(); r(); } }); if (t()) { off(); r(); } });
+    await w.shop.node.fact(bought, 'ready');
+    const [a, b] = proximityPair();
+    await Promise.all([kid.answerMeeting(a, () => true), handOut(w.shop.node, bought, b)]);
+    await kid.deals.fact(bought, 'received');
+    await over(bought);
+    const before = left(kid), own = kid.party!.wallet.balance(CUR), o = await askReturn(kid, shop, bought), rid = await startReturn(kid, shop, bought, o, w.chain);
+    await new Promise<void>(r => { const t = () => kid.party!.myLines(rid).length > 0; const off = kid.party!.on(() => { if (t()) { off(); r(); } }); if (t()) { off(); r(); } });
+    const [phone, counter] = proximityPair();
+    await Promise.all([handBack(kid, rid, phone), acceptReturnAtCounter(w.shop.node, rid, counter)]);
+    await leftIs(dad, before + o.refund.amount);
+    expect(kid.party!.wallet.balance(CUR)).toBe(own);
   });
 
   test('a common refrigerator: its allowance is from the purse, what is left goes back there', async () => {

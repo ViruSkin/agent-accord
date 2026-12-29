@@ -66,6 +66,7 @@ All organizations get passports from the verifier and register with the indexers
 14. **Other scenarios** — one file per sphere or core mechanism:
     - `ap2-device.test.ts` — AP2 mandates from a user credential (spec 14 §Mandates from a user credential, ADR 0069)
     - `audit.test.ts` — audit by warrant (spec 11, ADR 0023)
+    - `gateway.test.ts` also has a return and a claim through the AI (ADR 0139)
     - `claim.test.ts` — a claim after a closed deal: answered with a deposit, left without an answer, what the reputation shows (ADR 0138)
     - `tax.test.ts` — tax in deal: the tax authority's rate, withholding at payout, tax to the treasury, found by its wallet itself; kinds of tax, a purchase in a shop, a warrant, the tax of a returned purchase (ADR 0099, 0134–0136)
     - `vote.test.ts` — secret ballot: residents' votes, a repeat vote is rejected, the result at the moment of the deadline (ADR 0100)
