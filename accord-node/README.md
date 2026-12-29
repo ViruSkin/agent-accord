@@ -85,6 +85,7 @@ bun run cli chain --data data/org --url http://127.0.0.1:7600 --id accord-local 
 bun run cli serve --data data/org --port 7400
 bun run cli deals --data data/org
 bun run cli fact <id> <event> [--payload '<json>'] [--role <role>] --data data/org
+bun run cli address https://new.example --data data/org   # we have moved; after a restart the indexers and the arbiters of our deals are told (ADR 0142)
 bun run cli claims --data data/org                  # claims against us: state, sum, answer before when; `claim <id>` — one in full
 bun run cli claim-answer <id> --text "…" [--deposit] [--node http://127.0.0.1:7400] --data data/org   # through the running service
 bun run cli review <id> --role <role> --rating 1..5 --text "…" --data data/org
