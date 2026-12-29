@@ -217,8 +217,20 @@ describe('family', () => {
 
     // he can complain too, and the others know of it; a child cannot
     await expect(fileClaim(kid, { deal: dealId, role: 'seller', amount: 1_000, statement: 'broken' })).rejects.toThrow('those who decide in the purse');
-    const claim = await fileClaim(dad, { deal: dealId, role: 'seller', amount: 1_000, statement: 'it came broken', url: shop.url });
+    // the fee is from the purse, by its rules: today's purchases without asking are used up, so mom has to agree (ADR 0151)
+    const had = left(dad), paper = { deal: dealId, role: 'seller', amount: 1_000, statement: 'it came broken', url: shop.url };
+    await expect(fileClaim(dad, { ...paper, from: { purse: 'another' } })).rejects.toThrow('its own purchase');
+    const asked = page('the fee of the arbiter', true), claim = await fileClaim(dad, { ...paper, from: { purse: id } });
+    await asked;
     expect(claim.case.status).toBe('open');
     await about(mom, () => mom.onBehalf.get(claim.id)?.claim);
+    const { fee } = await new Promise<{ fee: number }>(r => { const off = w.shop.node.claims.on(c => { if (c.id === claim.id) { queueMicrotask(() => off()); r(c); } }); });
+    await leftIs(mom, had - fee);
+    const line = await kid.purses.until(() => (kid.purses as any).s.purses[id].entries.find((e: { escrow?: string }) => e.escrow === claim.id));
+    expect(line).toMatchObject({ title: 'claim: the fee of the arbiter', deal: { claim_about: dealId, ruled_money_goes_to: 'this purse' } });
+    await w.shop.node.claims.answer(claim.id, { text: 'it was whole', deposit: true });
+    await w.arbiters[0]!.a.rule(claim.id, { amounts: { claimant: 1_000 + fee }, reason: 'broken' });
+    await leftIs(kid, had + 1_000);                                          // the ruled sum and the fee
+    expect(dad.party!.wallet.balance(CUR)).toBe(cash);
   }, 90_000);
 });
