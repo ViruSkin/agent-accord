@@ -22,7 +22,7 @@ const until = (p: Party, ok: () => boolean) => new Promise<void>(r => { if (ok()
 const me = () => w.agent.party!, c = () => courier.node.party!, l = () => locker.node.party!;
 
 beforeAll(async () => {
-  w = await startWorld({ dir: new URL('../.test-data/parcel/', import.meta.url).pathname, buyerFunds: 2_000_000 });
+  w = await startWorld({ dir: new URL(`../.test-data/parcel${process.env.PART ?? ''}/`, import.meta.url).pathname, buyerFunds: 2_000_000 });
   const make = async (name: string, routes: { from: string; to: string; per_kg: number; hold_ms: number }[], pickup: boolean) => {
     let h!: Holder;
     const o = await w.org(name, { legal_name: name }, n => { h = new Holder(n, { chains: [w.chain.did], arbiters: w.shopArbiterPolicy.arbiters, value_max: 500_000, storage_ms: 12_000, claim_ms: 4_000, pickup, inspect: looks, routes: routes.map(r => ({ ...r, currency: CUR })) }); return { behavior: h.behavior(), extra: h.handlers() }; });
@@ -31,7 +31,7 @@ beforeAll(async () => {
   };
   ({ h: courier, url: courierUrl } = await make('courier', [{ from: 'home', to: 'locker-7', per_kg: 10_000, hold_ms: 60_000 }, { from: 'home', to: 'locker-8', per_kg: 10_000, hold_ms: 4_000 }], false));
   ({ h: locker, url: lockerUrl } = await make('locker', ['7', '8'].map(k => ({ from: `locker-${k}`, to: 'recipient', per_kg: 5_000, hold_ms: 60_000 })), true));
-  kim = await Agent.init(new URL('../.test-data/parcel/kim/', import.meta.url).pathname);
+  kim = await Agent.init(new URL(`../.test-data/parcel${process.env.PART ?? ''}/kim/`, import.meta.url).pathname);
   await kim.connectChain({ url: w.chain.url, chain: w.chain.chain });
   kimSrv = serveParticipant({ keys: kim.keys, port: 0, handlers: { ...kim.handlers(recipientBehavior(kim, { chains: [w.chain.did], expects: from => from === w.agent.did })), ...recipientHandlers(kim) } });
   await w.agent.connectChain({ url: w.chain.url, chain: w.chain.chain });

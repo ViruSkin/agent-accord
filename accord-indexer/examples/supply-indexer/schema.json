@@ -55,6 +55,12 @@
           "filter": true,
           "max": 64
         },
+        "delivery": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "max": 16
+        },
         "place": {
           "type": "string",
           "required": true,

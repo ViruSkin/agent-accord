@@ -430,12 +430,12 @@ export class Node {
    * works only for our role key. It goes into a fact as cosign.
    */
   async meet(agreementId: HashId, link: ProximityLink, opts: { with: string; role?: string; about?: string }): Promise<MeetingToken> {
-    const d = this.deals().deal(agreementId);
-    if (!d || d.status !== 'concluded') throw new Error('no concluded agreement with this id');
-    const my = rolesOf(d.agreement.offer, this.did);
+    const d = this.deals().deal(agreementId), offer = d ? (d.status === 'concluded' ? d.agreement.offer : null) : this.client().agreement(agreementId)?.offer;
+    if (!offer) throw new Error('no concluded agreement with this id');
+    const my = rolesOf(offer, this.did);
     const role = opts.role ?? (my.length === 1 ? my[0]! : undefined);
     if (!role || !my.includes(role)) throw new Error(`specify the role: ${my.join(', ')}`);
-    const keys = ((d.agreement.offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys) ?? {};
+    const keys = ((offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys) ?? {};
     const peerKey = keys[opts.with];
     if (!peerKey) throw new Error(`the deal has no key for role ${opts.with}`);
     const { token } = await requestMeeting(link, { key: this.chain().keyFor(agreementId), role, with: opts.with, escrow: agreementId, peerKey, ...(opts.about !== undefined ? { about: opts.about } : {}) });
@@ -448,8 +448,7 @@ export class Node {
    */
   answerMeeting(link: ProximityLink, confirm: (r: MeetingRequest) => boolean | Promise<boolean>): Promise<MeetingToken | null> {
     const p = this.party;
-    const deals: MeetingDeal[] = !p ? [] : this.deals().deals().flatMap(d => {
-      if (d.status !== 'concluded') return [];
+    const deals: MeetingDeal[] = !p ? [] : [...this.deals().deals().filter(d => d.status === 'concluded'), ...this.client().agreements()].flatMap(d => {
       const s = p.deal(d.id), role = rolesOf(d.agreement.offer, this.did)[0];
       const peers = ((d.agreement.offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys) ?? {};
       return s && !s.closed && role ? [{ escrow: d.id, role, key: p.keyFor(d.id), peers }] : [];

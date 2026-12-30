@@ -4,12 +4,15 @@ import { readFileSync } from 'node:fs';
 import { serveParticipant, type Did } from '../../accord-core/src/index.ts';
 import { Indexer, startServer as ixServe } from '../../accord-indexer/src/index.ts';
 import { Node, startServer as nodeServe } from '../../accord-node/src/index.ts';
+import { Holder } from '../../accord-node/examples/parcel/holder-service.ts';
+import { nodeSender } from '../../accord-node/examples/parcel/sender.ts';
+import { recipientBehavior } from '../../accord-agent/examples/parcel/parcel.ts';
 import { Supplier } from '../../accord-node/examples/supply/supplier.ts';
 import { Procurement } from '../../accord-agent/examples/supply/buyer.ts';
 import type { Agent } from '../../accord-agent/src/index.ts';
 import { startWorksWorld, CUR, type WorksWorld } from './works-world.ts';
 
-export interface SupplyWorld { w: WorksWorld; board: Did; /** an enterprise with a passport: it buys through its people */ company(name: string): Promise<Node>; supplier(name: string, permits?: string[]): Promise<Supplier>; buyer(name: string, funds: number): Promise<{ agent: Agent; p: Procurement }>; stop(): void }
+export interface SupplyWorld { w: WorksWorld; board: Did; /** an enterprise with a passport: it buys through its people */ company(name: string): Promise<Node>; supplier(name: string, permits?: string[]): Promise<Supplier>; /** a delivery service from parcel/v0, as it is */ courier(name: string): Promise<Holder>; buyer(name: string, funds: number): Promise<{ agent: Agent; p: Procurement; url: string }>; stop(): void }
 
 export async function startSupplyWorld(dir: string): Promise<SupplyWorld> {
   const w = await startWorksWorld({ dir, timing: { day_ms: 8_000, grace_ms: 8_000, accept_ms: 6_000 } }), stops: (() => void)[] = [];
@@ -29,20 +32,27 @@ export async function startSupplyWorld(dir: string): Promise<SupplyWorld> {
     async supplier(name, permits = []) {
       const n = await node(name, permits);
       await n.connectChain(w.chain);
-      const sup = new Supplier(n, { chains: [w.chain.did], trust: w.feed, arbiters: w.arbiters.trusted.map(a => a.did), ...(process.env.LOG ? { log: s => console.log(name, s) } : {}) });
+      const sup = new Supplier(n, { chains: [w.chain.did], trust: w.feed, parcels: gives => recipientBehavior(nodeSender(n), { chains: [w.chain.did], expects: () => false, gives }), arbiters: w.arbiters.trusted.map(a => a.did), ...(process.env.LOG ? { log: s => console.log(name, s) } : {}) });
       await online(n, nodeServe(n, 0, '127.0.0.1', { behavior: sup.behavior(), extra: sup.handlers() })); stops.push(() => sup.stop());
       await sup.publish(ix.did, { name, categories: ['packaging'] });
       await n.register(ix.did, ['organization', 'legal_name']);
       await w.mint(n.payTo(), 3_000_000); await n.party!.wallet.waitBalance(CUR, 3_000_000);
       return sup;
     },
+    async courier(name) {
+      const n = await Node.init(join(dir, name)); await n.connectChain(w.chain);
+      const h = new Holder(n, { chains: [w.chain.did], arbiters: w.arbiters.trusted.map(a => a.did), value_max: 500_000, ...(process.env.LOG ? { log: (s: string) => console.log(name, s) } : {}), storage_ms: 12_000, claim_ms: 4_000, inspect: () => [], routes: [{ from: 'factory', to: 'gate', per_kg: 1_000, currency: CUR, hold_ms: 60_000 }] });
+      await online(n, nodeServe(n, 0, '127.0.0.1', { behavior: h.behavior(), extra: h.handlers() }));
+      await w.mint(n.payTo(), 1_000_000); await n.party!.wallet.waitBalance(CUR, 1_000_000);
+      return h;
+    },
     async buyer(name, funds) {
       const agent = await w.addClient(name, funds);
       await agent.addIndexer(ix.did, iu);
       const o = { chain: w.chain, arbiters: w.arbiters, publicUrl: '', ...(process.env.LOG ? { log: (s: string) => console.log(name, s) } : {}) }, p = new Procurement(agent, o);
-      const srv = serveParticipant({ keys: agent.keys, handlers: agent.handlers(p.behavior() as never), log: agent.log, port: 0, hostname: '127.0.0.1' });
+      const srv = serveParticipant({ keys: agent.keys, handlers: { ...agent.handlers(p.behavior() as never), ...p.handlers() }, log: agent.log, port: 0, hostname: '127.0.0.1' });
       o.publicUrl = `http://127.0.0.1:${srv.port}`; stops.push(() => { p.stop(); srv.stop(true); });
-      return { agent, p };
+      return { agent, p, url: o.publicUrl };
     },
     stop() { for (const s of stops.reverse()) s(); w.stop(); },
   };

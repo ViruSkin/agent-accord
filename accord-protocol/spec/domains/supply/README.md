@@ -11,15 +11,16 @@ the winner of a place gets a contract, each batch under it is a deal of its own.
 | `arbiter` | drawn from the common ones; required | |
 
 ## Tender
-Record `supply.tender` at a tender board (`accord-indexer/examples/supply-indexer`): `{ code, title, description, category, place, quantity, unit, closes_at, max_price, public, require, lot }`,
+Record `supply.tender` at a tender board (`accord-indexer/examples/supply-indexer`): `{ code, title, description, category, delivery, place, quantity, unit, closes_at, max_price, public, require, lot }`,
 `lot` — the whole lot of the auction as JSON text. A supplier MUST NOT bid when the lot in the organizer's quote is not the one published, or breaks a rule below.
 - A bid is the price of `per` units. `reverse` is required.
-- `about`: `{ v: 0, title, description, category, unit, quantity, per, shares, batches, late, accept_ms, sample_ms?, guarantee, require, criteria?, place, for?, public?, standstill_ms? }`.
+- `about`: `{ v: 0, title, description, category, unit, quantity, per, shares, batches, late, accept_ms, sample_ms?, guarantee, require, criteria?, delivery, place, for?, public?, standstill_ms? }`.
   - `quantity` is a multiple of `per`. `shares` — percent by places, as many as `winners`, not growing, 100 in all.
   - `batches: { count: 1…60, every_ms, lead_ms }`; every batch of every place has at least `per` units.
   - `late: { tiers: [{ after_ms, bp }], drop_ms }` — up to 3 tiers growing in time before `drop_ms`, half of the price at most in all.
   - `guarantee: { supplier_bp, buyer_bp }` — parts of the price of the contract, from 1 to 5000 each.
   - `require: [{ claim, value?, title? }]` — claims of the bidder's passport: equal to `value`, or present and not `false`.
+  - `delivery` — who brings the goods: `supplier` or `buyer` (the buyer collects them at the supplier's). How that side does it — by its own transport or by a delivery service — is its own matter.
   - `for` — in whose name it is bought: the contract MUST then have its power of attorney in the role `buyer`.
 - **Quantities**: `quantity / per` lots are divided by `shares` with rounding down, one lot of the remainder to each place from the first; a place's lots are divided over its batches in the same way.
 - **Criterion `lead_ms`**: how soon the first batch comes; what the bid promises replaces `batches.lead_ms`.
@@ -46,14 +47,20 @@ of the arbiter's fee; then the organizer returns the bid deposit (`settled`).
 The contract is over when both have said `finished`, at its end (`sample_ms` + 2 · `lead_ms` + `count` · `every_ms` + `drop_ms` + 2 · `accept_ms`), or when a sample was shown and not approved within `sample_ms`. If the supplier's guarantee has not come within
 `accept_ms`, the buyer's goes back.
 - **Sample**: the fact `sample { about }` (the hash of the act), any number of times; `approved { about }` by the buyer. No batch is ordered before that.
-- The acts and files are given by `supply.act { contract }` → `{ acts, files }`, to the buyer only. An act: `{ kind: "sample" | "batch", contract, batch?, quantity, summary, sample?, files, at }`; `sample` — the hash of the approved one.
+- The acts and files are given by `supply.act { contract }` → `{ acts, files }`, to the buyer only. An act: `{ kind: "sample" | "batch", contract, batch?, quantity, summary, sample?, parcel?, files, at }`; `sample` — the hash of the approved one, `parcel` — the id of the deal with a delivery service.
 
 ## Batch
 A quote `{ contract, batch }` → `{ kind: "batch", contract, batch, quantity, due_at, sample?, …, price }`. Batches are ordered one after another; one that has fallen through may be ordered again.
 - `due_at` = max(start + `lead_ms` + batch · `every_ms`, now + `lead_ms`); the start is the approval of the sample, without a sample — the locking of the contract.
 - The arbiters are among those of the contract.
 - The price is locked in lines: what is paid in any case, then the part of each tier. All are paid by `accepted`, or `accept_ms` after `delivered` without a dispute.
-- **Delivery** is the fact `delivered { about, cosign }` with a meeting near the buyer under the act (section 05 §Meeting). The buyer's agent MUST confirm the meeting only for the act of this batch with its whole quantity. A meeting fixes the time, not the quality.
+- **Delivery** is the fact `delivered { about, cosign }` by the supplier with the buyer's signature under the act of this batch with its whole quantity. The signature fixes the time, not the quality. The buyer's agent gives it
+  - at a meeting (section 05 §Meeting) — when one side comes to the other with its own transport;
+  - for a parcel (`parcel/v0`; `sender` — the supplier, `recipient` — the buyer) named in the act: `supply.received { batch, about }` → `{ cosign }`. With `delivery: "supplier"` the supplier pays for the way, and the buyer MUST sign once
+    the last leg has `passed` the parcel to it. With `delivery: "buyer"` the buyer pays (`paid_by: "recipient"`), and it MUST sign once the supplier has `passed` the parcel to the first leg. One parcel brings one batch. The supplier SHOULD dispute if the buyer refuses,
+    or is silent until the next part of the price would be lost.
+- With `delivery: "buyer"` the supplier submits `ready` when the goods are waiting. After it the parts of tiers and the price are not returned for lateness; goods not collected within `drop_ms` after `ready` are paid without a dispute. `accept_ms` runs from the
+  collection, so it includes the way to the buyer.
 - The part of a tier goes back at `due_at + after_ms` if there is no delivery; everything — at `due_at + drop_ms`, or by the supplier's `stop`.
 - In a ruling the fields are `part_0`, `part_1`, … by the lines.
 
@@ -61,4 +68,4 @@ A quote `{ contract, batch }` → `{ kind: "batch", contract, batch, quantity, d
 The winner SHOULD dispute in the deal of its bid before the purchase deadline when the buyer does not come for the contract: otherwise the bid deposit would go to the buyer.
 
 ## Deferred
-Separate documents as requirements; a carrier; several goods in one tender; tools of the gateway.
+Separate documents as requirements; one batch in several parcels; several goods in one tender; tools of the gateway.

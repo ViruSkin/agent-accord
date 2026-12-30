@@ -4,9 +4,9 @@ ADR 0113. Post, couriers, parcel lockers: a parcel from one person to another. I
 holder), `accord-agent/examples/parcel/` (sender and recipient), scenarios — `accord-e2e/test/parcel.test.ts`.
 
 ## Roles
-- `sender` — the payer, the author of the offer.
+- `sender` — gives the parcel; the payer and the author of the offer.
 - `leg_1` … `leg_n`, `n` from 1 to 3 — the holders in order: a courier, a sorting line, a parcel locker (a device with its own key).
-- `recipient` — another person; pays nothing.
+- `recipient` — another person; pays nothing. With `plan.paid_by: "recipient"` it is the other way round: the recipient has the parcel collected, makes the offer and pays, the sender only gives it (§Paid by the recipient).
 - `arbiter` — mandatory, drawn by the network after a dispute from the ones common to the sender and all the legs (spec 06); not a role of the agreement.
 
 All the parties are different participants.
@@ -17,7 +17,7 @@ All the parties are different participants.
 - The recipient: request `{ weight_g }`, response `{ expects { weight_g }, deal_key }`. The agent MUST refuse a sender the
   person does not expect a parcel from.
 
-The terms: `parcel { weight_g, value }, plan { pickup_ms, legs [hold_ms], storage_ms, claim_ms }, urls, door?, payment`. `door` — the
+The terms: `parcel { weight_g, value }, plan { pickup_ms, legs [hold_ms], storage_ms, claim_ms, paid_by? }, urls, door?, payment`. `door` — the
 address at the door, sealed for the last leg only. A leg MUST check that the legs make one way (`to` of one is `from` of the next)
 with the same weight and value.
 
@@ -40,6 +40,10 @@ refund_all: all [not passed(0), not disputed, any [deadline pickup_ms, cancel by
 disputed: a fact by any of the hands;  amounts of a ruling: fare_1…, value_1…
 ```
 
+## Paid by the recipient
+`paid_by: "recipient"` (ADR 0167). The hands and the acts are the same. In the plan the payer, the receiver of `value k` and the author of `cancel` are `recipient`.
+The sender's quote: request `{ weight_g, as: "sender" }`, response `{ expects { weight_g }, as: "sender", deal_key }`; the sender MUST refuse whoever it has nothing for. A leg deposits the value to the payer. Any other value of `paid_by` is an error.
+
 ## Hand-over
 1. After the payment each leg MUST deposit the declared value and the guarantee of the arbiter's fee. The sender's agent MUST NOT
    give the parcel away before all the values are in place.
@@ -54,5 +58,5 @@ disputed: a fact by any of the hands;  amounts of a ruling: fare_1…, value_1�
 7. A defect in an act — the sender disputes within `claim_ms`: by the acts it is seen between which hands it appeared.
 
 ## Deferred
-A deposit only while holding, insurance instead of a deposit, payment by the recipient, sending back the same way, several
+A deposit only while holding, insurance instead of a deposit, sending back the same way, several
 parcels, dimensions, dangerous contents.

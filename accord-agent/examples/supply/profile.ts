@@ -7,7 +7,7 @@ import { canonicalBytes, hashId, isDid, ruleErrors, ruleOf, toB64u, verifyAuctio
 import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'supply/v0';
-export const SCHEMA = 'supply', RT_TENDER = 'supply.tender', RT_AWARD = 'supply.award', RT_SUPPLIER = 'supply.supplier', MT_ACT = 'supply.act';
+export const SCHEMA = 'supply', RT_TENDER = 'supply.tender', RT_AWARD = 'supply.award', RT_SUPPLIER = 'supply.supplier', MT_ACT = 'supply.act', MT_RECEIVED = 'supply.received';
 /** Criterion with a meaning of its own: how soon the first batch comes (ms). What was promised in the bid becomes the term of the contract. */
 export const LEAD = 'lead_ms';
 export const MAX_BATCHES = 60, MAX_TIERS = 3;
@@ -36,6 +36,8 @@ export interface TenderAbout {
   require: Requirement[];
   /** Titles of the criteria for people. */
   criteria?: Record<string, string>;
+  /** Who brings the goods. The buyer — it collects them at the supplier's, and that is the delivery. By own transport or by a delivery service — that side decides by itself. */
+  delivery: 'supplier' | 'buyer';
   /** Where the goods go, in general; the address is in the contract. */
   place: string;
   /** In whose name it is bought (an enterprise; the buyer has its power of attorney). */
@@ -58,6 +60,7 @@ export function tenderErrors(l: AuctionLot): string[] {
   const b = a.batches, t = a.late;
   if (!b || !pos(b.count) || b.count > MAX_BATCHES || !pos(b.every_ms) || !pos(b.lead_ms)) e.push(`batches: { count up to ${MAX_BATCHES}, every_ms, lead_ms }`);
   if (!t || !pos(t.drop_ms) || !Array.isArray(t.tiers) || t.tiers.length > MAX_TIERS || !t.tiers.every((x, i) => Number.isSafeInteger(x?.after_ms) && x.after_ms >= (i ? t.tiers[i - 1]!.after_ms + 1 : 0) && x.after_ms < t.drop_ms && bp(x.bp) && x.bp > 0) || t.tiers.reduce((n, x) => n + x.bp, 0) > 5_000) e.push(`late: { tiers: up to ${MAX_TIERS} growing in time, half of the price at most, drop_ms after them }`);
+  if (a.delivery !== 'supplier' && a.delivery !== 'buyer') e.push('delivery: who brings the goods, supplier or buyer');
   if (!pos(a.accept_ms) || (a.sample_ms !== undefined && !pos(a.sample_ms))) e.push('accept_ms, sample_ms: greater than zero');
   if (!a.guarantee || !bp(a.guarantee.supplier_bp) || !bp(a.guarantee.buyer_bp) || !a.guarantee.supplier_bp || !a.guarantee.buyer_bp) e.push('guarantee: from both sides, up to half of the price');
   if (!Array.isArray(a.require) || a.require.length > 16 || !a.require.every(r => typeof r?.claim === 'string' && r.claim)) e.push('require: a list of claims');
@@ -145,13 +148,15 @@ export const batchArbiter = (a: TenderAbout) => 1 + a.late.tiers.length;
 /** Field of the arbiter's ruling for a line of the price. */
 export const partField = (i: number) => `part_${i}`;
 /**
- * A batch: delivered only by a meeting with the buyer under the act (so the time of delivery cannot be argued about), paid when accepted or by silence after the
- * check. A part of the price goes back at the moment its time has come and the batch is not here.
+ * A batch: delivered only with the buyer's signature under the act (so the time of delivery cannot be argued about) — given at a meeting with the supplier, or, when
+ * a delivery service brings it, for a parcel the buyer has signed for (parcel/v0). It is paid when accepted or by silence after the
+ * check. When the buyer collects the goods, the supplier says `ready`: after it nothing is late, and goods not collected within drop_ms are paid. A part of the price goes back at the moment its time has come and the batch is not here.
  */
 export function batchPlan(a: TenderAbout, due_at: number): PlanPublic {
-  const accepted0 = { fact: 'accepted', by: 'buyer' }, delivered = { any: [{ cosigned: { fact: 'delivered', by: 'supplier', with: 'buyer', near: true } }, accepted0] }, calm = { not: D };
-  const accepted = { any: [accepted0, { all: [{ cosigned: { fact: 'delivered', by: 'supplier', with: 'buyer', near: true } }, { after: { fact: 'delivered', by: 'supplier', ms: a.accept_ms } }, calm] }] };
-  const missed = (ms: number) => ({ all: [{ time: { at: due_at + ms } }, { not: delivered }, calm] });
+  const ready = { fact: 'ready', by: 'supplier' }, accepted0 = { fact: 'accepted', by: 'buyer' }, delivered = { any: [{ cosigned: { fact: 'delivered', by: 'supplier', with: 'buyer' } }, accepted0] }, calm = { not: D };
+  const accepted = { any: [accepted0, { all: [{ cosigned: { fact: 'delivered', by: 'supplier', with: 'buyer' } }, { after: { fact: 'delivered', by: 'supplier', ms: a.accept_ms } }, calm] },
+    ...(a.delivery === 'buyer' ? [{ all: [ready, { after: { fact: 'ready', by: 'supplier', ms: a.late.drop_ms } }, { not: { fact: 'stop', by: 'supplier' } }, calm] }] : [])] };
+  const missed = (ms: number) => ({ all: [{ time: { at: due_at + ms } }, { not: a.delivery === 'buyer' ? { any: [delivered, ready] } : delivered }, calm] });
   const dropped = { any: [{ all: [{ fact: 'stop', by: 'supplier' }, { not: delivered }, calm] }, missed(a.late.drop_ms)] };
   return {
     payer: 'buyer',
@@ -165,10 +170,14 @@ export function batchPlan(a: TenderAbout, due_at: number): PlanPublic {
     forfeit_from: from('forfeit'),
   } as unknown as PlanPublic;
 }
+/** A parcel (profile parcel/v0) has done its part for a batch: the buyer has signed for it, or, when the buyer collects, its delivery service has taken it from the supplier. */
+export const handedOver = (a: TenderAbout, parcel: { event: string; role: string; data?: unknown }[]): boolean => parcel.some(f => f.event === 'passed'
+  && (a.delivery === 'buyer' ? f.role === 'sender' : (f.data as { cosign?: { role?: unknown } } | null)?.cosign?.role === 'recipient'));
 /** When batch k is due: by the schedule from the start; ordered later than that allows — the promised time from the order. */
 export const dueAt = (a: TenderAbout, lead: number, start: number, k: number, ordered: number) => Math.max(start + lead + k * a.batches.every_ms, ordered + lead);
-/** What has been brought (or shown as a sample): the hash is in the facts. sample — the approved one this batch must match. */
-export interface SupplyAct { kind: 'sample' | 'batch'; contract: HashId; batch?: number; quantity: number; summary: string; sample?: string; files: { name: string; id: string }[]; at: string }
+/** What has been brought (or shown as a sample): the hash is in the facts. sample — the approved one this batch must match; parcel — the deal with the
+ * delivery service that brings it (profile parcel/v0). */
+export interface SupplyAct { kind: 'sample' | 'batch'; contract: HashId; batch?: number; quantity: number; summary: string; sample?: string; parcel?: HashId; files: { name: string; id: string }[]; at: string }
 export const actHash = (a: SupplyAct): string => hashId(a as unknown as Json);
 
 // ---------- quotes ----------

@@ -8,7 +8,7 @@ import { checkLot, seatOf, type ArbiterRules, type DealEvent } from '../../../ac
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { nodeBidder } from '../../src/auction.ts';
-import { PROFILE, SCHEMA, RT_TENDER, RT_SUPPLIER, MT_ACT, CONTRACT, DEFAULT_FEE_CAP, LEAD, aboutHash, actHash, batchArbiter, batchLines, batchPlan, contractPlan, contractPrice, dueAt, leadOf, planIs, requirementError, same, shareOf, tenderErrors,
+import { PROFILE, SCHEMA, RT_TENDER, RT_SUPPLIER, MT_ACT, MT_RECEIVED, CONTRACT, DEFAULT_FEE_CAP, LEAD, aboutHash, actHash, batchArbiter, batchLines, batchPlan, contractPlan, contractPrice, dueAt, handedOver, leadOf, planIs, requirementError, same, shareOf, tenderErrors,
   type BatchQuoteTerms, type ContractPrice, type ContractQuoteTerms, type SupplyAct, type SupplyPayment, type TenderAbout } from './profile.ts';
 
 export interface SupplierOptions {
@@ -20,12 +20,14 @@ export interface SupplierOptions {
   trust?: TrustFeed;
   /** We have won and the buyer is silent: we dispute before the bid deposit is lost. false — only a line in the log. */
   dispute_silence?: boolean;
+  /** The giver's side of parcels a buyer has collected (recipientBehavior of parcel/v0 with nodeSender): gives — whether we have something for this buyer. */
+  parcels?: (gives: (buyer: Did) => boolean) => DealBehavior;
   log?: (s: string) => void;
 }
 export interface FoundTender { organizer: Did; url: string; lot: AuctionLot; about: TenderAbout }
 interface MyTender { lot: AuctionLot; deal: HashId; /** the result came and we have won: until when we wait for the contract */ wait?: number; contract?: HashId }
 interface Contract { lot: string; slot: number; lead: number; price: ContractPrice; buyer: Did; acts: SupplyAct[]; files: Record<string, string>; batches: Record<number, HashId[]> }
-interface Saved { tenders: Record<string, MyTender>; contracts: Record<string, Contract>; batchOf: Record<string, { contract: HashId; batch: number; quantity: number; sample?: string }> }
+interface Saved { tenders: Record<string, MyTender>; contracts: Record<string, Contract>; batchOf: Record<string, { contract: HashId; batch: number; quantity: number; sample?: string; /** a delivery service brings it: the parcel and the act the buyer signs for */ shipped?: { parcel: HashId; about: string } }> }
 
 export class Supplier {
   readonly bidder: Bidder;
@@ -144,9 +146,11 @@ export class Supplier {
   private approved(id: HashId): string | undefined { return (this.facts(id).find(f => f.event === 'approved' && f.role === 'buyer')?.data as { about?: string } | undefined)?.about; }
 
   behavior(): DealBehavior {
+    const parcels = this.opts.parcels?.(buyer => Object.entries(this.s.contracts).some(([id, c]) => c.buyer === buyer && this.lotOf(c).about.delivery === 'buyer' && this.node.party?.deal(id)?.closed === false));
     return {
       ...(this.opts.trust ? { powers: this.node.powerCheck(() => this.opts.trust!.view) } : {}),
-      quote: async req => {
+      quote: async (req, ...x) => {
+        if (parcels && (req.body as { weight_g?: unknown } | null)?.weight_g !== undefined) return parcels.quote!(req, ...x);
         const b = (req.body ?? {}) as { tender?: unknown; contract?: unknown; batch?: unknown };
         if (typeof b.tender === 'string') {
           const w = this.bidder.won(b.tender), t = this.s.tenders[b.tender];
@@ -171,6 +175,7 @@ export class Supplier {
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
+        if (parcels && offer.profile === 'parcel/v0') return parcels.accept!(offer, ctx);
         if (ctx.roles.length !== 1 || ctx.roles[0] !== 'supplier' || Object.keys(offer.roles).sort().join(',') !== 'buyer,supplier') throw new AccordError('forbidden', 'roles: buyer and supplier, we are the supplier');
         const q = ctx.myQuotes[0];
         if (!q) throw new AccordError('forbidden', 'our quote is not in the offer');
@@ -193,6 +198,7 @@ export class Supplier {
   }
 
   private async event(e: DealEvent) {
+    for (const [batch, b] of Object.entries(this.s.batchOf)) if (b.shipped && (e.escrow === batch || e.escrow === b.shipped.parcel)) void this.arrived(batch as HashId);
     if (e.kind !== 'line' || !e.line?.opening || !this.node.paysUs(e.line.opening.recipient.owner) || this.busy.has(e.escrow)) return;
     // the lines of one lock come one after another: the first one that sees them all does the work
     this.busy.add(e.escrow);
@@ -254,6 +260,52 @@ export class Supplier {
     const about = actHash(this.act(b.contract, this.s.contracts[b.contract]!, { kind: 'batch', batch: b.batch, quantity: o.quantity ?? b.quantity, summary: o.summary, ...(b.sample ? { sample: b.sample } : {}) }, o.files ?? []));
     const cosign = await this.node.meet(batch, o.link, { with: 'buyer', role: 'supplier', about });
     return this.node.fact(batch, 'delivered', { about, cosign: cosign as unknown as Json }, 'supplier');
+  }
+  /** The buyer collects the goods and they are waiting: from now on we are not late. */
+  ready(batch: HashId) { return this.node.fact(batch, 'ready', {}, 'supplier'); }
+  /**
+   * The batch goes by a delivery service (profile parcel/v0): ours, when we bring the goods, or the buyer's, when it collects them; we are the sender, the buyer is the
+   * recipient. When the buyer has signed for the parcel — or its delivery service has taken it from us — the buyer's agent signs for the batch too, and the batch is
+   * delivered. Call it before the parcel is handed over.
+   */
+  ship(batch: HashId, parcel: HashId, o: { summary: string; files?: { name: string; data: Uint8Array }[] }): string {
+    const b = this.s.batchOf[batch], c = b && this.s.contracts[b.contract]!, p = (this.node.client().agreement(parcel) ?? this.node.deals().deal(parcel)?.agreement)?.offer;
+    if (!b || !c) throw new Error('this batch is not paid');
+    if (p?.profile !== 'parcel/v0' || p.roles.sender !== this.did || p.roles.recipient !== c.buyer) throw new Error('this is not our parcel to the buyer');
+    const collected = (p.terms as { plan?: { paid_by?: string } }).plan?.paid_by === 'recipient';
+    if (collected !== (this.lotOf(c).about.delivery === 'buyer')) throw new Error(collected ? 'by the tender we bring the goods ourselves' : 'by the tender the buyer collects the goods');
+    const about = actHash(this.act(b.contract, c, { kind: 'batch', batch: b.batch, quantity: b.quantity, summary: o.summary, ...(b.sample ? { sample: b.sample } : {}), parcel }, o.files ?? []));
+    b.shipped = { parcel, about }; this.save();
+    return about;
+  }
+  /** The buyer has signed for the parcel: get its signature for the batch. A refusal is disputed at once, silence — before the next part of the price would be lost. */
+  private async arrived(batch: HashId, last = false): Promise<void> {
+    const b = this.s.batchOf[batch]!, { parcel, about } = b.shipped!, net = this.node.party, key = `arrived:${batch}`;
+    const closed = net?.deal(batch)?.closed !== false, over = closed || this.node.hasFact(batch, 'delivered', 'supplier') || this.facts(batch).some(f => f.event === 'disputed');
+    if (over) { clearTimeout(this.timers.get(key)); this.timers.delete(key); return; }
+    if (this.busy.has(key) || !handedOver(this.lotOf(this.s.contracts[b.contract]!).about, this.facts(parcel))) return;
+    this.busy.add(key); this.opts.log?.(`batch ${batch}: the parcel is handed over, asking the buyer to sign for the batch`);
+    try {
+      const c = this.s.contracts[b.contract]!, url = await this.node.at(c.buyer, this.node.client().urlOf(this.s.tenders[c.lot]!.deal, c.buyer)!, b.contract);
+      const r = await request(new HttpChannel(url), this.node.keys, createEnvelope(this.node.keys, { to: c.buyer, type: MT_RECEIVED, body: { batch, about } }), MT_RECEIVED);
+      const f = await this.node.fact(batch, 'delivered', { about, cosign: (r.body as { cosign: Json }).cosign }, 'supplier');
+      if (!f.ok) throw new Error(f.error ?? 'the network did not accept it');
+    } catch (e) {
+      this.opts.log?.(`batch ${batch}: the buyer has the parcel, but did not sign for the batch: ${(e as Error).message}`);
+      if (last || (e instanceof AccordError && e.code === 'forbidden')) return void await this.disputeArrival(batch, parcel);
+      if (this.timers.has(key)) return;
+      const q = this.node.deals().deal(batch)!.agreement.offer.quotes.find(x => x.issuer === this.did)!.terms as unknown as BatchQuoteTerms, late = this.lotOf(this.s.contracts[b.contract]!).about.late;
+      const next = [...late.tiers.map(t => t.after_ms), late.drop_ms].map(ms => q.due_at + ms).find(t => t > Date.now()) ?? Date.now();
+      this.timers.set(key, setTimeout(() => { this.timers.delete(key); void this.arrived(batch, true); }, Math.floor((next - Date.now()) * 3 / 4)));
+    } finally { this.busy.delete(key); }
+  }
+  private async disputeArrival(batch: HashId, parcel: HashId) {
+    const reason = 'the parcel with the batch was handed over to the buyer, but the buyer does not sign for the batch';
+    try {
+      const f = await this.node.fact(batch, 'disputed', { reason }, 'supplier');
+      if (!f.ok) throw new Error(f.error ?? 'the network did not accept the dispute');
+      await this.node.openDispute(batch, reason, { parcel });
+    } catch (e) { this.opts.log?.(`batch ${batch}: dispute: ${(e as Error).message}`); }
   }
   /** We cannot bring this batch: its money goes back now, not at the last deadline. The contract stands. */
   cannotDeliver(batch: HashId, reason: string) { return this.node.fact(batch, 'stop', { reason }, 'supplier'); }
