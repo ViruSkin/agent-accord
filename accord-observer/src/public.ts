@@ -33,15 +33,18 @@ export function publicView(o: {
   const kept = new Map<string, ObservedEvent>();
   const keep = (e: ObservedEvent) => {
     const r = e.record, env = e.envelope;
+    if (r && (r.type.startsWith('news.') || r.type === 'response.check')) { news.push(e); if (news.length > 60) news.shift(); }
     if (r?.type === 'commerce.listing') kept.set(`${r.author} ${(r.body as { product_code?: string }).product_code}`, e);
     else if (env?.type === 'chain.balance' || env?.type === 'chain.bank') { const k = `${env.type} ${env.to}`; kept.delete(k); kept.set(k, e); }
   };
+  /** The news page is made of the journals of newsrooms: their latest records. */
+  const news: ObservedEvent[] = [];
   const backstage = new Backstage();
   let viewers = 0;
   let snapshot: string | null = null;   // the same for everybody until the next event
   const makeSnapshot = () => {
     const recent = o.recent(snapshotEvents).map(e => shorten(e, null) as ObservedEvent), from = recent[0]?.seq ?? Infinity, registry = o.registry();
-    const old = [...new Map([...kept.values(), ...backstage.recent(registry)].filter(e => e.seq < from).map(e => [e.seq, e])).values()].sort((a, b) => a.seq - b.seq);
+    const old = [...new Map([...kept.values(), ...news, ...backstage.recent(registry)].filter(e => e.seq < from).map(e => [e.seq, e])).values()].sort((a, b) => a.seq - b.seq);
     return JSON.stringify({ type: 'snapshot', registry, events: [...old, ...recent], replay: false, tally: backstage.tally(registry) } satisfies ViewerMessage);
   };
   const server = Bun.serve<{ asked: number }, never>({
