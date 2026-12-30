@@ -27,7 +27,8 @@ a buyer that does not take what it ordered.
 9. **A winner is protected from silence.** If the buyer does not conclude the contract, the supplier's node disputes before the bid deposit would be lost.
 10. **An enterprise buys through its people** (ADR 0128): the tender is in its name by a power of attorney, the money may be a joint purse.
 
-11. **The tender says who brings the goods** (`delivery`): the supplier or the buyer. That side decides by itself: its own transport, or a delivery service found like any other. There is no delivery of its own in this
+11. **Delivery is an option.** A tender may be for a service (a website, a translation, an audit): then `delivery` is absent, the result is handed in as an act with files, and the buyer checks it.
+    For goods the tender says who brings them (`delivery`): the supplier or the buyer. That side decides by itself: its own transport, or a delivery service found like any other. There is no delivery of its own in this
     sphere: a batch goes as an ordinary parcel (`parcel/v0`, ADR 0113), where the carrier answers for the goods with its deposit.
     - The supplier brings: the buyer signs for the parcel, and its agent at once signs for the batch.
     - The buyer collects: the goods are delivered when the buyer or its delivery service has taken them from the supplier. The supplier says `ready`, and after that it is not late.
