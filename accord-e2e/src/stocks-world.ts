@@ -126,7 +126,7 @@ export async function startStocksWorld(o: { dir: string; assets: string[]; tax_b
     dir: o.dir, chain, arbiter: { a: arbiter, url: url(ars) }, arbiters, indexer: { ix, url: url(is) }, trusted: trustedChains, treasury,
     async acceptPassports() {
       const c = await ChainClient.connect(chain.url, chainAccreditor, chain.chain);
-      try { await c.must('accredit', { subject: registry.did, roles: ['verifier'], until: Date.now() + YEAR }); } finally { c.close(); }
+      try { await c.must('accredit', { subject: registry.did, roles: ['verifier', 'people'], until: Date.now() + YEAR }); } finally { c.close(); }
     },
     async addVenue(name, c) {
       const node = await Node.init(d(name));

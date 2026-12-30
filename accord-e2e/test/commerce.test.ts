@@ -930,8 +930,8 @@ describe('a person\'s vote (spec 07 §Person\'s vote, ADR 0057)', () => {
     const { verifyReviewPerson } = await import('../../accord-chain/src/index.ts');
     // a person passport from a verifier accredited in the network; added to the anonymous limit list
     const vk = generateKeyPair();
-    await w.accreditChain(vk.did, ['verifier']);
-    const pp = issueCredential(vk, { subject: w.agent.party!.keys.did, kind: 'person', claims: { human: true } as never, ttlMs: 86_400_000 });
+    await w.accreditChain(vk.did, ['verifier', 'people']);
+    const pp = issueCredential(vk, { subject: w.agent.party!.keys.did, kind: 'person', claims: { human: true, anchor_network: `anchor:network:${'ab'.repeat(64)}` } as never, ttlMs: 86_400_000 });
     expect((await w.agent.party!.wallet.enroll(pp)).ok).toBe(true);
     const deal = async () => {
       const r = await doBuy(q('paint-large'), 1);

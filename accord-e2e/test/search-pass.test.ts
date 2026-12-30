@@ -74,8 +74,8 @@ describe('search subscription', () => {
     // a person passport from a verifier accredited in the network
     const { issueCredential, generateKeyPair } = await import('../../accord-core/src/index.ts'), { searchHour } = await import('../../accord-chain/src/index.ts');
     const vk = generateKeyPair();
-    await w.accreditChain(vk.did, ['verifier']);
-    expect((await w.agent.party!.wallet.enroll(issueCredential(vk, { subject: w.agent.did, kind: 'person', claims: { human: true } as never, ttlMs: 86_400_000 }))).ok).toBe(true);
+    await w.accreditChain(vk.did, ['verifier', 'people']);
+    expect((await w.agent.party!.wallet.enroll(issueCredential(vk, { subject: w.agent.did, kind: 'person', claims: { human: true, anchor_network: `anchor:network:${'ab'.repeat(64)}` } as never, ttlMs: 86_400_000 }))).ok).toBe(true);
     const pass = await w.agent.freeSearchPass(paid.ix.did);
     expect(pass).toMatchObject({ plan: 'free', searches: 1 });
     expect(pass!.holder).not.toBe(w.agent.did);

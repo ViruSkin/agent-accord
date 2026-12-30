@@ -66,7 +66,7 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
   const YEAR = 365 * 86_400_000, t0 = Date.now();
   const genesis = bindGenesis({ v: 0, chain: 'accord-property', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
     accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier', 'reserve'], until: t0 + YEAR },
-      { subject: registry.did, roles: ['verifier', 'reserve'], until: t0 + YEAR }],   // an organization passport from the registry — an organization's limit in the network
+      { subject: registry.did, roles: ['verifier', 'people', 'reserve'], until: t0 + YEAR }],   // an organization passport from the registry — an organization's limit in the network
     params: DEFAULT_PARAMS });
   const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
   const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
