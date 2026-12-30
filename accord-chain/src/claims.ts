@@ -14,7 +14,7 @@ export interface ClaimHost { readonly dir: string; readonly keys: KeyPair; reado
   keep(a: Agreement): void;
   /** Where an arbiter is now (ADR 0146). */ arbiterUrl: ArbiterUrl }
 
-export interface ClaimAgainstUs { id: HashId; /** The closed deal it is about. */ about: HashId; from: Did; ask: ClaimAsk; arbiter: { did: Did; url: string | null }; fee: number; answer_until: string; received: string; answered?: string; deposit?: number }
+export interface ClaimAgainstUs { id: HashId; /** The closed deal it is about. */ about: HashId; from: Did; ask: ClaimAsk; arbiter: { did: Did; url: string | null }; fee: number; answer_until: string; received: string; answered?: string; deposit?: number; /** The ruling has been appealed: this is for the arbiter of the appeal. */ appeal?: true }
 /** What is going on with a claim: `late` — we have not answered in time, the arbiter may rule without us; `unpaid` — lost, and everybody sees that we did not pay. */
 export type ClaimState = 'to_answer' | 'late' | 'answered' | 'won' | 'lost' | 'unpaid' | 'expired';
 /** `new` — a claim has come (or is still unanswered after a restart); `reminder` — the time for the answer is running out. */
@@ -62,7 +62,21 @@ export class ClaimsAgainstUs {
       if (!party) throw new AccordError('unavailable', 'not connected to the Accord Network');
       const known = this.get(id);
       // our reply may have been lost: the arbiter tells us again, with a later deadline
-      if (known) { if (env.from === known.arbiter.did && Date.parse(b!.answer_until) > Date.parse(known.answer_until)) this.put({ ...known, answer_until: b!.answer_until }); return ok(); }
+      if (known) {
+        // the ruling has been appealed: another arbiter has the case now and needs our answer again (ADR 0164)
+        if (env.from !== known.arbiter.did) {
+          const next = c.seat.candidates.find(x => x.did === env.from), e = await party.client.proven(['pescrow', id]) as unknown as { drawn?: Did; appeal?: unknown } | null;
+          if (!next || !e?.appeal || e.drawn !== next.key) return ok();        // not from the arbiter of an appeal: nothing changes
+          const { answered: _, ...rest } = known, again: ClaimAgainstUs = { ...rest, arbiter: { did: next.did, url: next.url }, answer_until: b!.answer_until, appeal: true };
+          this.put(again);
+          this.timers.get(id)?.(); this.timers.delete(id);
+          if (this.listeners.size) this.remind(again);
+          this.tell(again, 'new');
+          return ok();
+        }
+        if ( Date.parse(b!.answer_until) > Date.parse(known.answer_until)) this.put({ ...known, answer_until: b!.answer_until });
+        return ok();
+      }
       // only the arbiter the network has drawn for this claim may bring it
       const arbiter = c.seat.candidates.find(x => x.did === env.from), e = await party.client.proven(['pescrow', id]) as unknown as { drawn?: Did } | null;
       if (!arbiter || e?.drawn !== arbiter.key) throw new AccordError('forbidden', 'the network has not drawn you for this claim');

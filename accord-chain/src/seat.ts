@@ -67,6 +67,23 @@ export async function disputeWithDrawn(party: Party, keys: KeyPair, deal: Agreem
   return openDispute(channel(a.url), keys, a.did, deal, reason, data, acting);
 }
 /**
+ * Appeal a ruling (spec 06 §Appeal, ADR 0164): the fee of one more arbiter goes into the deal, the network draws it among the others, it gets the case. Possible
+ * until deal.standing.until. The fee is not returned if that arbiter rules.
+ */
+export async function appealRuling(party: Party, keys: KeyPair, deal: Agreement, reason: string, data: Json = null, channel: (url: string) => Channel = u => new HttpChannel(u), at?: ArbiterUrl, acting?: string): Promise<ArbiterCase> {
+  const id = offerId(deal.offer), seat = seatOf(deal.offer), d = party.deal(id), own = party.keyFor(id).did;
+  if (!seat?.draw.appeal || !d) throw new Error('a ruling in this deal cannot be appealed');
+  const role = Object.keys(d.keys).find(r => d.keys[r] === own);
+  if (!role) throw new Error('we are not a side of this deal');
+  // the deposit may have gone through and the message not: then only the case is handed over
+  if (d.standing?.by !== role) {
+    if (!d.standing || d.standing.by !== undefined) throw new Error('there is no ruling that can be appealed now');
+    const r = await party.deposit(id, role, seat.fee.currency, [{ payout: d.plan.payouts.findIndex(p => p.to === ARBITER_ROLE), cap: seat.fee.amount, to: seat.pay_to }], undefined, true);
+    if (!r.ok) throw new Error(`the network did not accept the appeal: ${r.error}`);
+  }
+  return disputeWithDrawn(party, keys, deal, reason, data, channel, at, acting);
+}
+/**
  * Show the drawn arbiter sealed parts of the deal (spec 06 §Disclosure to the arbiter, ADR 0155): their content keys, sealed for it alone. parts — names in the
  * terms of the deal or of its quotes; opened — the keys we were given ourselves, by their commitments (a deal made for us).
  */

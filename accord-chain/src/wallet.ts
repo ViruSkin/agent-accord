@@ -1,4 +1,5 @@
 // Shielded wallet: notes, proofs, transfers without revealing amounts or parties. ADR 0009 item 18
+import type { VoteProxy } from './ballot.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { reviewEpoch, reviewPersonMessage, type ReviewPerson } from './review-person.ts';
 import { searchScope, searchPersonMessage } from './search-person.ts';
@@ -6,7 +7,7 @@ import { makeAuditTag, networkSetOf, type TagKey, MT_AUDIT_TAGKEY, request, crea
 import { MemberTree } from './members.ts';
 import type { PoolOutput } from './state.ts';
 import { openTax, sealTax, taxPair, type TaxPair } from './taxseal.ts';
-import { TAX_PARTS, kindField, taxTerms, taxTermsCm, taxTermsFit, type TaxTerms, FR, PURSE_MOVE, baseOf, viewKeyOf, authOf, addressField, lineBlind, purseRho, purseSeen, purseValue, lineRho, lineSeen, lineValue, assetField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteCommit, hiddenVoteMessage, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs, purseOwner, purseLockPublic, pursePayPublic, limitCommitment, PURSE_MERGE } from './zk.ts';
+import { TAX_PARTS, kindField, taxTerms, taxTermsCm, taxTermsFit, type TaxTerms, FR, PURSE_MOVE, baseOf, viewKeyOf, authOf, addressField, lineBlind, purseRho, purseSeen, purseValue, lineRho, lineSeen, lineValue, assetField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteCommit, hiddenVoteMessage, proxyVoteMessage, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs, purseOwner, purseLockPublic, pursePayPublic, limitCommitment, PURSE_MERGE } from './zk.ts';
 import { purseAct, type PurseVote } from './purse.ts';
 import { proofBinding, signTx, rateMessage, type Tx } from './tx.ts';
 import { DEFAULT_PARAMS, PERSON_CLAIM, type TaxRate } from './state.ts';
@@ -219,6 +220,11 @@ export class Wallet {
    * neither the wallet nor the passport is named in the operation. salt — the votes are hidden until the deadline (ADR 0161): only a commitment goes out.
    * circle — the leaves of those who may vote (ADR 0162); otherwise it is the roll of people as it was when the ballot was opened (ADR 0163).
    */
+  /** Give our vote in this ballot to a one-time key of somebody else (ADR 0166): the tag is attached to the key, the choice is theirs. */
+  async voteProxy(ballot: string, to: Did, circle?: string[]): Promise<VoteProxy> {
+    if (!this.client) throw new Error('the wallet is not connected');
+    return { v: 0, ballot, to, ...await this.provePerson(circle ?? await rollOf(this.client, ballot), voteScope(ballot), proxyVoteMessage(ballot, to), circle ? 'the person is not in the circle of this ballot' : 'the person was not on the network\'s roll when the ballot was opened') };
+  }
   async voteTx(ballot: string, choice: number, o: { salt?: string; circle?: string[] } = {}): Promise<Tx> {
     if (!this.client) throw new Error('the wallet is not connected');
     const vote = o.salt === undefined ? { choice } : { commit: voteCommit(ballot, choice, o.salt) };
@@ -544,12 +550,12 @@ export class Wallet {
   // ---------- shielded escrow ----------
   /** Lock lines: the common part of the payer's lock and a party's deposit. */
   private async lockLines(signer: KeyPair, type: 'shield.escrow.open' | 'shield.escrow.deposit', extra: Record<string, unknown>,
-    o: { escrow: string; currency: string; lines: (LineTo & { payout: number })[]; min?: number; cond?: { min: number; salt: string }; seal?: boolean; purse?: PurseCall }): Promise<TxResult & { openings: LineOpening[] }> {
+    o: { escrow: string; currency: string; lines: (LineTo & { payout: number })[]; min?: number; cond?: { min: number; salt: string }; seal?: boolean; purse?: PurseCall; /** another set of lines for the same payouts: their blinds must differ */ again?: number }): Promise<TxResult & { openings: LineOpening[] }> {
     if (!o.lines.length || o.lines.length > 4) throw new Error('from 1 to 4 lines');
     if (this.purse && !o.purse) throw new Error('a joint purse pays by a rule and votes');
     const total = o.lines.reduce((s, l) => s + l.cap, 0), asset = assetField(o.currency), esc = escrowField(o.escrow);
     const lines = [...o.lines]; while (lines.length < 4) lines.push({ payout: 99, cap: 0, to: this.address });
-    const blinds = lines.map((l, k) => this.purse ? rand() : lineBlind(this.nk, esc, l.payout, k));
+    const blinds = lines.map((l, k) => this.purse ? rand() : lineBlind(this.nk, esc, l.payout, k + (o.again ?? 0)));
     const lineCm = lines.map((l, i) => lineCommitment(BigInt(l.cap), asset, esc, l.payout, unhex(l.to.owner), this.owner, blinds[i]!));
     const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: o.escrow, index: l.payout, cap: l.cap, currency: o.currency, blind: hex(blinds[i]!), recipient: { did: l.to.did, owner: l.to.owner }, payer: this.short, cm: hex(lineCm[i]!), ...(l.tax ? { tax: l.tax } : {}) }));
     const votes = o.purse ? await o.purse.ask(purseAct.lock({ escrow: o.escrow, ...extra, line_cm: lineCm.map(hex), line_index: lines.map(l => l.payout) }), { lines: openings }) : [];
@@ -611,8 +617,9 @@ export class Wallet {
 
   /** Make a role's deposit: lines for the payouts it backs (arbiter's fee, insurance premium, cover). */
   /** cond — the hidden deposit condition from the plan (the amount is at least, currency, salt): the proof shows that the deposit meets it. */
-  depositEscrow(signer: KeyPair, o: { escrow: string; role: string; currency: string; lines: (LineTo & { payout: number })[]; cond?: { min: number; salt: string }; purse?: PurseCall }) {
-    return this.lockLines(signer, 'shield.escrow.deposit', { role: o.role }, { escrow: o.escrow, currency: o.currency, lines: o.lines, min: o.lines.reduce((s, l) => s + l.cap, 0), ...(o.cond ? { cond: o.cond } : {}), ...(o.purse ? { purse: o.purse } : {}) });
+  /** appeal — the line is the fee for an appeal against the ruling (ADR 0164). */
+  depositEscrow(signer: KeyPair, o: { escrow: string; role: string; currency: string; lines: (LineTo & { payout: number })[]; cond?: { min: number; salt: string }; purse?: PurseCall; appeal?: boolean }) {
+    return this.lockLines(signer, 'shield.escrow.deposit', { role: o.role, ...(o.appeal ? { appeal: true } : {}) }, { ...(o.appeal ? { again: 5 } : {}), escrow: o.escrow, currency: o.currency, lines: o.lines, min: o.lines.reduce((s, l) => s + l.cap, 0), ...(o.cond ? { cond: o.cond } : {}), ...(o.purse ? { purse: o.purse } : {}) });
   }
 
   /**

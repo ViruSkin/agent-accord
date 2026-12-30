@@ -27,3 +27,4 @@ export * from './seat.ts';
 export * from './claim.ts';
 export * from './claims.ts';
 export * from './moved.ts';
+export * from './ballot.ts';
