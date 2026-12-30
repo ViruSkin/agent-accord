@@ -497,7 +497,7 @@ export class Agent {
 
   // ---------- secret ballot (ADR 0100) ----------
 
-  /** Add own passport to the network's anonymous list: voting is impossible without it. Repeating is harmless. */
+  /** Add own passport to the network's anonymous list and ourselves to its roll of people (ADR 0163): there is no voting without it. Only the person's anchor and the limit are shown. Repeating is harmless. */
   async enrollPassport(): Promise<void> {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
     if (this.party.wallet.anonymous) return;
@@ -531,7 +531,7 @@ export class Agent {
         if (!v.ok) throw new Error(`voter ${i + 1}: ${v.errors.join('; ')}`);
         if (v.credential.kind !== 'person' || !o.circle!.fits(v.claims)) throw new Error(`voter ${i + 1} is not of this circle`);
         const leaf = await passportLeaf(client, v.credential);
-        if (!leaf) throw new Error(`voter ${i + 1}: the passport is not in the network's list`);
+        if (!leaf) throw new Error(`voter ${i + 1}: the person is not on the network's roll`);
         return leaf;
       })))].sort();          // the order says nothing about who came first
     }
