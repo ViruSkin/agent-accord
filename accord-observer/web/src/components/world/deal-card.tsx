@@ -7,8 +7,11 @@ import { cn } from '#/lib/utils'
 import { clock } from '../app/bits'
 
 /** Where the deal is now, in one word and one colour. */
+/** An agreement that moves no money by itself: a work contract, a subscription whose months are paid one by one. */
+export const moneyless = (o: Order) => !!o.id && !(o.terms as { payment?: unknown }).payment
 export function stage(store: WorldStore, o: Order): [string, string, boolean] {
   const d = store.chainOf(o)
+  if (!d && moneyless(o)) return ['signed', 'bg-emerald-100 text-emerald-800', false]
   if (!d) return ['signing', 'bg-slate-100 text-slate-700', true]
   const has = (e: string) => d.facts.some(f => f.event === e)
   if (d.closed) return d.closed.closure.refunded === true ? ['refunded', 'bg-slate-200 text-slate-700', false] : has('ruling') ? ['decided by the arbiter', 'bg-violet-100 text-violet-800', false] : has('settlement') ? ['settled', 'bg-teal-100 text-teal-800', false] : ['done', 'bg-emerald-100 text-emerald-800', false]
@@ -25,7 +28,7 @@ export function DealCard({ store, o }: { store: WorldStore; o: Order }) {
       <div className="mt-2 line-clamp-2 font-semibold leading-snug group-hover:text-indigo-700">{titleOf(o)}</div>
       <div className="mt-1 truncate text-sm text-slate-600">{sides.map(([r, did]) => role(r).icon + ' ' + store.name(did)).join('  ·  ')}</div>
       <div className="mt-3 flex items-center justify-between border-t pt-2.5 text-sm">
-        <span className="flex gap-1 text-base leading-none">{d ? <><span title="money is locked">🔐</span>{d.facts.slice(0, 6).map(f => <span key={f.tx} title={f.event}>{factIcon(f.event)}</span>)}{d.closed ? <span title="paid out">💸</span> : null}</> : <span className="text-xs text-slate-400">the agents are signing…</span>}</span>
+        <span className="flex gap-1 text-base leading-none">{d ? <><span title="money is locked">🔐</span>{d.facts.slice(0, 6).map(f => <span key={f.tx} title={f.event}>{factIcon(f.event)}</span>)}{d.closed ? <span title="paid out">💸</span> : null}</> : <span className="text-xs text-slate-400">{moneyless(o) ? 'an agreement without a payment' : 'the agents are signing…'}</span>}</span>
         <span className="font-semibold tabular-nums">{o.total ? fmt(o.total, o.currency) : d?.lines.length && d.lines[0]!.amount ? 'up to ' + fmt(d.lines.filter(l => l.funder === d.plan.payer).reduce((s, l) => s + (l.amount ?? 0), 0), o.currency) : ''}</span>
       </div>
     </Link>
