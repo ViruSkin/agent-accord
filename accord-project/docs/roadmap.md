@@ -60,6 +60,7 @@ Statuses: ⬜ not started · 🟨 in progress · ✅ done · ⏸ waiting on some
 - ✅ The stake of an arbiter or a verifier is taken by judges named in advance, the money goes to whoever has suffered (ADR 0165)
 - ✅ A vote can be given to somebody else; votes by shares (ADR 0166)
 - ✅ Purchases between enterprises and public procurement: a tender with requirements and points, several winners, a sample, batches (ADR 0167)
+- ✅ Rules of tenders: large money only to winners, one owner — one competitor, questions, low prices, experience, items, a commission, changes by an index, subcontractors, joint purchases (ADR 0168)
 - ✅ Groups with a threshold: by count and by amount, amounts are hidden (ADR 0088, 0089)
 - ✅ Securities: a depository, call auction (ADR 0091, 0092)
 - ✅ Line move between deals, pooled deal, hidden move (ADR 0094, 0095)

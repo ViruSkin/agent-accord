@@ -109,6 +109,10 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Points | The rule of choice in a tender: weights of the price and of the promises announced in advance; everybody counts the same number (`score`, ADR 0167). | ✅ |
 | Award | The published result of a public tender: all bids, who made them, the refusals and the winners, signed by the buyer (ADR 0167). | ✅ |
 | Standstill | The time after the result of a public tender when no contract is concluded, so that a refusal can be disputed (ADR 0167). | ✅ |
+| Owner mark | A hidden mark of a person who owns an organization, put into its passport by the registry: the same in all their organizations, and it does not tell who it is (`owners`, ADR 0168). | ✅ |
+| Commission | Judges of a tender: they value proposals without names and prices, before the bids are revealed (`judges`, ADR 0168). | ✅ |
+| Tender control | An agent of an enterprise with a vote in its purse: above the threshold it lets money go only to the winner of an open tender (ADR 0168). | ✅ |
+| Joint purchase | One tender of several buyers who have signed the same lot; each has its own contract (`buyers`, ADR 0168). | ✅ |
 | Deal client | The side that proposes an agreement and pays: quotes, collecting acceptances, payment and facts on the network; shared by the agent and the node (ADR 0086). | ✅ |
 | Bid commitment | A hash of the lot, the amount and a random salt in an auction participant's deal: nobody sees the bid before the reveal (ADR 0084). | ✅ |
 | Auction reserve | The next bids in order, whose deposit is held until the winner completes the purchase: if the purchase falls through, the lot is offered to the next bidder at their own bid; taking it is voluntary, and a bidder who declines gets the deposit back (`reserve`, ADR 0084). | ✅ |

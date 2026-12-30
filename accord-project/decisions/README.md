@@ -185,3 +185,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0165. A stake is taken by judges](0165-judged-stakes.md) — accepted
 - [0166. A vote given to somebody else, votes by securities](0166-votes-given-and-by-shares.md) — accepted
 - [0167. Purchases between enterprises and public procurement](0167-domain-supply.md) — accepted
+- [0168. Rules of tenders](0168-tender-rules.md) — accepted
