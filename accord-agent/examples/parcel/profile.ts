@@ -15,11 +15,15 @@ export const handsOf = (legs: number): string[] => ['sender', ...Array.from({ le
 /** Payout numbers: a fare and a value per leg, the arbiter's fee. */
 export const payoutsOf = (legs: number) => ({ fare: (i: number) => i, value: (i: number) => legs + i, arbiter: 2 * legs });
 
-/** pickup_ms — hand over to the first leg, from the payment; legs — how long each may hold the parcel; storage_ms — wait for the recipient after "ready"; claim_ms — object after a hand-over. */
-export interface PlanParams { pickup_ms: number; legs: number[]; storage_ms: number; claim_ms: number }
+/** pickup_ms — hand over to the first leg, from the payment; legs — how long each may hold the parcel; storage_ms — wait for the recipient after "ready"; claim_ms — object after a hand-over;
+ * paid_by — the recipient has it collected and pays; without it the sender pays. */
+export interface PlanParams { pickup_ms: number; legs: number[]; storage_ms: number; claim_ms: number; paid_by?: 'recipient' }
+/** Whoever pays for the way makes the offer and gets the declared value if the parcel is lost. */
+export const payerOf = (p: PlanParams): 'sender' | 'recipient' => p.paid_by ?? 'sender';
 
 export function parcelPlan(p: PlanParams): PlanPublic {
-  const n = p.legs.length, hands = handsOf(n), last = legRole(n - 1);
+  const n = p.legs.length, hands = handsOf(n), last = legRole(n - 1), payer = payerOf(p);
+  if (payer !== 'sender' && payer !== 'recipient') throw new Error('paid_by: the recipient or nothing');
   const passed = (i: number): Cond => ({ cosigned: { fact: 'passed', by: hands[i]!, with: hands[i + 1]!, near: true } });
   const returned: Cond = { cosigned: { fact: 'returned', by: last, with: 'sender', near: true } };
   const out: Cond = { any: [passed(n), returned] };
@@ -35,13 +39,13 @@ export function parcelPlan(p: PlanParams): PlanPublic {
   const ruling: Cond = { fact: 'ruling', by: 'arbiter' };
   const field = (f: string) => [{ fact: 'ruling', by: 'arbiter', field: f }];
   return {
-    payer: 'sender',
+    payer,
     payouts: [
       ...p.legs.map((_, i) => ({ to: legRole(i), amount_from: field(`fare_${i + 1}`), release: { any: [done(i), ruling] }, cancel: lostBy(i + 1) })),
-      ...p.legs.map((_, i) => ({ to: 'sender', from_deposit: legRole(i), amount_from: field(`value_${i + 1}`), release: { any: [lost(i), ruling] }, cancel: i ? { any: [done(i), lostBy(i)] } : done(i) })),
+      ...p.legs.map((_, i) => ({ to: payer, from_deposit: legRole(i), amount_from: field(`value_${i + 1}`), release: { any: [lost(i), ruling] }, cancel: i ? { any: [done(i), lostBy(i)] } : done(i) })),
       { to: 'arbiter', from_deposits: true, release: ruling, cancel: { any: [ended, lostBy(n)] } },
     ],
-    refund_all: { all: [{ not: passed(0) }, { not: disputed }, { any: [{ deadline: { ms: p.pickup_ms } }, { fact: 'cancel', by: 'sender' }] }] },
+    refund_all: { all: [{ not: passed(0) }, { not: disputed }, { any: [{ deadline: { ms: p.pickup_ms } }, { fact: 'cancel', by: payer }] }] },
     dispute_event: 'disputed',
     forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' },
   } as PlanPublic;
@@ -65,8 +69,8 @@ export interface LegQuoteTerms {
   from: string; to: string; weight_g: number; value: number; fare: number; currency: string; hold_ms: number; storage_ms: number; claim_ms: number;
   arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: true; deal_key: Did; pay_to: ShieldedAddress;
 }
-/** A recipient's quote: "I am expecting this parcel" and the key for the meeting. */
-export interface RecipientQuoteTerms { expects: { weight_g: number }; deal_key: Did }
+/** The quote of the side that does not pay: "I am expecting this parcel" (as — "I am giving it") and the key for the meeting. */
+export interface RecipientQuoteTerms { expects: { weight_g: number }; as?: 'sender'; deal_key: Did }
 export interface ParcelPayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
 /** The agreement: the plan from the quotes; urls — where to send the acts; door — sealed for the last leg only. */
 export interface ParcelTerms { parcel: { weight_g: number; value: number }; plan: PlanParams; urls: Record<string, string>; door?: Json; payment: ParcelPayment }

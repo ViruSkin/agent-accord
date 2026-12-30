@@ -2,11 +2,13 @@
 // winners, an approved sample, batches with a meeting at delivery. An enterprise buys through its people: the tender is in its name, the
 // money is its joint purse (ADR 0128).
 import { join } from 'node:path';
-import { AccordError, AUCTION_PROFILE, blobId, createEnvelope, fromB64u, hashId, HttpChannel, readJson, request, seal, seatParts, unseal, verifyCredentialBundle, withSeat, writeJson,
-  type AuctionLot, type AuctionResult, type AuctionScore, type Auctioneer, type DealBehavior, type Did, type HashId, type Json, type MeetingToken, type ProximityLink, type Quote } from 'accord-core';
+import { AccordError, AUCTION_PROFILE, blobId, createEnvelope, fromB64u, hashId, HttpChannel, readJson, replyTo, request, seal, seatParts, signMeeting, unseal, verifyCredentialBundle, withSeat, writeJson,
+  type AuctionLot, type AuctionResult, type AuctionScore, type Auctioneer, type DealBehavior, type Did, type HashId, type Json, type MeetingToken, type MessageHandler, type ProximityLink, type Quote } from 'accord-core';
 import { gatherLot, seatOf, type ArbiterRules, type PlanPublic, type TrustedArbiters } from '../../../accord-chain/src/index.ts';
 import { agentAuctioneer, type Agent } from '../../src/index.ts';
-import { PROFILE, SCHEMA, RT_TENDER, RT_AWARD, MT_ACT, CONTRACT, DEFAULT_FEE_CAP, aboutHash, actHash, batchArbiter, batchLines, batchPlan, contractPlan, contractPrice, dueAt, leadOf, requirementError, same, shareOf, tenderErrors,
+import { recipientBehavior, recipientHandlers } from '../parcel/parcel.ts';
+import { PROFILE as PARCEL } from '../parcel/profile.ts';
+import { PROFILE, SCHEMA, RT_TENDER, RT_AWARD, MT_ACT, MT_RECEIVED, CONTRACT, DEFAULT_FEE_CAP, aboutHash, actHash, batchArbiter, batchLines, batchPlan, contractPlan, contractPrice, dueAt, handedOver, leadOf, requirementError, same, shareOf, tenderErrors,
   type Award, type BatchQuoteTerms, type BundleT, type ContractPrice, type ContractQuoteTerms, type SupplyAct, type TenderAbout } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
@@ -16,7 +18,7 @@ export interface TenderPlan extends Omit<TenderAbout, 'v' | 'public' | 'shares'>
 }
 export interface Winner { slot: number; supplier: Did; url: string; name: string; price: number; contract?: HashId }
 interface Contract { lot: string; slot: number; supplier: Did; url: string; lead: number; price: ContractPrice; arbiters: Did[]; batches: Record<number, HashId[]>; onBehalf?: Payer }
-interface Saved { lots: Record<string, AuctionLot>; indexers: Record<string, Did>; bidders: Record<string, { did: Did; name: string }>; contracts: Record<string, Contract> }
+interface Saved { lots: Record<string, AuctionLot>; indexers: Record<string, Did>; bidders: Record<string, { did: Did; name: string }>; contracts: Record<string, Contract>; /** parcels signed for and the batch each has brought */ parcels?: Record<string, HashId> }
 
 export class Procurement {
   readonly auction: Auctioneer;
@@ -43,7 +45,7 @@ export class Procurement {
     if (bad.length) throw new Error(`tender: ${bad.join('; ')}`);
     this.auction.open(lot);
     this.s.lots[lot.lot] = lot; this.s.indexers[lot.lot] = indexer; this.save();
-    const r = await this.agent.publishTo(indexer, SCHEMA, RT_TENDER, { code: lot.lot, title: about.title, description: about.description, category: about.category, place: about.place, quantity: about.quantity, unit: about.unit, closes_at: lot.closes_at,
+    const r = await this.agent.publishTo(indexer, SCHEMA, RT_TENDER, { code: lot.lot, title: about.title, description: about.description, category: about.category, delivery: about.delivery, place: about.place, quantity: about.quantity, unit: about.unit, closes_at: lot.closes_at,
       max_price: { amount: max_price, currency }, public: !!pub, require: about.require.map(x => x.claim), lot: JSON.stringify(lot) } as unknown as Json, { publicUrl: this.o.publicUrl, disclose: ['human', 'organization', 'legal_name'] });
     if (!r.accepted) throw new Error(`the indexer did not accept the tender: ${r.errors.join('; ')}`);
     return lot;
@@ -81,12 +83,33 @@ export class Procurement {
     if (refused.length && Date.parse(s.result.closed_at) + a.standstill_ms! > Date.now()) return 'the time to dispute a refusal is not over yet';
     return null;
   }
-  /** Message server of the buyer: bids. */
+  /** Message server of the buyer: bids, and parcels from the suppliers it has contracts with. */
   behavior(): DealBehavior<unknown> {
+    const parcels = recipientBehavior(this.agent, { chains: [this.o.chain.did], expects: from => Object.entries(this.s.contracts).some(([id, c]) => c.supplier === from && this.agent.party?.deal(id)?.closed === false) });
     return {
-      quote: async req => { if (!this.auction.isQuote(req)) throw new AccordError('not_found', 'only tenders here'); return this.auction.quote(req); },
-      accept: async (offer, ctx) => { if (offer.profile !== AUCTION_PROFILE) throw new AccordError('forbidden', 'only bids in tenders are accepted'); return this.auction.accept(offer, ctx); },
+      quote: async (req, ...x) => { if ((req.body as { weight_g?: unknown } | null)?.weight_g !== undefined) return parcels.quote!(req, ...x); if (!this.auction.isQuote(req)) throw new AccordError('not_found', 'only tenders here'); return this.auction.quote(req); },
+      accept: async (offer, ctx) => { if (offer.profile === PARCEL) return parcels.accept!(offer, ctx as never); if (offer.profile !== AUCTION_PROFILE) throw new AccordError('forbidden', 'only bids in tenders are accepted'); return this.auction.accept(offer, ctx); },
     };
+  }
+
+  handlers(): Record<string, MessageHandler> {
+    return { ...recipientHandlers(this.agent), [MT_RECEIVED]: async env => {
+      const b = env.body as { batch?: unknown; about?: unknown } | null, cosign = await this.received(env.from, String(b?.batch) as HashId, String(b?.about));
+      return replyTo(this.agent.keys, env, { type: MT_RECEIVED, body: { cosign } as unknown as Json });
+    } };
+  }
+  /** A delivery service has brought a batch, or ours has collected it: the parcel was signed for, so we sign for the batch — as for the time of a meeting, not for the quality. */
+  private async received(from: Did, batch: HashId, about: string): Promise<MeetingToken> {
+    const no = (m: string) => new AccordError('forbidden', m), at = this.of(batch), c = this.contract(at.contract);
+    if (c.supplier !== from) throw no('this is not your batch');
+    const { act } = await this.act(at.contract, about), q = shareOf(this.about(c), c.slot)[at.k], parcel = act.parcel;
+    if (act.kind !== 'batch' || act.batch !== at.k || act.quantity !== q || !parcel) throw no('the act is not for this whole batch');
+    await this.agent.party!.caughtUp();
+    const o = (this.agent.deals.agreement(parcel) ?? this.agent.provided().deal(parcel)?.agreement)?.offer;
+    if (o?.profile !== PARCEL || o.roles.sender !== from || o.roles.recipient !== this.agent.did || !handedOver(this.about(c), this.facts(parcel))) throw no('we have not received this parcel');
+    if ((this.s.parcels?.[parcel] ?? batch) !== batch) throw no('this parcel has brought another batch');
+    this.s.parcels = { ...this.s.parcels, [parcel]: batch }; this.save();
+    return signMeeting(this.agent.party!.keyFor(batch), { role: 'buyer', escrow: batch, about });
   }
 
   // ---------- contract ----------
