@@ -5,6 +5,7 @@
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, openSync, readSync, closeSync, fstatSync, watch, existsSync } from 'node:fs';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { publicView, withoutProofs } from './public.ts';
 import { isSealed, unseal, keyPairFromSeed, fromB64u, type Did, type HashId, type KeyPair, type TapEvent } from 'accord-core';
 import type { ObservedEvent, Registry, SourceMessage, ViewerMessage, ViewerRequest } from './types.ts';
 
@@ -27,6 +28,8 @@ export interface HubOptions {
   maxEvents?: number;
   /** How many of the latest events to give a screen on connection. Default: 30,000. */
   snapshotEvents?: number;
+  /** Also show everything to anybody, reading only: a second port of this machine for a tunnel to the internet (public.ts). Only for an invented world. */
+  public?: { port: number; /** The built screen (web/dist/client). */ web?: string; maxViewers?: number; snapshotEvents?: number };
 }
 
 const isLoopback = (host: string) => host === 'localhost' || host === '::1' || host === '[::1]' || /^127(\.\d+){3}$/.test(host);
@@ -54,7 +57,9 @@ export function startHub(o: HubOptions) {
   const broadcast = (m: ViewerMessage) => { const s = JSON.stringify(m); for (const v of viewers) v.send(s); };
   const listeners = new Set<(e: ObservedEvent) => void>();
 
-  const ingest = (ev: TapEvent & { ref?: string }, source: string, recordIt = true): ObservedEvent => {
+  const ingest = (raw: TapEvent & { ref?: string }, source: string, recordIt = true): ObservedEvent => {
+    // a long-running public world: signatures and proofs are nine tenths of the bytes and nobody looks at them
+    const ev = pub ? withoutProofs(raw) as typeof raw : raw;
     const seq = base + events.length + 1;
     let e: ObservedEvent = { ...ev, seq, source };
     if (ev.envelope) {
@@ -69,24 +74,38 @@ export function startHub(o: HubOptions) {
     }
     if (recordIt) { const { seq: _q, source: _s, ...line } = e; rec({ type: 'tap', source, event: line }); }
     broadcast({ type: 'event', event: e });
+    pub?.event(e);
     for (const fn of listeners) fn(e);
     return e;
   };
   const setRegistry = (r: Registry, recordIt = true) => {
     // keys stay only in the hub's memory and never reach the recording
-    registry = r;
+    registry = r; opened.clear();
+    ks = r.participants.filter(p => p.secret).map(p => keyPairFromSeed(fromB64u(p.secret!), p.next ? { next: p.next as HashId } : {}));
     if (recordIt) rec({ type: 'registry', registry: { ...r, participants: r.participants.map(({ secret: _s, ...p }) => p) } });
     broadcast({ type: 'registry', registry: publicRegistry() });
+    pub?.registry();
   };
   const publicRegistry = (): Registry => ({ ...registry, participants: registry.participants.map(({ secret: _s, ...p }) => p) });
-  const keys = (): KeyPair[] => registry.participants.filter(p => p.secret).map(p => keyPairFromSeed(fromB64u(p.secret!), p.next ? { next: p.next as HashId } : {}));
+  let ks: KeyPair[] = [];
 
   /** "God mode": open everything sealed in an event's envelope with the keys of the simulation's participants. */
-  async function reveal(seq: number) {
+  type Opened = { path: string; recipients: Did[]; value: unknown; opened_by: Did | null }[];
+  const opened = new Map<number, Promise<Opened>>();
+  /** Every screen asks for the same: an event is opened once. */
+  function reveal(seq: number): Promise<Opened> {
+    const hit = opened.get(seq);
+    if (hit) return hit;
+    if (!bySeq(seq)) return Promise.resolve([]);
+    const p = openSealed(seq);
+    opened.set(seq, p);
+    if (opened.size > 5000) opened.delete(opened.keys().next().value!);
+    return p;
+  }
+  async function openSealed(seq: number): Promise<Opened> {
     const ev = bySeq(seq);
     const e = ev && !ev.envelope && ev.ref ? bySeq(envSeq.get(ev.ref) ?? -1) : ev;
-    const out: { path: string; recipients: Did[]; value: unknown; opened_by: Did | null }[] = [];
-    const ks = keys();
+    const out: Opened = [];
     const walk = async (x: unknown, path: string): Promise<void> => {
       if (isSealed(x)) {
         const recipients = x.recipients.map(r => r.to).filter((d): d is Did => !!d);
@@ -101,6 +120,13 @@ export function startHub(o: HubOptions) {
     if (e) await walk(e.envelope?.body ?? e.record?.body, '');
     return out;
   }
+
+  /** Recent history; the first mention of a referenced envelope is given whole so that the screen can read it. */
+  const recent = (n: number): ObservedEvent[] => {
+    const last = events.slice(-n), from = last[0]?.seq ?? 0;
+    return last.map(e => (e.ref && (envSeq.get(e.ref) ?? 0) < from ? { ...e, envelope: bySeq(envSeq.get(e.ref) ?? -1)?.envelope, ref: undefined } : e));
+  };
+  const pub: ReturnType<typeof publicView> | null = o.public ? publicView({ ...o.public, hostname, recent, registry: publicRegistry, reveal }) : null;
 
   const server = Bun.serve<Sock['data'], never>({
     port: o.port, hostname,
@@ -119,11 +145,7 @@ export function startHub(o: HubOptions) {
       open(ws) {
         if (ws.data.kind === 'live') {
           viewers.add(ws);
-          // recent history; the first mention of a referenced envelope is sent whole so that the screen can read it
-          const recent = events.slice(-snapshotEvents);
-          const from = recent[0]?.seq ?? 0;
-          const snap = recent.map(e => (e.ref && (envSeq.get(e.ref) ?? 0) < from ? { ...e, envelope: bySeq(envSeq.get(e.ref) ?? -1)?.envelope, ref: undefined } : e));
-          ws.send(JSON.stringify({ type: 'snapshot', registry: publicRegistry(), events: snap, replay: replaying } satisfies ViewerMessage));
+          ws.send(JSON.stringify({ type: 'snapshot', registry: publicRegistry(), events: recent(snapshotEvents), replay: replaying } satisfies ViewerMessage));
         }
       },
       async message(ws, raw) {
@@ -204,7 +226,7 @@ export function startHub(o: HubOptions) {
     tapUrl: `ws://${server.hostname}:${server.port}/tap`, liveUrl: `ws://${server.hostname}:${server.port}/live?token=${token}`, token,
     events: () => events, registry: () => registry,
     onEvent: (fn: (e: ObservedEvent) => void) => { listeners.add(fn); return () => listeners.delete(fn); },
-    reveal, replay,
-    stop: () => { dirWatcher?.close(); server.stop(true); },
+    reveal, replay, publicUrl: pub?.url ?? null,
+    stop: () => { dirWatcher?.close(); pub?.stop(); server.stop(true); },
   };
 }

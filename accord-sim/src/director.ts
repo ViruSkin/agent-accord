@@ -20,6 +20,8 @@ export type Story =
 export interface DirectorOptions {
   /** How many times faster than the "human" pace (1 — pauses in seconds). */
   speed?: number;
+  /** How many times longer the pauses between purchases are (1 — a purchase per person every minute or minute and a half). The stories themselves keep their pace. */
+  calm?: number;
   seed?: number;
   /** Shares of the stories. */
   mix?: Partial<Record<Story, number>>;
@@ -53,6 +55,7 @@ export class Director {
   private handed = new Set<HashId>();
   private r: Rand;
   private speed: number;
+  private calm: number;
   private mix: Record<Story, number>;
   private stops: (() => void)[] = [];
   private running = false;
@@ -61,11 +64,11 @@ export class Director {
 
   constructor(readonly w: SimWorld, o: DirectorOptions = {}) {
     this.r = makeRand(o.seed ?? 7);
-    this.speed = o.speed ?? 1;
+    this.speed = o.speed ?? 1; this.calm = o.calm ?? 1;
     this.mix = { ...DEFAULT_MIX, ...o.mix };
     this.log = o.log ?? (() => {});
     this.wireShops(); this.wireCarriers(); this.wireArbiters(); this.wireBuyers();
-    this.home = new HouseholdLife(w.household, this, makeRand((o.seed ?? 7) + 1), (a, b) => this.pause(a, b), this.log);
+    this.home = new HouseholdLife(w.household, this, makeRand((o.seed ?? 7) + 1), (a, b) => this.pause(a, b), this.log, this.calm);
   }
 
   /** A human pause: from min to max seconds, sped up. */
@@ -225,12 +228,12 @@ export class Director {
     let made = 0, revoked = false;
     this.home.run();
     const loop = async (b: SimBuyer) => {
-      await this.pause(0, 8);
+      await this.pause(0, this.calm > 1 ? 90 * this.calm : 8);   // a calm world starts calmly too
       while (this.running && (o.purchases === undefined || made < o.purchases)) {
         made++;
         await this.shop(b);
         if (!revoked && o.revokeArbiterAfter !== undefined && made >= o.revokeArbiterAfter) { revoked = true; void this.revokeArbiter(); }
-        await this.pause(30, 90);   // one purchase per person every minute or minute and a half — slow enough to follow
+        await this.pause(30 * this.calm, 90 * this.calm);   // one purchase per person every minute or minute and a half — slow enough to follow
       }
     };
     await Promise.all(this.w.buyers.map(loop));

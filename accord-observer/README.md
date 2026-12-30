@@ -49,6 +49,9 @@ cd ../accord-e2e && ACCORD_TAP_DIR=local-data/tap bun run local
 The hub listens on 127.0.0.1 only and prints a link to the screen with a random token (`ACCORD_HUB_TOKEN` sets one's own): without it
 the hub shows nothing, since any page open on the same machine can reach the port.
 
+**For anybody:** `--public-port 7960` opens a second port with the built screen (`cd web && bun run build`) and a stream without signatures, proofs and ciphertext.
+It only shows: sources cannot write there. It is meant for an invented world, because the hub opens what is sealed. The hub's own port never leaves the machine.
+
 The screen is `web/` (TanStack Start + Tailwind + shadcn): see `web/README.md`.
 
 ## License
