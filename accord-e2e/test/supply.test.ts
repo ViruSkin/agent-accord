@@ -232,3 +232,22 @@ test('the buyer collects: its own delivery service takes the batch at the suppli
   await is(courier.node.party!, c0 + 9_000);
   await is(me.party!, m0 - 9_000 + 25_000);                                                  // the fare; the guarantee is back
 }, 110_000);
+
+test('a service: nothing is delivered — the result is handed in with files, checked and paid', async () => {
+  const { delivery: _, place: __, ...rest } = base(), q0 = bal(quick.node.party!);
+  const lot = await p.open(W.board, { ...rest, title: 'A website', description: 'Five pages, two languages', unit: 'work', quantity: 1, per: 1, batches: { count: 1, every_ms: 60_000, lead_ms: 60_000 }, require: [], max_price: 100_000, min_price: 1_000 });
+  const t = await found(quick, () => lot), o = outcome(quick);
+  await quick.bid(t, { price: 50_000, ...how() });
+  expect(await o).toMatchObject({ ok: true, won: true });
+  await p.whenDecided(lot.lot);
+  const id = await p.sign(lot.lot, 0, { url: url(quick) }), work = await p.order(id, 0);
+  await quick.until(() => quick.batch(id, 0) === work);
+  await expect(quick.deliver(work, { summary: 'x', link: proximityPair()[0] })).rejects.toThrow('nothing is delivered here');
+  expect((await quick.handIn(work, { summary: 'the site is up', files: [{ name: 'site.txt', data: utf8('https://example.org') }] })).error ?? null).toBe(null);
+  await seen(me.party!, () => !!me.party!.deal(work)?.facts.some(f => f.event === 'delivered'));
+  expect((await p.handed(work)).files[0]!.name).toBe('site.txt');
+  await p.accept(work);
+  await closed(me.party!, work);
+  await Promise.all([p.finish(id), quick.finish(id)]);
+  await is(quick.node.party!, q0 + 50_000);
+}, 110_000);
