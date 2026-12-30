@@ -1,0 +1,144 @@
+{
+  "v": 0,
+  "name": "supply",
+  "version": "0.1",
+  "description": "Example schema of a tender board: purchases of enterprises and agencies, awards of public ones",
+  "record_types": {
+    "supply.supplier": {
+      "description": "Who supplies: the name and the categories of goods",
+      "fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true,
+          "max": 200
+        },
+        "categories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "max": 64
+          },
+          "max": 64,
+          "filter": true
+        },
+        "description": {
+          "type": "text",
+          "search": true,
+          "max": 4000
+        }
+      }
+    },
+    "supply.tender": {
+      "description": "A tender: what is bought, until when bids are taken, the ceiling of the price",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true,
+          "max": 64
+        },
+        "title": {
+          "type": "string",
+          "required": true,
+          "search": true,
+          "max": 200
+        },
+        "description": {
+          "type": "text",
+          "search": true,
+          "max": 8000
+        },
+        "category": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "max": 64
+        },
+        "place": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "max": 200
+        },
+        "quantity": {
+          "type": "integer",
+          "min": 1,
+          "required": true
+        },
+        "unit": {
+          "type": "string",
+          "required": true,
+          "max": 32
+        },
+        "closes_at": {
+          "type": "datetime",
+          "required": true
+        },
+        "max_price": {
+          "type": "money",
+          "required": true
+        },
+        "public": {
+          "type": "boolean",
+          "required": true,
+          "filter": true
+        },
+        "require": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "max": 64
+          },
+          "max": 16,
+          "filter": true
+        },
+        "lot": {
+          "type": "text",
+          "required": true,
+          "max": 32000
+        }
+      }
+    },
+    "supply.award": {
+      "description": "The award of a public tender: the signed result with all bids and who made them",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true,
+          "max": 64
+        },
+        "result": {
+          "type": "text",
+          "required": true,
+          "max": 200000
+        },
+        "bidders": {
+          "type": "array",
+          "required": true,
+          "max": 1000,
+          "items": {
+            "type": "object",
+            "fields": {
+              "deal": {
+                "type": "string",
+                "required": true,
+                "max": 80
+              },
+              "did": {
+                "type": "did",
+                "required": true
+              },
+              "name": {
+                "type": "string",
+                "required": true,
+                "max": 200
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
