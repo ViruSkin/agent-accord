@@ -54,3 +54,5 @@ export const closed = (p: Party, id: HashId) => until(p, id, d => !!d.closed);
 /** The role has put its own money into the deal. */
 export const deposited = (p: Party, id: HashId, role: string) => until(p, id, d => d.lines.some(l => l?.funder === role));
 export const must = (r: { ok: boolean; error?: string | null }, what: string) => { if (!r.ok) throw new Error(`${what}: ${r.error}`); };
+/** Fingerprints of the photos in an act. */
+export const photos = (r: Rand, n = 4) => Array.from({ length: n }, () => 'sha256:' + Array.from({ length: 64 }, () => r.int(0, 15).toString(16)).join(''));

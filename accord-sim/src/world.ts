@@ -321,11 +321,11 @@ export async function startSimWorld(spec: WorldSpec, o: {
   async function passport(who: Node | Agent, r: Registry, claims: Record<string, Json>, kind?: 'person' | 'organization' | 'vehicle') {
     if (who instanceof Agent) await who.applyCredential(r.v.did, r.url, claims); else await who.applyCredential(r.v.did, r.url, claims, kind);
     const dec = who.awaitCredential();
-    if (r.v === verifier) await verifier.approve(verifier.applications().at(-1)!.id);
+    if (r.v === verifier) await verifier.approve(verifier.applications().filter(a => a.subject === who.did).at(-1)!.id);
     await dec;
   }
-  const spheres: Sphere[] = [];
-  for (const name of o.spheres ?? Object.keys(SPHERES)) { spheres.push(await SPHERES[name]!(site)); log(`sphere: ${name}`); }
+  // the spheres do not depend on each other: they are set up at the same time
+  const spheres: Sphere[] = await Promise.all((o.spheres ?? Object.keys(SPHERES)).map(async name => { const x = await SPHERES[name]!(site); log(`sphere: ${name}`); return x; }));
 
   // for the observer: who is who and where (keys only if opening sealed content is allowed)
   tapConn?.send({ type: 'registry', registry: { world: { name: spec.city.name, center: spec.city.center, currency: spec.currency },

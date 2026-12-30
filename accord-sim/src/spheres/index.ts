@@ -5,8 +5,12 @@ import { food } from './food.ts';
 import { appointment } from './appointment.ts';
 import { rental } from './rental.ts';
 import { tickets } from './tickets.ts';
+import { stay } from './stay.ts';
+import { clinic } from './clinic.ts';
+import { parcel } from './parcel.ts';
+import { travel } from './travel.ts';
 
-export const SPHERES: Record<string, StartSphere> = { taxi, food, appointment, rental, tickets };
+export const SPHERES: Record<string, StartSphere> = { taxi, food, appointment, rental, tickets, stay, clinic, parcel, travel };
 
 /** One story at a time, the spheres in turn: the load on the computer does not depend on how many spheres there are. */
 export class SpheresLife {
