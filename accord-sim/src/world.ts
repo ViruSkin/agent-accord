@@ -157,8 +157,8 @@ export async function startSimWorld(spec: WorldSpec, o: {
   accreditor.setConfig({ chain, arbiter_min_stake: { amount: stake, currency: cur } });
   // fees are brackets by deal amount (one fee per bracket, so it does not reveal the amount)
   const tariffs = [
-    [{ upto: 100_000, fee: 2_000 }, { upto: 500_000, fee: 10_000 }, { upto: 5_000_000, fee: 60_000 }, { upto: null, fee: 400_000 }],
-    [{ upto: 100_000, fee: 3_000 }, { upto: 500_000, fee: 15_000 }, { upto: 5_000_000, fee: 90_000 }, { upto: null, fee: 600_000 }],
+    [{ upto: 100_000, fee: 2_000 }, { upto: 500_000, fee: 10_000 }, { upto: 5_000_000, fee: 60_000 }, { upto: 50_000_000, fee: 95_000 }, { upto: null, fee: 180_000 }],
+    [{ upto: 100_000, fee: 3_000 }, { upto: 500_000, fee: 15_000 }, { upto: 5_000_000, fee: 90_000 }, { upto: 50_000_000, fee: 100_000 }, { upto: null, fee: 200_000 }],
   ];
   for (const [i, brackets] of [[1, tariffs[0]!], [2, tariffs[1]!]] as const) {
     const name = `${['Andaman', 'Siam Trade'][i - 1]} Arbitration`;
@@ -290,9 +290,16 @@ export async function startSimWorld(spec: WorldSpec, o: {
       add({ id, role: 'verifier', name, did: v.did, url: url(s) }, v.keys);
       return { v, url: url(s) };
     },
-    async indexer(id, name, example, config) {
+    async indexer(id, name, example, config, extra) {
       const ix = await Indexer.init(d(id), [readJson('accord-indexer', `examples/${example}/schema.json`)], { accreditors: { [accreditor.did]: url(as) }, required_claims: [], chains: trustedChains, ...config } as typeof ixCfg);
-      const s = await ixServe(ix, 0); stops.push(s);
+      let handlers = {};
+      if (extra) {
+        const wallet = await Party.open({ dir: join(d(id), 'chain'), keys: ix.keys, url: chain.url, chain: chain.chain });
+        siteStops.push(() => wallet.close());
+        await fund(joined(ix.did, wallet), 1_000_000);
+        handlers = await extra(ix, wallet);
+      }
+      const s = await ixServe(ix, 0, '127.0.0.1', { extra: handlers }); stops.push(s);
       add({ id, role: 'indexer', name, did: ix.did, url: url(s) });
       return { ix, did: ix.did, url: url(s) };
     },
