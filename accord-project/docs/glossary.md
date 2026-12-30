@@ -49,7 +49,8 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Tax in deal | Tax withheld by the network at payout: the plan declares a payout taxable, and the recipient claims it with a proof that gives the treasury its share at the jurisdiction's rate; the amount and currency are hidden (ADR 0099). | ✅ |
 | Kind of tax | A name with a rate in the network's table (ordinary, reduced, zero, wages): the sides of a deal agree which parts of a payout are of which kind, the network sees only a hash (ADR 0135). | ✅ |
 | Tax back | The treasury returns the withheld tax to the seller when the money for the purchase has gone back to the buyer; it checks this against the network and the buyer's signature (ADR 0136). | ✅ |
-| Secret ballot | Voting on the network: a vote from a one-time key with a passport tag — one passport, one vote, and nobody sees who voted how; the result comes at the deadline (ADR 0100). | ✅ |
+| Secret ballot | Voting on the network: a vote from a one-time key with a person tag — one person, one vote, and nobody sees who voted how; the result comes at the deadline (ADR 0100). | ✅ |
+| Roll of people | The network's list with one entry for a person, however many passports they have: ballots and reviews are counted by it (ADR 0163). | ✅ |
 | Hidden votes | A secret ballot whose running result nobody sees: until the deadline the network holds only commitments, then the voters' agents reveal them (ADR 0161). | ✅ |
 | Circle (of a ballot) | The people who may vote in a ballot, if not everybody: the organizer checks their passports, the network makes a list of them; who has voted is not visible (ADR 0162). | ✅ |
 | Annulment | A revocation of a document by a court of the jurisdiction the document names, not by its signer (ADR 0160). | ✅ |
@@ -67,7 +68,7 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Proof of storage | Chunks of a file chosen by the beacon of the due time, with paths to the root from the storage's receipt (ADR 0056). | ✅ |
 | Storage contract | An agreement between a file's owner and a storage: for each proof date there is a separate payout, released by the `held_k` fact by that date; no proof — the money goes to the owner (ADR 0058). | ✅ |
 | Trust circle | People a person has chosen themselves: the agent gives their reviews more weight; it recognizes an anonymous review by one of them from a private mark in that person's journal (ADR 0059). | ✅ |
-| Person tag | A review author's tag, one per passport for a given participant: one person — one vote; reviews of different participants cannot be linked (ADR 0057, the `person` circuit — ADR 0060). | ✅ |
+| Person tag | A review author's tag, one per person for a given participant: one person — one vote; reviews of different participants cannot be linked (ADR 0057, the `person` circuit — ADR 0060). | ✅ |
 | Move-out notice | A tenant's fact on the network; under the landlord's rules it reduces what is owed for early move-out compared with the penalty (ADR 0042). | ✅ |
 | Presence | A node's live state ("free, in such-and-such an area") over a persistent connection to an indexer. Reported on change, without timers; connection closed — the node is not in search. | ✅ |
 | Node | The program of an organization participant (a shop, a delivery service): keeps its journal and keys, answers requests, signs agreements. It can be an ordinary program without AI. | ✅ |

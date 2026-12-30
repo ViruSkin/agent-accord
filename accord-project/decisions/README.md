@@ -180,3 +180,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0160. A court annuls a document](0160-court-annuls-a-document.md) — accepted
 - [0161. Votes hidden until the deadline](0161-hidden-votes.md) — accepted
 - [0162. A ballot for a circle](0162-ballot-for-a-circle.md) — accepted
+- [0163. One person — one entry on the network's roll](0163-one-person-one-entry.md) — accepted
