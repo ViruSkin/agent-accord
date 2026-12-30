@@ -45,7 +45,7 @@ export class Procurement {
     if (bad.length) throw new Error(`tender: ${bad.join('; ')}`);
     this.auction.open(lot);
     this.s.lots[lot.lot] = lot; this.s.indexers[lot.lot] = indexer; this.save();
-    const r = await this.agent.publishTo(indexer, SCHEMA, RT_TENDER, { code: lot.lot, title: about.title, description: about.description, category: about.category, delivery: about.delivery, place: about.place, quantity: about.quantity, unit: about.unit, closes_at: lot.closes_at,
+    const r = await this.agent.publishTo(indexer, SCHEMA, RT_TENDER, { code: lot.lot, title: about.title, description: about.description, category: about.category, ...(about.delivery ? { delivery: about.delivery } : {}), ...(about.place ? { place: about.place } : {}), quantity: about.quantity, unit: about.unit, closes_at: lot.closes_at,
       max_price: { amount: max_price, currency }, public: !!pub, require: about.require.map(x => x.claim), lot: JSON.stringify(lot) } as unknown as Json, { publicUrl: this.o.publicUrl, disclose: ['human', 'organization', 'legal_name'] });
     if (!r.accepted) throw new Error(`the indexer did not accept the tender: ${r.errors.join('; ')}`);
     return lot;
@@ -226,6 +226,12 @@ export class Procurement {
       const { act } = await this.find(contract, x => x.kind === 'batch' && actHash(x) === m.about);
       return act?.batch === k && act.quantity === q;
     });
+  }
+  /** What was handed over in a batch: the act and its files, as their hash in the network says. */
+  async handed(batch: HashId) {
+    const about = (this.facts(batch).filter(f => f.event === 'delivered' && f.role === 'supplier').at(-1)?.data as { about?: string } | undefined)?.about;
+    if (!about) throw new Error('nothing has been handed over yet');
+    return { about, ...await this.act(this.of(batch).contract, about) };
   }
   /** Checked: the batch is as agreed and like the sample. Paid at once. */
   async accept(batch: HashId) { const about = (this.facts(batch).find(f => f.event === 'delivered')?.data as { about?: string } | undefined)?.about; await this.fact(batch, 'accepted', about ? { about } : {}); }

@@ -36,10 +36,10 @@ export interface TenderAbout {
   require: Requirement[];
   /** Titles of the criteria for people. */
   criteria?: Record<string, string>;
-  /** Who brings the goods. The buyer — it collects them at the supplier's, and that is the delivery. By own transport or by a delivery service — that side decides by itself. */
-  delivery: 'supplier' | 'buyer';
-  /** Where the goods go, in general; the address is in the contract. */
-  place: string;
+  /** Who brings the goods; without it nothing is carried — a service: the result is handed in as an act with files. The buyer — it collects them at the supplier's, and that is the delivery. By own transport or by a delivery service — that side decides by itself. */
+  delivery?: 'supplier' | 'buyer';
+  /** Where the goods go, in general; the address is in the contract. A service may have none. */
+  place?: string;
   /** In whose name it is bought (an enterprise; the buyer has its power of attorney). */
   for?: Did;
   /** Public procurement: refusals are in the result, the award with all bids and names is published. */
@@ -54,13 +54,13 @@ const bp = (x: unknown): x is number => Number.isSafeInteger(x) && (x as number)
 export function tenderErrors(l: AuctionLot): string[] {
   const a = l.about as unknown as TenderAbout | undefined, e = [...ruleErrors(l)];
   if (!l.reverse) e.push('a tender is a reverse auction');
-  if (!a || a.v !== 0 || ![a.title, a.description, a.category, a.unit, a.place].every(x => typeof x === 'string' && x.length > 0)) return [...e, 'about: title, description, category, unit, place'];
+  if (!a || a.v !== 0 || ![a.title, a.description, a.category, a.unit, ...(a.delivery !== undefined || a.place !== undefined ? [a.place] : [])].every(x => typeof x === 'string' && x.length > 0)) return [...e, 'about: title, description, category, unit; place, if something is delivered'];
   if (!pos(a.quantity) || !pos(a.per) || a.quantity % a.per) e.push('quantity is a multiple of per');
   if (!Array.isArray(a.shares) || a.shares.length !== (l.winners ?? 1) || !a.shares.every(pos) || a.shares.reduce((x, y) => x + y, 0) !== 100 || a.shares.some((x, i) => i > 0 && x > a.shares[i - 1]!)) e.push('shares: one for each winner, not growing, 100 in all');
   const b = a.batches, t = a.late;
   if (!b || !pos(b.count) || b.count > MAX_BATCHES || !pos(b.every_ms) || !pos(b.lead_ms)) e.push(`batches: { count up to ${MAX_BATCHES}, every_ms, lead_ms }`);
   if (!t || !pos(t.drop_ms) || !Array.isArray(t.tiers) || t.tiers.length > MAX_TIERS || !t.tiers.every((x, i) => Number.isSafeInteger(x?.after_ms) && x.after_ms >= (i ? t.tiers[i - 1]!.after_ms + 1 : 0) && x.after_ms < t.drop_ms && bp(x.bp) && x.bp > 0) || t.tiers.reduce((n, x) => n + x.bp, 0) > 5_000) e.push(`late: { tiers: up to ${MAX_TIERS} growing in time, half of the price at most, drop_ms after them }`);
-  if (a.delivery !== 'supplier' && a.delivery !== 'buyer') e.push('delivery: who brings the goods, supplier or buyer');
+  if (a.delivery !== undefined && a.delivery !== 'supplier' && a.delivery !== 'buyer') e.push('delivery: who brings the goods, supplier or buyer; nothing for a service');
   if (!pos(a.accept_ms) || (a.sample_ms !== undefined && !pos(a.sample_ms))) e.push('accept_ms, sample_ms: greater than zero');
   if (!a.guarantee || !bp(a.guarantee.supplier_bp) || !bp(a.guarantee.buyer_bp) || !a.guarantee.supplier_bp || !a.guarantee.buyer_bp) e.push('guarantee: from both sides, up to half of the price');
   if (!Array.isArray(a.require) || a.require.length > 16 || !a.require.every(r => typeof r?.claim === 'string' && r.claim)) e.push('require: a list of claims');
@@ -153,8 +153,10 @@ export const partField = (i: number) => `part_${i}`;
  * check. When the buyer collects the goods, the supplier says `ready`: after it nothing is late, and goods not collected within drop_ms are paid. A part of the price goes back at the moment its time has come and the batch is not here.
  */
 export function batchPlan(a: TenderAbout, due_at: number): PlanPublic {
-  const ready = { fact: 'ready', by: 'supplier' }, accepted0 = { fact: 'accepted', by: 'buyer' }, delivered = { any: [{ cosigned: { fact: 'delivered', by: 'supplier', with: 'buyer' } }, accepted0] }, calm = { not: D };
-  const accepted = { any: [accepted0, { all: [{ cosigned: { fact: 'delivered', by: 'supplier', with: 'buyer' } }, { after: { fact: 'delivered', by: 'supplier', ms: a.accept_ms } }, calm] },
+  // a service has nothing to sign for at a gate: the supplier hands the result in, the buyer checks it and disputes if it is not there
+  const here = a.delivery ? { cosigned: { fact: 'delivered', by: 'supplier', with: 'buyer' } } : { fact: 'delivered', by: 'supplier' };
+  const ready = { fact: 'ready', by: 'supplier' }, accepted0 = { fact: 'accepted', by: 'buyer' }, delivered = { any: [here, accepted0] }, calm = { not: D };
+  const accepted = { any: [accepted0, { all: [here, { after: { fact: 'delivered', by: 'supplier', ms: a.accept_ms } }, calm] },
     ...(a.delivery === 'buyer' ? [{ all: [ready, { after: { fact: 'ready', by: 'supplier', ms: a.late.drop_ms } }, { not: { fact: 'stop', by: 'supplier' } }, calm] }] : [])] };
   const missed = (ms: number) => ({ all: [{ time: { at: due_at + ms } }, { not: a.delivery === 'buyer' ? { any: [delivered, ready] } : delivered }, calm] });
   const dropped = { any: [{ all: [{ fact: 'stop', by: 'supplier' }, { not: delivered }, calm] }, missed(a.late.drop_ms)] };
