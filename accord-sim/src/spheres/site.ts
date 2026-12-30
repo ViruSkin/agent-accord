@@ -2,7 +2,7 @@
 // stories they live. The world itself knows nothing about them (see index.ts for the list).
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
-import type { Did, HashId, Json, KeyPair, TrustFeed, StreamHandler } from 'accord-core';
+import type { Did, HashId, Json, KeyPair, MessageHandler, TrustFeed, StreamHandler } from 'accord-core';
 import type { DealEvent, Party } from '../../../accord-chain/src/index.ts';
 import type { Verifier, VerifierPolicy } from '../../../accord-verifier/src/index.ts';
 import type { Indexer } from '../../../accord-indexer/src/index.ts';
@@ -26,7 +26,9 @@ export interface Site {
   /** A registry of the sphere, accredited by the state. */
   registry(id: string, name: string, policy: VerifierPolicy, kinds: ('person' | 'organization' | 'vehicle')[]): Promise<Registry>;
   /** An indexer of the sphere by its schema from accord-indexer/examples. */
-  indexer(id: string, name: string, example: string, config?: { required_claims?: string[]; require_credential?: string[] }): Promise<{ ix: Indexer; did: Did; url: string }>;
+  indexer(id: string, name: string, example: string, config?: { required_claims?: string[]; require_credential?: string[] },
+    /** An indexer that also makes deals (a deposit for a listing): its wallet, and the messages it answers besides the usual ones. */
+    extra?: (ix: Indexer, wallet: Party) => Promise<Record<string, MessageHandler>>): Promise<{ ix: Indexer; did: Did; url: string }>;
   /** A service: a node with a passport, on the network, with money for deposits, shown on the screen. */
   member(o: { id: string; role: string; name: string; from: Registry; kind?: 'person' | 'organization' | 'vehicle'; claims: Record<string, Json>; funds?: number; serve(n: Node): Serve; where?: Pick<Participant, 'places' | 'zone' | 'profile'> }): Promise<Member>;
   /** A person with an agent, a passport of the sphere and money in the bank. */
