@@ -125,7 +125,34 @@ export async function auditCopies(url: string, scope: { escrow?: string; txs?: s
   return await r.json() as AuditCopy[];
 }
 
+type Output = { index: number; cm: string; note: unknown };
+/**
+ * Several participants in one process (a family's gateway, a simulated world) hear the same from the same node: it is kept in memory once.
+ * An event is recognized by its whole text, so nobody gets anything their own connection has not brought.
+ */
+class Heard {
+  private static all = new Map<string, Heard>();
+  static of(url: string, chain: string): Heard { const k = `${chain} ${url}`; let h = Heard.all.get(k); if (!h) Heard.all.set(k, h = new Heard()); return h; }
+  private outputs: Output[] = [];
+  private blocks = new Map<number, Map<string, ClientEvent>>();
+  output(o: Output): Output {
+    const x = this.outputs[o.index];
+    if (!x) return this.outputs[o.index] = o;
+    return x.cm === o.cm && JSON.stringify(x) === JSON.stringify(o) ? x : o;
+  }
+  event(height: number, e: ClientEvent): ClientEvent {
+    let b = this.blocks.get(height);
+    if (!b) { this.blocks.set(height, b = new Map()); if (this.blocks.size > 6) this.blocks.delete(this.blocks.keys().next().value!); }
+    const k = JSON.stringify(e), x = b.get(k);
+    if (x) return x;
+    b.set(k, e);
+    if (e.kind === 'pool') e.outputs = (e.outputs as Output[]).map(o => this.output(o));
+    return e;
+  }
+}
+
 export class ChainClient {
+  private readonly heard: Heard;
   account: AccountView | null = null;
   /** A snapshot of the notes on connecting (for the wallet). */
   pool: { outputs: { index: number; cm: string; note: unknown }[]; nullifiers: string[] } = { outputs: [], nullifiers: [] };
@@ -139,7 +166,7 @@ export class ChainClient {
   private waiting = new Map<HashId, (r: TxResult) => void>();
   private listeners = new Set<(e: ClientEvent, height: number) => void>();
   private closed = false;
-  private constructor(readonly url: string, readonly keys: KeyPair, readonly chain: string, private ws: WebSocket, readonly trust: ChainTrust) {}
+  private constructor(readonly url: string, readonly keys: KeyPair, readonly chain: string, private ws: WebSocket, readonly trust: ChainTrust) { this.heard = Heard.of(url, chain); }
   /** The value of a state leaf (null — there is none), proven under the decision of the validators. */
   async proven(key: StateKey): Promise<Json | null> { return (await provenState(this.url, key, this.trust)).value; }
 
@@ -170,13 +197,14 @@ export class ChainClient {
     if (m.t === 'snapshot') {
       for (const [did, r] of Object.entries(m.keys ?? {})) anchorRotations(did as Did, r);
       // on reconnection the snapshot does not replace what has already been processed: the node will resend what was missed as block events
-      if (!this.height) { if (m.pool) this.pool = m.pool; if (m.members) this.members = m.members; if (m.pescrows) this.pescrows = m.pescrows; if (m.wills) this.wills = m.wills; this.height = m.height; }
+      if (!this.height) { if (m.pool) this.pool = { outputs: m.pool.outputs.map(o => this.heard.output(o)), nullifiers: m.pool.nullifiers }; if (m.members) this.members = m.members; if (m.pescrows) this.pescrows = m.pescrows; if (m.wills) this.wills = m.wills; this.height = m.height; }
       if (m.account) this.account = m.account;
       return 'snapshot';
     }
     this.height = Math.max(this.height, m.height);
     if (m.account) this.account = m.account;
-    for (const e of m.events ?? []) {
+    for (const own of m.events ?? []) {
+      const e = own.kind === 'tx' ? own : this.heard.event(m.height, own);
       // from now on the previous key set of this participant is not accepted here either
       if (e.kind === 'keys') anchorRotations(e.did as Did, e.rotations as Anchored[]);
       // the snapshot is kept up to date: a wallet attached later starts from the whole tree
