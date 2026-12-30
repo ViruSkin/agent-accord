@@ -59,6 +59,7 @@ Statuses: ⬜ not started · 🟨 in progress · ✅ done · ⏸ waiting on some
 - ✅ An arbiter's ruling can be appealed: the money waits, another arbiter is drawn (ADR 0164)
 - ✅ The stake of an arbiter or a verifier is taken by judges named in advance, the money goes to whoever has suffered (ADR 0165)
 - ✅ A vote can be given to somebody else; votes by shares (ADR 0166)
+- ✅ Purchases between enterprises and public procurement: a tender with requirements and points, several winners, a sample, batches (ADR 0167)
 - ✅ Groups with a threshold: by count and by amount, amounts are hidden (ADR 0088, 0089)
 - ✅ Securities: a depository, call auction (ADR 0091, 0092)
 - ✅ Line move between deals, pooled deal, hidden move (ADR 0094, 0095)
