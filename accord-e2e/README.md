@@ -115,6 +115,7 @@ All organizations get passports from the verifier and register with the indexers
     - `telecom.test.ts` — the "telecom" sphere (ADR 0075, profile telecom/v0)
     - `tours.test.ts` — the "group tours" sphere (ADR 0088, profile tours/v0)
     - `works.test.ts` — the "contract works" sphere (ADR 0036, profile works/v0)
+    - `supply.test.ts` — purchases between enterprises and public procurement (ADR 0167, profile supply/v0)
 
 ```bash
 bun install
