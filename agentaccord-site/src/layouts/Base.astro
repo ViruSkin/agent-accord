@@ -1,11 +1,11 @@
 ---
 import '../styles/global.css';
 import { ui as t, GITHUB } from '../ui';
-interface Props { title: string; description?: string; page: '' | 'capabilities' | 'examples' | 'roadmap' | 'whitepaper'; noindex?: boolean }
-const { title, description, page, noindex } = Astro.props;
-const nav: [Props['page'], string][] = [['', t.home], ['capabilities', t.capabilities], ['examples', t.examples], ['roadmap', t.roadmap], ['whitepaper', t.whitepaper]];
+interface Props { title: string; description?: string; page: '' | 'capabilities' | 'examples' | 'roadmap' | 'whitepaper' | 'docs'; /** address of a page inside a section */ path?: string; noindex?: boolean }
+const { title, description, page, path, noindex } = Astro.props;
+const nav: [Props['page'], string][] = [['', t.home], ['capabilities', t.capabilities], ['examples', t.examples], ['roadmap', t.roadmap], ['whitepaper', t.whitepaper], ['docs', t.docs]];
 // Full address, required by search engines and link previews; with the trailing slash the server uses.
-const url = new URL(page ? `/${page}/` : '/', Astro.site).href;
+const url = new URL(path ?? (page ? `/${page}/` : '/'), Astro.site).href;
 ---
 <!doctype html>
 <html lang="en">

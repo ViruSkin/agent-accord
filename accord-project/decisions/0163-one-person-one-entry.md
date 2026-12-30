@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-30
-- Extends: [0057](0057-one-person-one-vote.md), [0100](0100-secret-ballot.md), [0067](0067-blind-anchor.md)
+- Extends: [0057](0057-person-vote.md), [0100](0100-secret-ballot.md), [0067](0067-blind-anchor.md)
 
 ## Context
 The network counted passports. A person may have several: from different verifiers, for different keys. Votes, reviews and the free share of search are about people.

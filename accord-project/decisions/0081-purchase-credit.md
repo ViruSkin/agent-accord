@@ -1,4 +1,4 @@
-# ADR 0081. Purchase credit: the buyer's bank pays part of the price, the pledge is set by the same registration
+# 0081. Purchase credit: the buyer's bank pays part of the price, the pledge is set by the same registration
 
 **Status:** accepted
 **Date:** 2026-12-15

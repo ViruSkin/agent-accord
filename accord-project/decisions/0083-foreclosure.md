@@ -1,4 +1,4 @@
-# ADR 0083. Foreclosure on a pledge: a court warrant, sale by the bank, the remainder to the owner
+# 0083. Foreclosure on a pledge: a court warrant, sale by the bank, the remainder to the owner
 
 **Status:** accepted
 **Date:** 2026-12-15

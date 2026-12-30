@@ -5,6 +5,7 @@ agentaccord.org: what Agent Accord is, capabilities, examples, roadmap and the W
 - Astro 7, static build; styles are Tailwind CSS 4 (`@tailwindcss/vite`) and `@tailwindcss/typography` for the WhitePaper. Light theme.
 - Page texts: `src/content/site.ts`. Shared interface texts: `src/ui.ts`.
 - WhitePaper: `src/content/whitepaper.md` — this is the source of the document.
+- Documentation (`/docs/`): built from the neighbouring repositories by `src/docs.ts`, nothing is copied; a site built without them has no such pages.
 - Shared layout: `src/layouts/Base.astro`; Tailwind classes go straight into markup, repeated patterns (`.card`, `.btn`…) into `src/styles/global.css`.
 
 ```bash

@@ -2,7 +2,12 @@
 import Base from '../layouts/Base.astro';
 import { text } from '../content/site';
 const e = text.ex;
+import { sphereUrl } from '../docs';
 const layers = text.home.layers;
+const id = (s: string) => s.toLowerCase().replace(/[^a-z]+/g, '-');
+const groups = e.groups.map(g => ({ h: g.h, spheres: g.ks.map(k => { const x = e.spheres.find(s => s.k === k); if (!x) throw new Error(`no sphere ${k}`); return { ...x, url: sphereUrl(e.docs[k]!) }; }) }));
+const left = e.spheres.filter(s => !e.groups.some(g => g.ks.includes(s.k)));
+if (left.length) throw new Error(`spheres without a theme: ${left.map(s => s.k).join(', ')}`);
 ---
 <Base title={e.title} page="examples">
   <section class="bg-gradient-to-b from-indigo-50/70 to-white py-20"><div class="wrap"><h1 class="mb-5 text-4xl font-bold tracking-tight md:text-5xl">{e.h1}</h1><p class="max-w-3xl text-xl text-slate-600">{e.lead}</p></div></section>
@@ -13,9 +18,13 @@ const layers = text.home.layers;
       </div>
     ))}</div>
   </div></section>
-  <section class="block-sec"><div class="wrap grid gap-6">
-    {e.spheres.map(x => (
-      <div class="card p-7">
+  <section class="block-sec"><div class="wrap grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    {groups.map(g => <div><div class="mb-2 font-semibold">{g.h}</div><ul class="space-y-1 text-[15.5px]">{g.spheres.map(x => <li><a class="text-slate-600 hover:text-accent" href={`#${id(x.k)}`}>{x.k}</a></li>)}</ul></div>)}
+  </div></section>
+  {groups.map(g => (
+  <section class="block-sec"><div class="wrap"><h2 class="h2 !mb-6">{g.h}</h2><div class="grid gap-6">
+    {g.spheres.map(x => (
+      <div class="card scroll-mt-20 p-7" id={id(x.k)}>
         <div class="mb-1.5 text-xs font-semibold uppercase tracking-wider text-accent">{x.k}</div>
         <h3 class="!text-2xl">{x.h}</h3>
         <p class="mb-5 mt-1 max-w-3xl">{x.p}</p>
@@ -23,9 +32,11 @@ const layers = text.home.layers;
           <div><div class="mb-2 text-sm font-semibold text-slate-900">{e.usesH}</div><ul>{x.uses.map(u => <li>{u}</li>)}</ul></div>
           <div><div class="mb-2 text-sm font-semibold text-slate-900">{e.addsH}</div><ul>{x.adds.map(u => <li>{u}</li>)}</ul></div>
         </div>
+        {x.url && <a class="mt-5 inline-block text-[15px] font-medium text-accent" href={x.url}>How it works in detail →</a>}
       </div>
     ))}
-  </div></section>
+  </div></div></section>
+  ))}
   <section class="block-sec"><div class="wrap max-w-4xl">
     <h2 class="h2">{e.third.h}</h2><p class="sub !mb-4">{e.third.p}</p>
     <ol class="list-decimal space-y-2 pl-6 text-slate-700">{e.third.steps.map(s => <li>{s}</li>)}</ol>

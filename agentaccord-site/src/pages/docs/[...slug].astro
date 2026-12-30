@@ -1,0 +1,18 @@
+---
+import { getCollection, render } from 'astro:content';
+import Base from '../../layouts/Base.astro';
+import { docUrl, groups, type DocFile } from '../../docs';
+import { GITHUB } from '../../ui';
+export async function getStaticPaths() { return (await getCollection('docs')).map(entry => ({ params: { slug: entry.id }, props: { entry } })); }
+const { entry } = Astro.props, d = entry.data as unknown as DocFile, { Content } = await render(entry);
+const all = groups.find(g => g.h === d.group)!.docs, i = all.findIndex(x => x.slug === d.slug), prev = all[i - 1], next = all[i + 1];
+---
+<Base title={`${d.title} — Agent Accord`} page="docs" path={docUrl(d.slug)}>
+  <article class="prose prose-slate mx-auto max-w-4xl px-6 py-12 prose-headings:scroll-mt-20 prose-headings:tracking-tight prose-h1:text-4xl prose-a:text-accent prose-code:rounded prose-code:bg-slate-100 prose-code:px-1.5 prose-code:py-0.5 prose-code:font-normal prose-code:before:content-none prose-code:after:content-none prose-pre:bg-slate-900 prose-th:bg-slate-50 prose-table:text-[15px]">
+    <p class="not-prose mb-6 flex flex-wrap justify-between gap-3 text-sm text-slate-500"><span><a class="hover:text-slate-900" href="/docs/">Documentation</a> / <a class="hover:text-slate-900" href={`/docs/#${d.group.toLowerCase().replace(/ /g, '-')}`}>{d.group}</a></span><a class="hover:text-slate-900" href={`${GITHUB}/blob/main/${d.file}`}>On GitHub</a></p>
+    <Content />
+    <nav class="not-prose mt-12 grid gap-4 border-t border-slate-200 pt-6 text-[15px] md:grid-cols-2">
+      <span>{prev && <a class="text-accent" href={docUrl(prev.slug)}>← {prev.title}</a>}</span><span class="md:text-right">{next && <a class="text-accent" href={docUrl(next.slug)}>{next.title} →</a>}</span>
+    </nav>
+  </article>
+</Base>

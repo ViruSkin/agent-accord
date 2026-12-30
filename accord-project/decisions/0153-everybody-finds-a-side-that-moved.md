@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-29
-- Extends: [0144](0144-arbiter-tells-where-a-side-is.md), [0148](0148-principal-is-told.md), [0150](0150-members-act-for-common-purchases.md)
+- Extends: [0144](0144-other-side-found-through-arbiter.md), [0148](0148-principal-is-told.md), [0150](0150-members-act-for-common-purchases.md)
 
 ## Context
 An arbiter told the new address of a side only to the one its quote had been given to: the buyer who made the deal. A principal, a member of a joint purse, the seller, a courier could not ask. In

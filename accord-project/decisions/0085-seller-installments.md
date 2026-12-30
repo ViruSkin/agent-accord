@@ -1,4 +1,4 @@
-# ADR 0085. Seller installments: first payment at once, the rest on schedule, the pledge held by the seller
+# 0085. Seller installments: first payment at once, the rest on schedule, the pledge held by the seller
 
 **Status:** accepted
 **Date:** 2026-12-15

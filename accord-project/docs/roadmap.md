@@ -101,4 +101,4 @@ repositories' `examples/`, the end-to-end scenarios in `accord-e2e`. The list is
 - ⏸ Radio-level distance measurement (UWB) for meetings and entry
 
 ## Deferred
-- Nothing: everything deferred has been done or rejected with reasons in an ADR.
+- Small things a decision leaves for later are listed at the end of its ADR.

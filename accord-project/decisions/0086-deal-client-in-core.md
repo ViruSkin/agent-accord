@@ -1,4 +1,4 @@
-# ADR 0086. The deal client is in the core: a node can propose agreements too
+# 0086. The deal client is in the core: a node can propose agreements too
 
 **Status:** accepted
 **Date:** 2026-12-15

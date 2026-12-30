@@ -115,6 +115,12 @@ All organizations get passports from the verifier and register with the indexers
     - `telecom.test.ts` — the "telecom" sphere (ADR 0075, profile telecom/v0)
     - `tours.test.ts` — the "group tours" sphere (ADR 0088, profile tours/v0)
     - `works.test.ts` — the "contract works" sphere (ADR 0036, profile works/v0)
+    - `appeal.test.ts` — an appeal of a ruling (ADR 0164)
+    - `arbiters.test.ts` — arbiters found through an indexer (ADR 0157)
+    - `food-dispute.test.ts` — a dispute about a food order (ADR 0158)
+    - `principal.test.ts` — the principal acts in an open deal made for them (ADR 0152)
+    - `return-ways.test.ts` — a return by courier, an exchange (ADR 0159)
+    - `stake.test.ts` — a stake taken by judges (ADR 0165)
     - `supply.test.ts` — purchases between enterprises and public procurement (ADR 0167, profile supply/v0)
     - `supply-rules.test.ts` — rules of tenders (ADR 0168): one owner, questions, low prices, experience, items, a commission, joint purchases, tender control
 
