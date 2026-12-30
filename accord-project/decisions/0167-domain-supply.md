@@ -27,6 +27,13 @@ a buyer that does not take what it ordered.
 9. **A winner is protected from silence.** If the buyer does not conclude the contract, the supplier's node disputes before the bid deposit would be lost.
 10. **An enterprise buys through its people** (ADR 0128): the tender is in its name by a power of attorney, the money may be a joint purse.
 
+11. **The tender says who brings the goods** (`delivery`): the supplier or the buyer. That side decides by itself: its own transport, or a delivery service found like any other. There is no delivery of its own in this
+    sphere: a batch goes as an ordinary parcel (`parcel/v0`, ADR 0113), where the carrier answers for the goods with its deposit.
+    - The supplier brings: the buyer signs for the parcel, and its agent at once signs for the batch.
+    - The buyer collects: the goods are delivered when the buyer or its delivery service has taken them from the supplier. The supplier says `ready`, and after that it is not late.
+    - If the parcel was handed over and the buyer does not sign for the batch, the supplier's node disputes by itself.
+12. **A parcel may be paid by the recipient** (`paid_by`), who then has it collected: the same way, the same hands, only the payer and the owner of the declared value change. It is for every parcel, not only for this sphere.
+
 ## Consequences
 - The auction of the core has points, several winners and refusals for every sphere, not only for this one.
 - Whether the goods are like the sample is judged by people, and in a dispute by the arbiter.
@@ -40,6 +47,6 @@ a buyer that does not take what it ordered.
 
 ## Deferred
 - Requirements met by separate documents (a certificate for one kind of goods), not by a claim of the passport.
-- A carrier between the supplier and the buyer: for now the supplier brings the batch.
+- One batch in several parcels.
 - Several different goods in one tender.
 - Tools of the gateway for this sphere.

@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-28
+- Extended by: [0167](0167-domain-supply.md) (payment by the recipient)
 - Extends: [0026](0026-meeting-over-near-channel.md), [0108](0108-domain-repair.md)
 
 ## Context
@@ -27,5 +28,5 @@ the carrier chose to write.
 ## Consequences
 - The core did not change. In the agent, a deal the person accepted (a recipient, a seller) also takes part in meetings.
 - Every leg locks the whole declared value for the whole way, and all parties see it in the agreement. This is expensive for costly parcels.
-- Deferred: a deposit only for the time the parcel is held, insurance instead of a deposit, payment by the recipient,
+- Deferred: a deposit only for the time the parcel is held, insurance instead of a deposit,
   sending back through the same way, several parcels at once, dimensions, dangerous contents.
