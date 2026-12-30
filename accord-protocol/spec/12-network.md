@@ -657,15 +657,15 @@ The money for a purchase has gone back by another deal: the treasury returns the
 - The seller SHOULD ask when the return deal is over. If the treasury cannot be reached, the seller repeats the request with growing pauses; a refusal (`forbidden`, `bad_request`) is final.
 
 ## Secret ballot (ADR 0100)
-Every person whose passport is enrolled in the network's anonymous list (§Anonymous sender) can vote: one passport — one
+Every person who is on the network's roll of people (§Roll of people) when the ballot is opened can vote: one person — one
 vote, and nobody sees who voted how, including the network and the organizer.
 - `vote.open { ballot, title, options, close_at }` — the organizer (with their own key, under the passport limit): 2…20
   different options, a deadline after the current time. Votes are visible at once (`/ballot?id=`), the result is final at the
   deadline.
 - `vote.cast { ballot, choice, proof, inputs: { root, scope, nf, msg } }` is signed by a one-time key; the right to vote is a
-  passport tag by the `person` circuit (section 07 §Person's vote): `scope` = 2^42 + 40 bits of
+  person tag by the `person` circuit (section 07 §Person's vote): `scope` = 2^42 + 40 bits of
   SHA-256(`"accord/vote/v1\n"` ‖ id), `msg` = the field of SHA-256(`"accord/vote/v1\n"` ‖ id ‖ `"\n"` ‖ choice) — a vote
-  cannot be switched to another option; `root` is a valid root of the list. The network MUST reject a repeated tag `nf` in the
+  cannot be switched to another option; `root` is the root of the roll as it was at `vote.open` (`roll: { root, size, n }` of the ballot). The network MUST reject a repeated tag `nf` in the
   same ballot and a vote after the deadline. The key's limit is not spent on a vote: the tag limits it.
 - At the deadline (a one-shot trigger) the ballot closes: the `ballot` event with the result (`state: "closed"`) goes to all subscribers.
 - **Hidden votes** (ADR 0161): `hidden: { reveal_ms }` in `vote.open`, up to 30 days.
@@ -675,9 +675,9 @@ vote, and nobody sees who voted how, including the network and the organizer.
   - `vote.reveal { ballot, nf, choice, salt }` is taken only then, once per vote and only if it fits the commitment. Any key may sign it and no limit is spent. The voter's wallet MUST write the opening down before it sends the
     vote and SHOULD reveal at the event, from a new one-time key, also after a restart.
   - The ballot closes when all votes are revealed or at `reveal_until`. `unrevealed` in the event is how many votes are not counted.
-- **A ballot for a circle** (ADR 0162): `voters` in `vote.open` — from 3 to 5000 different leaves of the network's anonymous list. The network MUST reject a leaf that is not in the list now. It makes a tree of the same depth over them in
+- **A ballot for a circle** (ADR 0162): `voters` in `vote.open` — from 3 to 5000 different leaves of the network's roll of people. The network MUST reject a leaf that is not on it now. It makes a tree of the same depth over them in
   the given order; `root` of a vote MUST be the root of this tree, everything else is as usual.
-  - The organizer finds the leaf of a person by their passport: `["enrolled", "<verifier>#<passport id>"]`, then `["member", index]`. It MUST check the passports shown to it (section 09) and SHOULD sort the leaves.
+  - The organizer finds the leaf of a person by their passport: `person` in `["enrolled", "<verifier>#<passport id>"]`, then `["person", anchor]` — its `key` MUST be this passport — and `["voter", index]`. It MUST check the passports shown to it (section 09) and SHOULD sort the leaves.
   - The list is visible to everyone while the ballot is open (`["circle", id]`), its root and size remain. Who has voted is not visible.
 - Deferred: a circle larger than 5000, a circle by securities, voting by power of attorney.
 
@@ -752,12 +752,23 @@ A per-passport limit without the sender's name (following the RLN scheme).
   named.
 
 
+## Roll of people (ADR 0163)
+One person — one entry, however many passports they have. Votes, reviews and the free share of search are counted by it, limits of operations by passports.
+- `passport.enroll` of a passport of kind `person` that discloses `anchor_network` (section 09 §Reputation anchor, the sphere `network`) puts the person on the roll: a leaf `H([secret_hash, 0], MEMBER)` at the end of
+  a tree of depth 20. The issuer of the passport MUST have the role `people`; otherwise only the list of passports changes. A wallet SHOULD disclose nothing but `ops` and `anchor_network`.
+- **One entry for an anchor.** If the anchor is already there, the former passport leaves both lists in the same transaction.
+- **The secret.** With the same `secret_hash` the person stays the same. Another one counts from the later of now and 30 days after the time since which the former one counted; until then the person is not on the roll.
+- **Leaving.** The entry is zeroed with its passport (revocation, expiry, the verifier no longer accredited or without the role `people`) and is never used again: a person who comes back is at the end of the roll.
+- `n` grows with every change. While a ballot for everybody is open, the network MUST keep the leaves that have left since it was opened (`["voter_gone", index]`: the leaf and `n` of the change), so that anybody can put its roll together:
+  the first `size` leaves with those that left at a greater `n` than that of the ballot. `/roll` gives the roll now, `/roll?ballot=` — of an open ballot. A wallet MUST check its root against the proven one and MUST read it as a whole.
+- **The role `people`** SHOULD be given only to verifiers that get `anchor_network` from one accreditor, the same for the whole network: anchors of different accreditors do not match.
+
 ## Person tag (the `person` circuit, ADR 0060)
-One passport — one tag in a scope (for example, reviews of a given participant, section 07 §Person's vote).
-- The same list as for the anonymous sender: a leaf `H([H([secret], SECRET), quota], MEMBER)` in the tree with the root `root`.
+One person — one tag in a scope (for example, reviews of a given participant, section 07 §Person's vote).
+- The leaf `H([H([secret], SECRET), quota], MEMBER)` in the tree with the root `root`; on the roll of people `quota` = 0.
 - The public values are `{ root, scope, nf, msg }`: `nf = H([secret, scope], PERSON)` (purpose tag 10, its own, so it will not
   coincide with the transactions' nullifiers); `msg` is the hash of what the tag is attached to. There is no number `k`: a
-  passport cannot get a second tag in the same scope, whatever its limit.
+  person cannot get a second tag in the same scope.
 - Tags in different scopes cannot be linked to each other or to a person.
 
 ## Review tickets (ADR 0064)
@@ -867,13 +878,17 @@ how an implementation stores data, and it makes it possible to prove a single le
 | `["audit_copy", transaction id]` | the audit copy (section 11) |
 | `["member", number]` | a leaf of the anonymous limit list |
 | `["members"]` | `{ root, roots }` — the valid roots of the list, sorted as hex strings |
-| `["enrolled", issuer#id]` | `{ index, expires }` |
+| `["enrolled", issuer#id]` | `{ index, expires, person? }`, `person` — the anchor |
+| `["people"]` | the roll of people `{ root, roots, size, n }`; while nobody has been on it there is no leaf |
+| `["person", anchor]` | `{ key, hash, since, index }`: the passport (null — no longer valid), the hash of the secret, since when it counts, the leaf (null — not on the roll) |
+| `["voter", number]` | a leaf of the roll of people |
+| `["voter_gone", number]` | `{ leaf, n }` — a leaf that has left the roll while a ballot for everybody is open |
 | `["rate", minute, tag]` | `true` |
 | `["use", tag]` | `{ at, by }` — a document use |
 | `["holding", issuing party#tag]` | `{ holder, hops, max, issuer, at }` |
 | `["doc_revoked", tag, who]` | the time a document was revoked (by the network's clock) |
 | `["pool"]` | `{ size, frontier, root, supply }` — the note tree |
-| `["ballot", id]` | a ballot: `{ organizer, title, options, opened_at, close_at, tally, nfs, closed, hidden?: { reveal_ms, reveal_until, sealed, left }, circle?: { root, size } }` |
+| `["ballot", id]` | a ballot: `{ organizer, title, options, opened_at, close_at, tally, nfs, closed, hidden?: { reveal_ms, reveal_until, sealed, left }, circle?: { root, size }, roll?: { root, size, n } }` |
 | `["circle", id]` | the leaves of the voters of an open ballot for a circle |
 | `["tax"]` | the rates of tax in a deal `[{ currency, rates, owner, key_cm, key, treasury, by, at }]`; while there are no rates there is no leaf |
 | `["pool_root", root]` | `true` — a root the note tree has had |

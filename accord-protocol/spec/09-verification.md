@@ -150,6 +150,8 @@ document number: the input is blinded (VOPRF, RFC 9497, suite `ristretto255-SHA5
   - without the sphere key the anchor cannot be computed, so numbers cannot be brute-forced: passport holders and
     indexers see the anchor but not the number;
   - one document has one anchor across all verifiers of a sphere, and the anchors differ between spheres.
+- **The person on a network** (ADR 0163). A verifier with the role `people` (section 12 §Roll of people) puts the anchor of the sphere `network` into a person's passport as `anchor_network`: by it a network counts people, not passports.
+  A verifier MUST NOT issue it by any document but one that is issued once in a lifetime, and MUST have seen that document.
 - Limitation: the secrecy of the sphere key rests on the discrete logarithm problem. A quantum adversary that obtained
   the accreditor's answer to its own request (that is, an accredited verifier) could compute the key and, by trying
   numbers, learn whose anchor it is. The public key gives nothing more than such an answer does, but it SHOULD NOT be
@@ -336,6 +338,5 @@ them and cannot tell whom it gave it to. A VOPRF, RFC 9497, suite `ristretto255-
 
 ## Deferred
 - Slashing of the stake: who decides and by what procedure (related to the arbiter).
-- One person — several passports from different verifiers.
 - A "certificate of validity" that the holder attaches itself (without a request to the network at the moment of
   presentation).
