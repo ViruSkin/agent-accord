@@ -24,7 +24,7 @@ export const media: StartSphere = async s => {
     await x.node.register(ix.did, file.disclose);
     services.push({ did: x.did, url: x.url, file });
   }
-  const me = await s.person({ id: 'viewer', name: 'Ploy Chan', from: s.notary, area: 'Kamala', indexers: [ix] });
+  const me = await s.person({ id: 'listener', name: 'Ploy Chan', from: s.notary, area: 'Kamala', indexers: [ix] });
 
   return { id: 'media', async story(t) {
     const { hits } = await me.searchEverywhere({ schema: 'media', type: 'media.item', filters: [] });
