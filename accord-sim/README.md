@@ -74,7 +74,7 @@ bun test                      # generation is deterministic, all catalogs pass t
 `deploy/accord-demo.service` is a service of an ordinary user: `bun run build` in `accord-observer/web`, copy the file to `~/.config/systemd/user/`, then
 `systemctl --user enable --now accord-demo` (and `loginctl enable-linger` once, so that it lives without a login).
 - `--public-port 7960` — the screen and a light stream for anybody, reading only, on this machine; a tunnel or a proxy leads to it. Nothing is recorded.
-- `--calm 12` — pauses between purchases are 12 times longer, about one purchase a minute in all: two weak cores are enough. The stories keep their pace.
+- `--calm 8` — pauses between purchases are 8 times longer, about one purchase a minute in all: two weak cores are enough. The stories keep their pace.
 - `--duration 86400` — a new world every day.
 
 ## License
