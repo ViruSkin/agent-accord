@@ -33,6 +33,10 @@ export interface ArbiterCase {
   ruling: Json | null;
   /** A dispute in an open deal: until when the sides that have not spoken yet may answer (waiting — their roles). Before that there is no ruling without them (§Time for an answer, ADR 0156). */
   answer?: { until: string; waiting: string[] };
+  /** The case is an appeal (§Appeal, ADR 0164): the ruling it is against and until when we may rule; after that the first ruling stands. */
+  appeal?: { ruling: Json; until: string };
+  /** Our ruling has been appealed: another arbiter has the last word. */
+  appealed?: true;
   /** The case is a claim after a closed deal (§Claim): until when the other side may answer, when it was told. Not told yet — answer_until is how long the arbiter tries to reach it. */
   claim?: { about: HashId; answer_until: string; told: string | null };
 }
@@ -77,12 +81,22 @@ export interface ArbiterCandidate { did: Did; key: Did; url: string | null }
  * network decides by lot after a dispute. keys — the seat's own keys: all who have the candidates' quotes can derive them, so they sign nothing;
  * the network gives the payout only to the drawn one.
  */
-export interface ArbiterSeat<A = Json> { keys: KeyPair; did: Did; pay_to: A; /** The highest fee among the candidates: the deposit in a dispute. */ fee: DealTotal; draw: { role: string; keys: Did[] }; candidates: ArbiterCandidate[] }
+export interface ArbiterSeat<A = Json> { keys: KeyPair; did: Did; pay_to: A; /** The highest fee among the candidates: the deposit in a dispute. */ fee: DealTotal; draw: Draw; candidates: ArbiterCandidate[] }
+
+/**
+ * An appeal (spec 06 §Appeal, ADR 0164): ms — how long a ruling waits for one before the money moves; judge_ms — how long the arbiter drawn for the
+ * appeal has: if it is silent, the first ruling stands.
+ */
+export interface AppealTimes { ms: number; judge_ms: number }
+/** The role filled by lot: in the payment plan. */
+export interface Draw { role: string; keys: Did[]; appeal?: AppealTimes }
+export const MAX_APPEAL_MS = 30 * 86_400_000, MAX_JUDGE_MS = 90 * 86_400_000;
+export const isAppealTimes = (x: unknown): x is AppealTimes => { const a = x as AppealTimes | null; return !!a && typeof a === 'object' && Object.keys(a).length === 2 && [[a.ms, MAX_APPEAL_MS], [a.judge_ms, MAX_JUDGE_MS]].every(([v, m]) => Number.isSafeInteger(v) && v! > 0 && v! <= m!); };
 
 /** The most arbiters in one lot: of more common ones the first by did are taken, the same for all parties. */
 export const MAX_LOT = 16;
 const SEAT = utf8('accord/arbiter-seat/v0\n');
-interface ArbiterTerms { fee?: DealTotal; deal_key?: unknown; url?: unknown }
+interface ArbiterTerms { fee?: DealTotal; deal_key?: unknown; url?: unknown; appeal?: unknown }
 
 /** The seat of the arbiters whose quotes are given (all with a suitable fee). address — the shielded address of a key pair. */
 export function buildSeat<A>(quotes: Quote[], address: (seat: KeyPair) => A, urls: Record<Did, string> = {}): ArbiterSeat<A> {
@@ -94,7 +108,10 @@ export function buildSeat<A>(quotes: Quote[], address: (seat: KeyPair) => A, url
   if (typeof currency !== 'string' || terms.some(t => t.fee?.currency !== currency || !isDid(t.deal_key)) || fees.some(f => !Number.isSafeInteger(f))) throw new Error('arbiter quotes: a fee in one currency and a deal key are needed');
   const keys = keyPairFromSeed(sha256(concat(SEAT, canonicalBytes(sorted.map(q => hashId(q as unknown as Json))))));
   const candidates = sorted.map((q, i) => ({ did: q.issuer, key: terms[i]!.deal_key as Did, url: typeof terms[i]!.url === 'string' ? terms[i]!.url as string : urls[q.issuer] ?? null }));   // the address signed by the arbiter itself comes first
-  return { keys, did: keys.did, pay_to: address(keys), fee: { amount: Math.max(...fees), currency }, draw: { role: ARBITER_ROLE, keys: candidates.map(c => c.key).sort() }, candidates };
+  // an appeal needs another arbiter and the consent of all of them: the longest times count
+  const times = terms.map(t => t.appeal), fee = Math.max(...fees);
+  const appeal = candidates.length > 1 && fee > 0 && times.every(isAppealTimes) ? { ms: Math.max(...times.map(t => t.ms)), judge_ms: Math.max(...times.map(t => t.judge_ms)) } : null;
+  return { keys, did: keys.did, pay_to: address(keys), fee: { amount: fee, currency }, draw: { role: ARBITER_ROLE, keys: candidates.map(c => c.key).sort(), ...(appeal ? { appeal } : {}) }, candidates };
 }
 
 interface SeatTerms { arbiter_quotes?: Quote[]; arbiter_urls?: Record<Did, string>; payment?: { currency?: string; keys?: Record<string, Did>; pay_to?: Record<string, unknown>; plan?: { draw?: { role?: string; keys?: Did[] } } } }
@@ -140,7 +157,7 @@ export const drawnQuote = (offer: Offer, key: Did | undefined): Quote | null =>
 export const ARBITER_PROFILE = 'arbiter/v0';
 
 /** A payment plan with the arbiter's seat, and the profile's plan inside it: a party compares the rest with its own (the lot is checked by verifySeat). */
-export const withSeat = <P extends object>(plan: P, seat: { draw: { role: string; keys: Did[] } } | null): P => seat ? { ...plan, draw: seat.draw } : plan;
+export const withSeat = <P extends object>(plan: P, seat: { draw: Draw } | null): P => seat ? { ...plan, draw: seat.draw } : plan;
 export const withoutSeat = <P extends object>(plan: P): P => { const { draw: _, ...rest } = (plan ?? {}) as P & { draw?: unknown }; return rest as P; };
 /** The parties of a deal the drawn arbiter's keys and payout are named by: what goes into payment.keys and payment.pay_to. */
 export const seatParts = <A>(seat: ArbiterSeat<A> | null) => ({ keys: (seat ? { [ARBITER_ROLE]: seat.did } : {}) as Record<string, Did>, pay_to: (seat ? { [ARBITER_ROLE]: seat.pay_to } : {}) as Record<string, A> });

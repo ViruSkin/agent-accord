@@ -1,6 +1,7 @@
 // Gateway tools for AI agents — general ones, with no knowledge of spheres. Spheres add their own (examples/).
 import { z } from 'zod';
-import type { Json, Did, MessageHandler } from 'accord-core';
+import { isDid, type Json, type Did, type MessageHandler } from 'accord-core';
+import type { VoteProxy } from '../../accord-chain/src/index.ts';
 import { describeHit, type Hit, type QueryTemplate } from '../../accord-agent/src/index.ts';
 import type { Gateway } from './gateway.ts';
 import { ap2Tools } from './ap2/ap2.ts';
@@ -165,9 +166,9 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
     },
     {
       name: 'accord_deals', title: 'Deals',
-      description: 'Agreements the person has concluded: id, profile, parties.',
+      description: 'Agreements the person has concluded: id, profile, parties; standing — a ruling has been made and the money waits for an appeal (accord_appeal) until this time, by — who has appealed.',
       input: z.object({}),
-      async run() { return a.deals.agreements().map(d => ({ id: d.id, profile: d.agreement.offer.profile, roles: d.agreement.offer.roles, terms: d.agreement.offer.terms })) as unknown as Json; },
+      async run() { return a.deals.agreements().map(d => ({ ...(a.party?.deal(d.id)?.standing ? { standing: { ...a.party!.deal(d.id)!.standing!, until: new Date(a.party!.deal(d.id)!.standing!.until).toISOString() } } : {}), id: d.id, profile: d.agreement.offer.profile, roles: d.agreement.offer.roles, terms: d.agreement.offer.terms })) as unknown as Json; },
     },
     {
       name: 'accord_report', title: 'Report a fact about a deal',
@@ -188,6 +189,21 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
       description: 'Arbiters listed at the person\'s indexers that their accreditors have accredited: fees, what they judge, languages. For choosing whom to trust with a dispute; an indexer cannot add an arbiter nobody has accredited.',
       input: z.object({ currency: z.string(), amount: z.number().int().positive().optional().describe('deal amount in minor units: the fee for it'), profile: z.string().optional().describe('profile of the deal, e.g. commerce/v1'), language: z.string().optional(), country: z.string().optional(), text: z.string().optional() }),
       async run(x) { return await a.findArbiters(x as unknown as Parameters<typeof a.findArbiters>[0]) as unknown as Json; },
+    },
+    {
+      name: 'accord_appeal', title: 'Appeal an arbiter\'s ruling',
+      description: 'The arbiter has ruled and the person disagrees: another arbiter, drawn by the network from the same list, judges the case anew, and its ruling is final. Possible only while the ruling waits (accord_deals: standing.until); the money does not move meanwhile. The person pays the second arbiter\'s fee, and it does not come back whatever the outcome — say so. If the other side has appealed (standing.by), call this too: it hands the person\'s words to the new arbiter, free of charge.',
+      input: z.object({ agreement: z.string(), reason: z.string().min(1).describe('what is wrong with the ruling, in the person\'s words') }),
+      async run(x) {
+        const id = String(x.agreement), reason = String(x.reason), st = a.party?.deal(id)?.standing, seat = a.arbiterSeat(id);
+        if (!st || !seat) throw new Error('there is no ruling that can be appealed now');
+        const pay = st.by === undefined, until = new Date(st.until).toISOString();
+        return askHuman(gw, pay ? `Appeal the ruling on deal ${id.slice(0, 18)}…: another arbiter for ${seat.fee.amount / 100} ${seat.fee.currency}, not returned` : `Give your side to the arbiter of the appeal on deal ${id.slice(0, 18)}…`,
+          { agreement: id, reason, ...(pay ? { fee: seat.fee.amount, currency: seat.fee.currency, appeal_before: until } : { ruling_before: until }) }, async () => {
+            const c = await (pay ? a.appeal(id, reason) : a.openDispute(id, reason));
+            return { case: c.status, arbiter: (await a.drawnArbiter(id)).did, next: 'The ruling on the appeal arrives as an event and is final. If this arbiter is silent, the first ruling stands and the fee comes back.' } as unknown as Json;
+          });
+      },
     },
     {
       name: 'accord_show_arbiter', title: 'Show the arbiter sealed parts of a deal',
@@ -366,18 +382,23 @@ function moneyTools(gw: Gateway): Tool[] {
   }];
 }
 
+/** How many units vote: needed exactly when securities vote. */
+const votes = (b: { asset: string | null }, units: unknown): number | undefined => {
+  if ((b.asset !== null) !== (units !== undefined)) throw new Error(b.asset !== null ? `units: how many of ${b.asset} vote` : 'people vote in this ballot: units are not needed');
+  return units === undefined ? undefined : Number(units);
+};
 /** Secret ballot (spec 12 §Secret ballot): open, vote, see the result. A vote needs the person's confirmation. */
 function voteTools(gw: Gateway): Tool[] {
   const a = gw.agent;
   return [{
     name: 'accord_ballot_open', title: 'Open a ballot',
-    description: 'Open a secret ballot on the network: a question, 2–20 options, a duration in hours. Every person with a passport in the network\'s membership list can vote, one vote each; nobody can see who voted how. hidden_hours — the votes are hidden until the end and then revealed by the voters\' agents during these hours (an agent that is off all that time loses its vote). circle — only these people vote: their cards (accord_voter_card) and what a passport claim must say; who may vote is visible to everyone, who has voted is not. The person confirms it. The result is the ballot id: send it to the voters.',
+    description: 'Open a secret ballot on the network: a question, 2–20 options, a duration in hours. Every person with a passport in the network\'s membership list can vote, one vote each; nobody can see who voted how. hidden_hours — the votes are hidden until the end and then revealed by the voters\' agents during these hours (an agent that is off all that time loses its vote). circle — only these people vote: their cards (accord_voter_card) and what a passport claim must say; who may vote is visible to everyone, who has voted is not. asset — securities vote instead of people (their ISIN), one unit — one vote. The person confirms it. The result is the ballot id: send it to the voters.',
     input: z.object({ title: z.string(), options: z.array(z.string()).min(2).max(20), hours: z.number().positive().max(24 * 90), hidden_hours: z.number().positive().max(24 * 30).optional(),
-      circle: z.object({ cards: z.array(z.record(z.string(), z.any())).min(3).max(5000), claim: z.string(), value: z.union([z.string(), z.number(), z.boolean()]) }).optional() }),
+      circle: z.object({ cards: z.array(z.record(z.string(), z.any())).min(3).max(5000), claim: z.string(), value: z.union([z.string(), z.number(), z.boolean()]) }).optional(), asset: z.string().optional() }),
     async run(x) {
-      const o = { title: String(x.title), options: x.options as string[], closeAt: Date.now() + Number(x.hours) * 3_600_000, ...(x.hidden_hours ? { revealMs: Math.round(Number(x.hidden_hours) * 3_600_000) } : {}) };
+      const o = { title: String(x.title), options: x.options as string[], ...(x.asset ? { asset: String(x.asset) } : {}), closeAt: Date.now() + Number(x.hours) * 3_600_000, ...(x.hidden_hours ? { revealMs: Math.round(Number(x.hidden_hours) * 3_600_000) } : {}) };
       const c = x.circle as { cards: never[]; claim: string; value: Json } | undefined;
-      return askHuman(gw, `Ballot "${o.title}": ${o.options.join(' / ')}, until ${new Date(o.closeAt).toISOString().slice(0, 16)}${o.revealMs ? ', votes hidden until then' : ''}${c ? `, only for ${c.cards.length} people whose passport says ${c.claim}: ${c.value}` : ''}`,
+      return askHuman(gw, `Ballot "${o.title}": ${o.options.join(' / ')}, until ${new Date(o.closeAt).toISOString().slice(0, 16)}${o.revealMs ? ', votes hidden until then' : ''}${c ? `, only for ${c.cards.length} people whose passport says ${c.claim}: ${c.value}` : ''}${o.asset ? `, by units of ${o.asset}` : ''}`,
         { ...o, ...(c ? { circle: { people: c.cards.length, claim: c.claim, value: c.value } } : {}) } as unknown as Json,
         async () => ({ ballot: await a.openBallot({ ...o, ...(c ? { circle: { cards: c.cards, fits: claims => claims[c.claim] === c.value } } : {}) }) }) as unknown as Json);
     },
@@ -391,23 +412,55 @@ function voteTools(gw: Gateway): Tool[] {
     },
   }, {
     name: 'accord_ballot', title: 'Ballot',
-    description: 'The question, the options, how many people have voted and the votes for each option; whether it is closed (the result is final). hidden — the votes are not visible until the end; unrevealed — how many hidden votes are not known. circle — how many people may vote, null — anyone with a passport.',
+    description: 'The question, the options, how many people have voted and the votes for each option; whether it is closed (the result is final). hidden — the votes are not visible until the end; unrevealed — how many hidden votes are not known. circle — how many people may vote, null — anyone with a passport. asset — not people but these securities vote, one unit — one vote; the tally is then in units.',
     input: z.object({ ballot: z.string() }),
     async run(x) { const b = await a.ballot(String(x.ballot)); if (!b) throw new Error('no such ballot'); return b as unknown as Json; },
   }, {
     name: 'accord_vote', title: 'Vote',
-    description: 'The person\'s vote for an option (number from accord_ballot). The vote is secret: it is sent from a one-time key with a passport tag; voting a second time is not possible. The person confirms it.',
-    input: z.object({ ballot: z.string(), choice: z.number().int().min(0) }),
+    description: 'The person\'s vote for an option (number from accord_ballot). The vote is secret: it is sent from a one-time key with a passport tag; voting a second time is not possible, but if the person has given the vote to somebody else, their own vote takes its place. In a ballot of securities (asset) units is needed: so many of the person\'s units stand still until the end of the ballot and then come back. The person confirms it.',
+    input: z.object({ ballot: z.string(), choice: z.number().int().min(0), units: z.number().int().positive().optional() }),
     async run(x) {
       const b = await a.ballot(String(x.ballot));
       if (!b) throw new Error('no such ballot');
       if (b.closed) throw new Error('the ballot is closed');
       const opt = b.options[Number(x.choice)];
       if (opt === undefined) throw new Error(`options: ${b.options.map((o, i) => `${i} — ${o}`).join(', ')}`);
-      return askHuman(gw, `Vote in "${b.title}": ${opt}`, { ballot: String(x.ballot), choice: Number(x.choice), option: opt } as unknown as Json, async () => {
-        const r = await a.vote(String(x.ballot), Number(x.choice));
+      const units = votes(b, x.units);
+      return askHuman(gw, `Vote in "${b.title}": ${opt}${units ? ` — ${units} × ${b.asset}, locked until ${new Date(b.close_at).toISOString().slice(0, 16)}` : ''}`, { ballot: String(x.ballot), choice: Number(x.choice), option: opt, ...(units ? { units } : {}) } as unknown as Json, async () => {
+        const r = await (units ? a.voteShares(String(x.ballot), Number(x.choice), units) : a.vote(String(x.ballot), Number(x.choice)));
         if (!r.ok) throw new Error(r.error ?? 'the network did not accept the vote');
         return { voted: opt } as unknown as Json;
+      });
+    },
+  }, {
+    name: 'accord_vote_key', title: 'Key for somebody else\'s vote',
+    description: 'Somebody wants the person to vote for them in a ballot: a one-time key to send to them (their agent calls accord_vote_give with it). from — any name for whoever gives the vote; the same one is needed later in accord_vote_for.',
+    input: z.object({ ballot: z.string(), from: z.string().min(1) }),
+    async run(x) { return { key: a.voteKey(String(x.ballot), String(x.from)) } as unknown as Json; },
+  }, {
+    name: 'accord_vote_give', title: 'Give the vote to somebody else',
+    description: 'Give the person\'s vote in one ballot to whoever they trust: key — from that person\'s agent (accord_vote_key). They choose the option, not the person; the person can still vote themselves until the end, and then only their own vote counts. units — in a ballot of securities. Send the result to whoever gets the vote. The person confirms it.',
+    input: z.object({ ballot: z.string(), key: z.string(), who: z.string().min(1).describe('who gets the vote, in the person\'s words'), units: z.number().int().positive().optional() }),
+    async run(x) {
+      const b = await a.ballot(String(x.ballot));
+      if (!b || b.closed) throw new Error(b ? 'the ballot is closed' : 'no such ballot');
+      if (!isDid(x.key)) throw new Error('key: from accord_vote_key of whoever gets the vote');
+      const units = votes(b, x.units);
+      return askHuman(gw, `Give your vote in "${b.title}" to ${String(x.who)}${units ? `: ${units} × ${b.asset}` : ''}. They will choose`, { ballot: String(x.ballot), who: String(x.who), options: b.options, ...(units ? { units } : {}) } as unknown as Json,
+        async () => ({ given: await a.giveVote(String(x.ballot), x.key as Did, units) }) as unknown as Json);
+    },
+  }, {
+    name: 'accord_vote_for', title: 'Vote for somebody else',
+    description: 'Cast a vote somebody has given to the person: given — what they sent, from — the name used in accord_vote_key. The person confirms the choice.',
+    input: z.object({ from: z.string().min(1), given: z.record(z.string(), z.any()), choice: z.number().int().min(0) }),
+    async run(x) {
+      const given = x.given as unknown as VoteProxy, b = await a.ballot(String(given.ballot)), opt = b?.options[Number(x.choice)];
+      if (!b || b.closed) throw new Error(b ? 'the ballot is closed' : 'no such ballot');
+      if (opt === undefined) throw new Error(`options: ${b.options.map((o, i) => `${i} — ${o}`).join(', ')}`);
+      return askHuman(gw, `Vote for ${String(x.from)} in "${b.title}": ${opt}`, { ballot: given.ballot, from: String(x.from), option: opt } as unknown as Json, async () => {
+        const r = await a.voteFor(String(x.from), given, Number(x.choice));
+        if (!r.ok) throw new Error(r.error ?? 'the network did not accept the vote');
+        return { voted: opt, for: String(x.from) } as unknown as Json;
       });
     },
   }];

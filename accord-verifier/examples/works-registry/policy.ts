@@ -24,7 +24,7 @@ export function worksRegistryPolicy(): VerifierPolicy {
       const p = Object.fromEntries(permits.map(x => [PERMITS[x]!, true]));
       if (kind === 'organization') return { legal_name: c.legal_name!, ...p };
       const d = c.document as Doc;
-      return { anchor: await ctx.anchor('works', d.country, d.number), ...p };
+      return { anchor: await ctx.anchor('works', d.country, d.number), anchor_network: await ctx.anchor('network', d.country, d.number), ...p };
     },
   };
 }

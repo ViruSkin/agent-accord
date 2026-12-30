@@ -91,7 +91,7 @@ export async function startWorksWorld(o: { dir: string; timing: WorksTiming }): 
     arbiter: { a: arbiter, url: url(ars) }, arbiters: { get trusted() { return feed.arbiters(); } }, mint,
     async acceptPassports() {
       const c = await ChainClient.connect(chain.url, chainAccreditor, chain.chain);
-      try { await c.must('accredit', { subject: registry.did, roles: ['verifier'], until: Date.now() + YEAR }); } finally { c.close(); }
+      try { await c.must('accredit', { subject: registry.did, roles: ['verifier', 'people'], until: Date.now() + YEAR }); } finally { c.close(); }
     },
     async addContractor(name, c) {
       const node = await Node.init(d(name));

@@ -49,9 +49,12 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Tax in deal | Tax withheld by the network at payout: the plan declares a payout taxable, and the recipient claims it with a proof that gives the treasury its share at the jurisdiction's rate; the amount and currency are hidden (ADR 0099). | ✅ |
 | Kind of tax | A name with a rate in the network's table (ordinary, reduced, zero, wages): the sides of a deal agree which parts of a payout are of which kind, the network sees only a hash (ADR 0135). | ✅ |
 | Tax back | The treasury returns the withheld tax to the seller when the money for the purchase has gone back to the buyer; it checks this against the network and the buyer's signature (ADR 0136). | ✅ |
-| Secret ballot | Voting on the network: a vote from a one-time key with a passport tag — one passport, one vote, and nobody sees who voted how; the result comes at the deadline (ADR 0100). | ✅ |
+| Secret ballot | Voting on the network: a vote from a one-time key with a person tag — one person, one vote, and nobody sees who voted how; the result comes at the deadline (ADR 0100). | ✅ |
+| Roll of people | The network's list with one entry for a person, however many passports they have: ballots and reviews are counted by it (ADR 0163). | ✅ |
 | Hidden votes | A secret ballot whose running result nobody sees: until the deadline the network holds only commitments, then the voters' agents reveal them (ADR 0161). | ✅ |
 | Circle (of a ballot) | The people who may vote in a ballot, if not everybody: the organizer checks their passports, the network makes a list of them; who has voted is not visible (ADR 0162). | ✅ |
+| Given vote | A person's right to vote in one ballot, handed to somebody else's one-time key: the receiver chooses, the owner's own vote takes its place (ADR 0166). | ✅ |
+| Ballot of securities | A ballot where one unit of a security is one vote: the units are locked until its end and come back by themselves (ADR 0166). | ✅ |
 | Annulment | A revocation of a document by a court of the jurisdiction the document names, not by its signer (ADR 0160). | ✅ |
 | Turnover report | A signed report by a recipient of payouts for a period: the deal, line, amount and randomness of each payout note; the tax authority checks it against the network, buyers are not disclosed (ADR 0049). | ✅ |
 | Audit tag | A random tag on a shielded transaction: with a person's tag keys from k authorities, obtained by warrant, that person's transactions are found without opening anyone else's copies (ADR 0051). | ✅ |
@@ -67,7 +70,7 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Proof of storage | Chunks of a file chosen by the beacon of the due time, with paths to the root from the storage's receipt (ADR 0056). | ✅ |
 | Storage contract | An agreement between a file's owner and a storage: for each proof date there is a separate payout, released by the `held_k` fact by that date; no proof — the money goes to the owner (ADR 0058). | ✅ |
 | Trust circle | People a person has chosen themselves: the agent gives their reviews more weight; it recognizes an anonymous review by one of them from a private mark in that person's journal (ADR 0059). | ✅ |
-| Person tag | A review author's tag, one per passport for a given participant: one person — one vote; reviews of different participants cannot be linked (ADR 0057, the `person` circuit — ADR 0060). | ✅ |
+| Person tag | A review author's tag, one per person for a given participant: one person — one vote; reviews of different participants cannot be linked (ADR 0057, the `person` circuit — ADR 0060). | ✅ |
 | Move-out notice | A tenant's fact on the network; under the landlord's rules it reduces what is owed for early move-out compared with the penalty (ADR 0042). | ✅ |
 | Presence | A node's live state ("free, in such-and-such an area") over a persistent connection to an indexer. Reported on change, without timers; connection closed — the node is not in search. | ✅ |
 | Node | The program of an organization participant (a shop, a delivery service): keeps its journal and keys, answers requests, signs agreements. It can be an ordinary program without AI. | ✅ |
@@ -126,6 +129,7 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Reputation | An assessment of a participant that each agent computes itself from verified reviews. | ✅ |
 | Closure (closure certificate) | The closing of a deal on the Accord Network, signed by more than 2/3 of the validators: the roles' one-time keys and the outcome (refund, dispute, ruling, losing sides), without amounts. The basis for a review. | ✅ |
 | Stake (guarantee deposit) | An amount locked in the ledger in favor of a recipient (for example, an arbiter's stake with an accreditor); the recipient returns it or seizes it for a violation. Confirmed by a ledger receipt. | ✅ |
+| Judged stake | A stake that names its judges when it is locked: only their votes take it, after an accusation and an answer; the money goes to whoever has suffered (ADR 0165). | ✅ |
 | Claim | A demand after a deal is closed: the other side does not keep what outlives the deal (a return, a warranty). It is heard by an arbiter from the first deal; an unpaid ruling is seen in the reputation (ADR 0138). | ✅ |
 | Review | A record in the author's journal about a party to a closed deal: a rating of 1–5 and a text, with the closure certificate. | ✅ |
 | Indexer schema | A description, signed by the indexer, of the data it accepts and searches by: fields, types, units, filters, variant axes, conditions. | ✅ |
@@ -212,7 +216,8 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Accreditation registry | A list of verifiers with their stakes and status, signed by the accreditor. | ✅ |
 | Stake | A verifier's funds in the Accord ledger, posted for accreditation. They can be seized for abuse. | ✅ |
 | Arbiter | Resolves a dispute under an agreement: drawn by the network from the lot when the dispute opens. Its decision is a signed fact on which the network pays out (ADR 0122). | ✅ |
-| Ruling | The arbiter's `ruling` fulfillment fact: how much to pay each role; the remainder goes to the payer. Final. | ✅ |
+| Ruling | The arbiter's `ruling` fulfillment fact: how much to pay each role; the remainder goes to the payer. Final, unless the deal has an appeal. | ✅ |
+| Appeal | A side disagrees with a ruling and pays for one more arbiter: the network draws it from the same lot, the money waits, its ruling is final (ADR 0164). | ✅ |
 | Deposit | A party's money put into an open deal (for example, the arbiter's fee in a dispute). Returned unless withheld by a ruling. | ✅ |
 | Settlement (amicable) | All parties have signed the same "we split it like this" — payout at once, without the arbiter. | ✅ |
 | Fee bracket | A range of deal amounts with one arbiter fee. An open fee reveals only the bracket, not the amount; the bounds are no narrower than ×2 (ADR 0024). | ✅ |

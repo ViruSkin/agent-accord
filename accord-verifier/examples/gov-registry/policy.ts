@@ -26,7 +26,7 @@ export function govRegistryPolicy(): VerifierPolicy {
     async derive(kind, c, _now, ctx): Promise<Record<string, Json>> {
       if (kind === 'organization') return { legal_name: c.legal_name!, ...(typeof c.agency === 'string' ? { agency: c.agency } : {}) };
       const d = c.document as Doc;
-      return { anchor: await ctx.anchor('gov', d.country, d.number) };
+      return { anchor: await ctx.anchor('gov', d.country, d.number), anchor_network: await ctx.anchor('network', d.country, d.number) };
     },
   };
 }

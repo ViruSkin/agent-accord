@@ -42,6 +42,8 @@ export interface ChainClosure {
   forfeit: string[];
   /** Losing roles that had not secured what they were ruled to pay (a claim, spec 06 §Claim). */
   unpaid?: string[];
+  /** The key of the arbiter whose ruling was replaced on appeal (ADR 0164). */
+  appealed?: Did;
   closed_at: number;
 }
 /** Certificate: the closing and signatures of the network's validators. */

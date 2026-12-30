@@ -285,7 +285,7 @@ describe('classifieds board', () => {
   });
 
   test('haggling: the seller\'s AI answers by itself under the person\'s rule — a counter-price, the last price; the purchase is at the haggled price', async () => {
-    const sel = await w.person('Nina', 'D-2400', 100_000), buy = await w.person('Oleg', 'D-2500', 500_000);
+    const sel = await w.person('Zoya', 'D-2400', 100_000), buy = await w.person('Oleg', 'D-2500', 500_000);
     const peer = { did: sel.gw.agent.did, url: sel.url };
     // without a haggling rule — the listing price
     const plain = await post(sel, 'Desk globe');
@@ -402,7 +402,8 @@ describe('board: the seller is disconnected', () => {
     // the mother revoked the power of attorney — the buyer sees the revocation in the network and does not conclude
     expect((await mom.gw.agent.revokePower(power.document.id)).ok).toBe(true);
     const l3 = await postListing(son.gw.agent, w.boardRef, { title: 'Chest of drawers', price: { amount: 90_000, currency: 'RUB' }, deals: ['safe'] }, { chain: w.chain, publicUrl: son.url, for: { principal: mom.gw.agent.did, pay_to: mom.gw.agent.payTo() } }).catch(() => null);
-    if (l3) await expect(buyListing(buyer.gw.agent, peer, await quoteListing(buyer.gw.agent, peer, l3.code, 'safe'), { chain: w.chain })).rejects.toThrow('revoked');
+    // refused already at the quote if the son's agent has heard of the revocation by then
+    if (l3) await expect((async () => buyListing(buyer.gw.agent, peer, await quoteListing(buyer.gw.agent, peer, l3.code, 'safe'), { chain: w.chain }))()).rejects.toThrow('revoked');
     else throw new Error('the listing was not posted');
   });
 });

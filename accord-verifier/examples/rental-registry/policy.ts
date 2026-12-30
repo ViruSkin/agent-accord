@@ -28,7 +28,7 @@ export function rentalRegistryPolicy(): VerifierPolicy {
       if (kind === 'person') {
         const d = c.document as Doc;
         const cats = Array.isArray(c.licenses) ? (c.licenses as Json[]).filter((x): x is string => typeof x === 'string') : [];
-        return { anchor: await ctx.anchor('rental', d.country, d.number), ...(cats.includes('A') ? { license_a: true } : {}), ...(cats.includes('B') ? { license_b: true } : {}) };
+        return { anchor: await ctx.anchor('rental', d.country, d.number), anchor_network: await ctx.anchor('network', d.country, d.number), ...(cats.includes('A') ? { license_a: true } : {}), ...(cats.includes('B') ? { license_b: true } : {}) };
       }
       return { plate: c.plate!, model: c.model!, category: c.category!, inspection_until: c.inspection_until!, keeper: c.keeper!,
         anchor: await ctx.anchor('vehicle', String(c.country), String(c.vin)) };

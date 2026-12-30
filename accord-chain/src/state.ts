@@ -1,18 +1,19 @@
 // The state of the Accord network and its deterministic transitions. ADR 0009, spec 05
 // The same set of blocks gives the same state on any node: only integers,
 // time is only the network clock (block time), no Date.now() and no randomness.
+import { HOLDER_ROLE, shareProxyOk, shareTag, shareVoteError } from './ballot.ts';
 import { MAX_HEIRS, sealFits, willErrors, type TakeInputs, type WillState, type WillTerms } from './will.ts';
 import { genesisRandom, nextRandom, type Commitment, type Turn, drawKey } from './random.ts';
 import {
   canonicalString, verifyAgreement, concludedLate, planErrors, isAssetCode, issuerRoleOf, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
-   planTotal, verifyFact, evalCond, groupRefs, postedRefs, type PostedFact, type GroupOutcomes, payoutAmount, forfeitedRoles, amountFieldErrors, namesAmount, cosignedSumsErrors, rolesOf, isDid, hashId,
+   planTotal, verifyFact, evalCond, groupRefs, postedRefs, type PostedFact, type GroupOutcomes, payoutAmount, forfeitedRoles, amountFieldErrors, namesAmount, cosignedSumsErrors, rolesOf, isDid, isAppealTimes, hashId,
   credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, sigRotations, rotationId, parseTime, type KeyTimeline, type Anchored, meetingErrors, linkedRoleKey, auditSealedErrors, auditTagErrors, type AuditTag, type AuditSealed, type KeySet,
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
 } from 'accord-core';
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
 import { memberTreeOf, keepMemberTree, savedMembers, MemberTree } from './members.ts';
 import { taxKeyCm, taxSealCm } from './taxseal.ts';
-import { TAX_KINDS, TAX_KIND_RE, appendLeaf, merklePath, GROUP_N, assetField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf, taxCommitment, TAX_ROWS, type TaxRow, voteScope, voteMessage, voteCommit, hiddenVoteMessage, type PersonInputs, PURSE_MERGE, PURSE_MOVE, purseOwner } from './zk.ts';
+import { TAX_KINDS, TAX_KIND_RE, appendLeaf, merklePath, GROUP_N, assetField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf, taxCommitment, TAX_ROWS, type TaxRow, voteScope, voteMessage, voteCommit, hiddenVoteMessage, proxyVoteMessage, type PersonInputs, PURSE_MERGE, PURSE_MOVE, purseOwner } from './zk.ts';
 import { isNoteCipher, type NoteCipher } from './notes.ts';
 import { purseAct, purseErrors, purseVoteBytes, MAX_PURSE_VOTES, MAX_OPEN_MOTIONS, type PurseMotion, type PurseMove, type PurseTerms, type PurseRule, type PurseState } from './purse.ts';
 import { equivocationOf, type Equivocation } from './equivocation.ts';
@@ -32,10 +33,21 @@ export interface AuditMember { did: Did; name: string; keyset: KeySet; url?: str
  * of the passports that have already voted (a tag does not reveal the person). closed — the deadline has passed, the result is final.
  */
 export interface Ballot { organizer: Did; title: string; options: string[]; opened_at: number; close_at: number; tally: number[]; nfs: Record<string, true>; closed: boolean;
+  /** Votes cast by those they were given to (ADR 0166): tag → the option or, in a hidden ballot, the commitment. The owner's own vote takes the place of such a one. */
+  proxied?: Record<string, number | string>;
+  /** Securities vote (ADR 0166): one unit — one vote. weights — how many votes a tag has. */
+  asset?: string; weights?: Record<string, number>;
   /** Votes hidden until close_at (ADR 0161): then they are revealed for reveal_ms. reveal_until — set when the revealing has begun; sealed — tag → commitment not revealed yet, left — how many. */
   hidden?: { reveal_ms: number; reveal_until: number | null; sealed: Record<string, string>; left: number };
   /** Only these passports vote (ADR 0162): the root of the tree over their leaves and how many they are. The leaves themselves are in circles while the ballot is open. */
-  circle?: { root: string; size: number } }
+  circle?: { root: string; size: number };
+  /** Everybody votes (ADR 0163): the roll of people as it was when the ballot was opened. n — its version: from it anybody can put the roll together again. */
+  roll?: { root: string; size: number; n: number } }
+/** The claim a passport tells a network with which person it is about: a reputation anchor of this sphere (ADR 0163). */
+export const PERSON_CLAIM = 'anchor_network';
+const PERSON_ANCHOR_RE = /^anchor:network:[0-9a-f]{128}$/;
+/** How long a person's secret stays: after a change the new one counts only when this time since the former one is over. */
+export const PERSON_CHANGE_MS = 30 * 86_400_000;
 /** A circle of voters: fewer than 3 would show who voted how; more would make the opening too heavy for a block. */
 export const MIN_CIRCLE = 3, MAX_CIRCLE = 5000;
 /** The longest time to reveal hidden votes. */
@@ -144,7 +156,8 @@ export interface PlanPublic {
    * A role filled by lot only when a dispute is raised (spec 12 §Drawing a role, ADR 0122): keys — the deal keys of the candidates. Until
    * then nobody holds the role; its key in `keys` is only a seat, known to all the parties, and signs nothing.
    */
-  draw?: { role: string; keys: Did[] };
+  /** appeal — a ruling of the drawn one waits this long for an appeal (spec 12 §Appeal, ADR 0164). */
+  draw?: { role: string; keys: Did[]; appeal?: { ms: number; judge_ms: number } };
 }
 export type LineState = 'locked' | 'released' | 'refundable' | 'claimed';
 /** opening — the line's opening encrypted for the recipient (who is not named); it is carried by the lock or deposit operation. */
@@ -157,7 +170,7 @@ export type LineState = 'locked' | 'released' | 'refundable' | 'claimed';
 export interface PoolOutput { index: number; cm: string; note: NoteCipher | null; seen?: { v: string; nf: [string, string] } | { v: string; line: string; side: 1 | 2; escrow: string; payout: number }
   /** Tax withheld in a deal: the sealing for the treasury (ADR 0134). */ | { v: string; line: string; tax: string } }
 export interface PLine { payout: number; funder: string; cm: string; state: LineState; src_cm: string; at: number | null; mode: 0 | 1 | null; opening: NoteCipher | null; pay: string | null; copy?: NoteCipher | null;
-  /** The rate table a taxable payout was claimed by (ADR 0136). */ tax_cm?: string }
+  /** The rate table a taxable payout was claimed by (ADR 0136). */ tax_cm?: string; /** The fee for the appeal (ADR 0164): for the second drawn one. */ appeal?: true }
 /** Shielded escrow: the network sees the conditions, the roles' one-time keys, line hashes and facts; it does not see amounts or people. */
 export interface PEscrow {
   id: string;
@@ -169,7 +182,7 @@ export interface PEscrow {
   /** The payer's lines and the deposits' lines. A line's remainder and refund go to whoever put it in. */
   lines: PLine[];
   /** Deposits: the role, the open lower bound of the amount and the hidden condition the deposit meets (for the deposited condition). */
-  deposits: { role: string; amount: number; at: number; cond?: string }[];
+  deposits: { role: string; amount: number; at: number; cond?: string; /** covers the fee of the drawn role: an appeal costs no less (ADR 0164) */ fee?: true }[];
   /** The hidden condition of the payer's lock (non-zero): it gives the deal its weight in a group by amount. */
   lock_cond?: string;
   /** How each payout of the plan ended. */
@@ -181,6 +194,10 @@ export interface PEscrow {
   /** The role of plan.draw: asked for by a dispute, to be drawn in the next block; then the key it went to. */
   drawing?: true;
   drawn?: Did;
+  /** A ruling waits for an appeal, or the appeal is being judged (ADR 0164): the deal stands still. at — the ruling, until — the end of the wait, by — who has appealed. */
+  standing?: { at: number; until: number; by?: string };
+  /** The ruling has been appealed: the key of the one who made it, the ruling itself, how it ended (null — not yet, `ruled` — another ruling took its place, `lapsed` — the first one stands). */
+  appeal?: { key: Did; ruling: ReceivedFact; outcome: 'ruled' | 'lapsed' | null };
 }
 /** The key that acts for a role: of a role filled by lot — the drawn one, and nobody before that. */
 export const roleKeyOf = (e: Pick<PEscrow, 'plan' | 'keys' | 'drawn'>, role: string): Did | undefined => e.plan.draw?.role === role ? e.drawn : Object.hasOwn(e.keys, role) ? e.keys[role] : undefined;
@@ -188,6 +205,7 @@ export const roleKeyOf = (e: Pick<PEscrow, 'plan' | 'keys' | 'drawn'>, role: str
 export const activeKeys = (e: Pick<PEscrow, 'plan' | 'keys' | 'drawn'>): Record<string, Did> =>
   Object.fromEntries(Object.keys(e.keys).flatMap(r => { const k = roleKeyOf(e, r); return k ? [[r, k]] : []; }));
 export const MAX_CANDIDATES = 16;
+const STANDS = 'the ruling can still be appealed or the appeal is being judged: the deal stands still';
 
 /** The operation allowance of the one-time keys of one shielded deal: facts, deposits, claiming lines. */
 export const PESCROW_OPS = 32;
@@ -196,7 +214,26 @@ const NO_LINE = 99;
 export const POOL_MAX = 2 ** DEPTH;
 const funderOf = (plan: PlanPublic, i: number): string => { const po = plan.payouts[i]!; return po.from_deposit ?? (po.from_deposits || po.pool ? '*' : plan.payer); };
 
-export interface Stake { id: string; party: Did; beneficiary: Did; amount: number; currency: string; purpose: string; at: number; state: 'locked' | 'released' | 'slashed' }
+export interface Stake { id: string; party: Did; beneficiary: Did; amount: number; currency: string; purpose: string; at: number; state: 'locked' | 'released' | 'slashed';
+  /** Who decides about the stake and how (spec 12 §Judged stake, ADR 0165). Without it the beneficiary alone does. */ terms?: StakeTerms;
+  /** The return has been asked for: it happens at this time, if there is no open accusation then. */ leaving?: number;
+  /** The open accusation. */ accused?: Accusation;
+  /** What has been taken in all, and how the last accusation ended. */ taken?: number; last?: { id: string; outcome: 'taken' | 'dismissed' | 'lapsed'; at: number } }
+/** judges — whose votes take the stake; need — how many of them, more than a half; answer_ms — for the answer of the accused, decide_ms — then for the votes, hold_ms — from asking for the return to the return. */
+export interface StakeTerms { judges: Did[]; need: number; answer_ms: number; decide_ms: number; hold_ms: number }
+/** id — the operation of the accusation; to — who has suffered: the money goes there. */
+export interface Accusation { id: string; by: Did; amount: number; to: Did; reason: string; at: number; answer_until: number; decide_until: number; answer?: string; votes: Record<Did, boolean> }
+export const MAX_JUDGES = 16, MAX_STAKE_MS = 366 * 86_400_000, MAX_REASON = 2000;
+/** What is wrong with the terms of a stake; null — nothing. */
+export function stakeTermsError(x: unknown, party: Did, beneficiary: Did): string | null {
+  const t = x as StakeTerms | null;
+  if (!t || typeof t !== 'object' || Object.keys(t).sort().join() !== 'answer_ms,decide_ms,hold_ms,judges,need') return 'terms: { judges, need, answer_ms, decide_ms, hold_ms }';
+  if (!Array.isArray(t.judges) || !t.judges.length || t.judges.length > MAX_JUDGES || !t.judges.every(isDid) || new Set(t.judges).size !== t.judges.length) return `terms.judges: from 1 to ${MAX_JUDGES} different participants`;
+  if (t.judges.includes(party) || t.judges.includes(beneficiary)) return 'terms.judges: neither the owner of the stake nor its beneficiary can judge';
+  if (!Number.isSafeInteger(t.need) || t.need * 2 <= t.judges.length || t.need > t.judges.length) return 'terms.need: more than a half of the judges';
+  if (![t.answer_ms, t.decide_ms, t.hold_ms].every(n => Number.isSafeInteger(n) && n > 0 && n <= MAX_STAKE_MS)) return 'terms: the times are from 1 ms to 366 days';
+  return null;
+}
 
 export interface State {
   chain: string;
@@ -272,7 +309,13 @@ export interface State {
    */
   successions?: Record<string, { issuer: Did; successor: Did; currency: string; amount: number; by: Did; at: number; done_at: number | null }>;
   /** Passports enrolled in the list (one passport — one leaf): the leaf number and the passport's expiry. */
-  enrolled: Record<string, { index: number; expires: number }>;
+  enrolled: Record<string, { index: number; expires: number; /** the person on the roll */ person?: string }>;
+  /** The roll of people (ADR 0163): a tree of leaves H(H(secret), 0), one for a person however many passports they have. n grows with every change. */
+  people?: { leaves: string[]; root: string; roots: Record<string, number>; n: number };
+  /** The person's anchor → the passport they are on the roll by (null — it is no longer valid), the hash of the secret, since when it counts, the leaf (null — not on the roll now). */
+  persons?: Record<string, { key: string | null; hash: string; since: number; index: number | null }>;
+  /** Leaves that left the roll while a ballot for everybody was open: number → the leaf and the version of the roll without it. */
+  roll_gone?: Record<string, { leaf: string; n: number }>;
   /** Operation tags by minute: a repeat means the limit is exceeded. */
   rate: Record<string, Record<string, true>>;
   /** Uses of holder documents (ADR 0014): tag → when and by whom it was used. The network knows neither the document nor the holder. */
@@ -345,6 +388,12 @@ export function keyHistoryOf(s: Pick<State, 'key_rotations'>, did: Did): KeyTime
   return { ids: t.map(r => r.id), supersededAt: n => t[n]?.time ?? null, leaked: n => t[n]?.leaked ?? false };
 }
 
+/** The leaves of the roll of people, now or in a former version while a ballot with it is open. */
+export function rollAt(s: Pick<State, 'people' | 'roll_gone'>, was?: { size: number; n: number }): string[] {
+  const now = s.people?.leaves ?? [];
+  return was ? now.slice(0, was.size).map((x, i) => { const g = s.roll_gone?.[String(i)]; return g && g.n > was.n ? g.leaf : x; }) : [...now];
+}
+
 export const hasRole = (s: State, did: string, role: string, at = s.time): boolean => {
   const a = s.accreditations[did];
   return !!a && a.until > at && a.roles.includes(role);
@@ -387,6 +436,25 @@ export class Machine {
     if (index === m.leaves.length) m.leaves.push(leaf); else m.leaves[index] = leaf;
     m.root = hex(t.root);
     keepMemberTree(this.raw, t);
+  }
+  /** Write a leaf of the roll of people. Former roots stay valid for this minute and the next one unless somebody has left. */
+  private setPerson(index: number, leaf: string) {
+    this.s.people ??= { leaves: [], root: hex(ZEROS[DEPTH]!), roots: {}, n: 0 };
+    const p = this.s.people, ep = Math.floor(this.time / EPOCH_MS), left = leaf === hex(0n);
+    p.n++;
+    if (left && Object.values(this.s.ballots ?? {}).some(b => b.roll && !b.closed)) (this.s.roll_gone ??= {})[String(index)] = { leaf: p.leaves[index]!, n: p.n };
+    const t = memberTreeOf(this.raw, p, 'people').set(index, unhex(leaf)), was = p.root;
+    if (index === p.leaves.length) p.leaves.push(leaf); else p.leaves[index] = leaf;
+    p.root = hex(t.root);
+    if (left) p.roots = { [p.root]: ep }; else { p.roots[was] = ep; p.roots[p.root] = ep; }
+    keepMemberTree(this.raw, t, 'people');
+  }
+  /** Put a person on the roll when their secret counts; a passport that is no longer valid does not. */
+  private seatPerson(anchor: string) {
+    const p = this.s.persons![anchor]!;
+    if (p.index !== null || p.key === null || p.since > this.time || !hasRole(this.s, p.key.slice(0, p.key.indexOf('#')), 'people', this.time)) return;
+    p.index = this.s.people?.leaves.length ?? 0;
+    this.setPerson(p.index, hex(memberLeaf(unhex(p.hash), 0)));
   }
 
   private emit(e: ChainEvent) { this.events.push(e); }
@@ -479,7 +547,7 @@ export class Machine {
     const b = tx.body as { escrow?: unknown; fact?: { agreement?: unknown } } | null;
     const deal = tx.type === 'shield.escrow.fact' ? b?.fact?.agreement : b?.escrow;
     const e = typeof deal === 'string' ? this.s.pescrows[deal] : undefined;
-    if (!e || !Object.values(activeKeys(e)).includes(tx.from) || e.ops >= PESCROW_OPS) return false;
+    if (!e || !(Object.values(activeKeys(e)).includes(tx.from) || (e.appeal?.key === tx.from && tx.type === 'shield.escrow.claim')) || e.ops >= PESCROW_OPS) return false;
     if (!dry) e.ops++;
     return true;
   }
@@ -507,6 +575,8 @@ export class Machine {
     const en = this.s.enrolled[key];
     const m = this.s.members;
     if (!en || m.leaves[en.index] === hex(0n)) return;
+    const p = en.person === undefined ? undefined : this.s.persons?.[en.person];
+    if (p && p.key === key) { if (p.index !== null) this.setPerson(p.index, hex(0n)); p.index = null; p.key = null; }
     this.setMember(en.index, hex(0n));
     m.roots = { [m.root]: Math.floor(this.time / EPOCH_MS) };
     this.emit({ kind: 'member', index: en.index, leaf: hex(0n), to: [], all: true });
@@ -550,10 +620,14 @@ export class Machine {
     for (const k of Object.keys(this.s.rate)) if (Number(k) < epoch - 1) delete this.s.rate[k];
     // list roots that stopped being current before the previous minute are forgotten: proofs are accepted only for this minute and the previous one
     const mm = this.s.members;
-    for (const [r, e] of Object.entries(mm.roots)) if (r !== mm.root && e < epoch - 1) delete mm.roots[r];
+    for (const l of [mm, this.s.people]) if (l) for (const [r, e] of Object.entries(l.roots)) if (r !== l.root && e < epoch - 1) delete l.roots[r];
     // expired passports leave the anonymous list by the block time
     // and so do passports of a verifier that is no longer accredited (the key is "verifier#id")
     for (const [key, en] of Object.entries(this.s.enrolled)) if (en.expires <= this.time || !hasRole(this.s, key.slice(0, key.indexOf('#')), 'verifier', this.time)) this.dropMember(key);
+    for (const [a, p] of Object.entries(this.s.persons ?? {})) {
+      if (p.index !== null && p.key !== null && !hasRole(this.s, p.key.slice(0, p.key.indexOf('#')), 'people', this.time)) { this.setPerson(p.index, hex(0n)); p.index = null; }
+      this.seatPerson(a);
+    }
     for (const e of Object.values(this.s.escrows)) if (e.state === 'locked') this.evaluate(e);
     this.decideGroups();
     // a motion that has not gathered enough by its deadline is rejected
@@ -567,7 +641,8 @@ export class Machine {
       if (h && h.reveal_until === null && h.left) { h.reveal_until = this.time + h.reveal_ms; this.tellBallot(id, bl, 'reveal'); }
       else if (!h?.left || h.reveal_until! <= this.time) this.closeBallot(id, bl);
     }
-    for (const e of Object.values(this.s.pescrows)) if (e.state === 'locked') { this.drawP(e); this.evaluateP(e); }
+    for (const st of Object.values(this.s.stakes)) if (st.state === 'locked' && st.terms) { if (st.accused && st.accused.decide_until <= this.time) this.endAccusation(st, 'lapsed'); this.returnStake(st); }
+    for (const e of Object.values(this.s.pescrows)) if (e.state === 'locked') { this.drawP(e); this.standP(e); this.evaluateP(e); }
   }
 
   /**
@@ -631,18 +706,28 @@ export class Machine {
 
   /** Why a vote does not count; null — it does. */
   private voteErrors(tx: Tx, id: HashId): TxError | null {
-    const b = (tx.body ?? {}) as { ballot?: unknown; choice?: unknown; commit?: unknown; proof?: unknown; inputs?: PersonInputs };
+    const b = (tx.body ?? {}) as { ballot?: unknown; choice?: unknown; commit?: unknown; proof?: unknown; inputs?: PersonInputs; proxy?: unknown; deal?: unknown; min?: unknown; salt?: unknown };
     const bl = typeof b.ballot === 'string' ? this.s.ballots?.[b.ballot] : undefined;
     if (!bl) return new TxError('not_found', 'no such ballot');
     if (bl.closed || bl.close_at <= this.time) return new TxError('conflict', 'the ballot is closed');
     if (bl.hidden) { if (!isFieldHex(b.commit) || b.choice !== undefined) return new TxError('bad_request', 'the votes are hidden until the deadline: { commit } instead of choice'); }
     else if (b.commit !== undefined || !Number.isInteger(b.choice) || (b.choice as number) < 0 || (b.choice as number) >= bl.options.length) return new TxError('bad_request', 'choice: option number');
+    // a vote is counted once; the owner may still take the place of whoever was given it
+    const again = (nf: string) => bl.nfs[nf] && (b.proxy !== undefined || bl.proxied?.[nf] === undefined);
+    if (bl.asset !== undefined) {
+      const e = typeof b.deal === 'string' ? this.s.pescrows[b.deal] : undefined, wrong = shareVoteError(e, bl, b);
+      if (wrong) return new TxError('forbidden', wrong);
+      const holder = activeKeys(e!)[HOLDER_ROLE]!;
+      if (b.proxy === undefined ? tx.from !== holder : !shareProxyOk(holder, b.ballot as string, tx.from, b.proxy, keyHistoryOf(this.s, holder))) return new TxError('forbidden', 'only the holder of the securities or whoever they gave the vote to');
+      return again(shareTag(e!.id)) ? new TxError('conflict', 'these securities have already voted') : null;
+    }
+    if (b.proxy !== undefined && b.proxy !== true) return new TxError('bad_request', 'proxy: true');
     const p = b.inputs;
     if (typeof b.proof !== 'string' || !p || !isFieldHex(p.root) || !isFieldHex(p.nf) || !isFieldHex(p.msg)) return new TxError('bad_request', '{ proof, inputs: { root, scope, nf, msg } }');
-    if (p.scope !== voteScope(b.ballot as string) || p.msg !== (bl.hidden ? hiddenVoteMessage(b.ballot as string, b.commit as string) : voteMessage(b.ballot as string, b.choice as number))) return new TxError('bad_request', 'the tag is not for this ballot or not for this choice');
+    if (p.scope !== voteScope(b.ballot as string) || p.msg !== (b.proxy ? proxyVoteMessage(b.ballot as string, tx.from) : bl.hidden ? hiddenVoteMessage(b.ballot as string, b.commit as string) : voteMessage(b.ballot as string, b.choice as number))) return new TxError('bad_request', 'the tag is not for this ballot or not for this choice');
     if (bl.circle) { if (p.root !== bl.circle.root) return new TxError('forbidden', 'only the circle of this ballot votes in it'); }
-    else if (p.root !== this.s.members.root && this.s.members.roots[p.root] === undefined) return new TxError('bad_request', 'the passport list is out of date');
-    if (bl.nfs[p.nf]) return new TxError('conflict', 'this passport has already voted');
+    else if (p.root !== bl.roll!.root) return new TxError('forbidden', 'only the people who were on the network\'s roll when the ballot was opened vote in it');
+    if (again(p.nf)) return new TxError('conflict', 'this person has already voted');
     return this.proofOk(id) ? null : new TxError('bad_proof', 'the proof does not verify');
   }
 
@@ -665,6 +750,11 @@ export class Machine {
     bl.closed = true;
     if (bl.hidden) bl.hidden.sealed = {};       // left stays: how many votes were never revealed
     if (this.s.circles?.[id]) delete this.s.circles[id];
+    // what left the roll is kept only for the ballots opened before that
+    if (this.s.roll_gone) {
+      const open = Object.values(this.s.ballots ?? {}).filter(b => b.roll && !b.closed).map(b => b.roll!.n), first = Math.min(...open);
+      for (const [i, g] of Object.entries(this.s.roll_gone)) if (g.n <= first || !open.length) delete this.s.roll_gone[i];
+    }
     this.tellBallot(id, bl, 'closed');
   }
 
@@ -731,7 +821,7 @@ export class Machine {
       // ----- document revocation (ADR 0039) -----
       // ----- secret ballot (ADR 0100) -----
       case 'vote.open': {
-        const b = tx.body as { ballot?: unknown; title?: unknown; options?: unknown; close_at?: unknown; hidden?: { reveal_ms?: unknown }; voters?: unknown };
+        const b = tx.body as { ballot?: unknown; title?: unknown; options?: unknown; close_at?: unknown; hidden?: { reveal_ms?: unknown }; voters?: unknown; asset?: unknown };
         if (typeof b.ballot !== 'string' || !HASH_ID_RE.test(b.ballot)) fail('bad_request', 'ballot: id');
         if (this.s.ballots?.[b.ballot as string]) fail('conflict', 'such a ballot already exists');
         if (typeof b.title !== 'string' || !b.title || b.title.length > 300) fail('bad_request', 'title: a string of up to 300');
@@ -739,34 +829,44 @@ export class Machine {
         if (!Number.isSafeInteger(b.close_at) || (b.close_at as number) <= this.time) fail('bad_request', 'close_at: a time after the current one');
         const rms = b.hidden?.reveal_ms;
         if (b.hidden !== undefined && (!Number.isSafeInteger(rms) || (rms as number) <= 0 || (rms as number) > MAX_REVEAL_MS)) fail('bad_request', 'hidden: { reveal_ms } — up to 30 days');
+        const asset = b.asset === undefined ? undefined : cur(b.asset);
+        if (asset !== undefined && b.voters !== undefined) fail('bad_request', 'either people or securities vote');
         let circle: Ballot['circle'];
         if (b.voters !== undefined) {
           const vs = b.voters as string[];
-          if (!Array.isArray(vs) || vs.length < MIN_CIRCLE || vs.length > MAX_CIRCLE || new Set(vs).size !== vs.length || !vs.every(isFieldHex)) fail('bad_request', `voters: ${MIN_CIRCLE}…${MAX_CIRCLE} different leaves of the network's list`);
+          if (!Array.isArray(vs) || vs.length < MIN_CIRCLE || vs.length > MAX_CIRCLE || new Set(vs).size !== vs.length || !vs.every(isFieldHex)) fail('bad_request', `voters: ${MIN_CIRCLE}…${MAX_CIRCLE} different leaves of the network's roll of people`);
           // a leaf that is not in the list would be a vote without a passport
-          const known = new Set(this.raw.members.leaves);
-          if (!vs.every(x => x !== hex(0n) && known.has(x))) fail('forbidden', 'voters: a leaf is not in the network\'s list of passports');
+          const known = new Set(this.raw.people?.leaves);
+          if (!vs.every(x => x !== hex(0n) && known.has(x))) fail('forbidden', 'voters: a leaf is not on the network\'s roll of people');
           circle = { root: hex(MemberTree.of(vs.map(unhex)).root), size: vs.length };
           (this.s.circles ??= {})[b.ballot as string] = [...vs];
         }
         (this.s.ballots ??= {})[b.ballot as string] = { organizer: tx.from, title: b.title as string, options: b.options as string[], opened_at: this.time, close_at: b.close_at as number, tally: (b.options as string[]).map(() => 0), nfs: {}, closed: false,
-          ...(b.hidden ? { hidden: { reveal_ms: rms as number, reveal_until: null, sealed: {}, left: 0 } } : {}), ...(circle ? { circle } : {}) };
+          ...(b.hidden ? { hidden: { reveal_ms: rms as number, reveal_until: null, sealed: {}, left: 0 } } : {}), ...(asset !== undefined ? { asset } : circle ? { circle } : { roll: { root: this.s.people?.root ?? hex(ZEROS[DEPTH]!), size: this.s.people?.leaves.length ?? 0, n: this.s.people?.n ?? 0 } }) };
         return;
       }
       case 'vote.cast': {
-        // a vote comes from a one-time key; the right to vote is the passport's tag (the person circuit): one passport — one vote
+        // a vote comes from a one-time key; the right to vote is the person's tag (the person circuit): one person — one vote
         const err = this.voteErrors(tx, id);
         if (err) throw err;
-        const b = tx.body as unknown as { ballot: string; choice: number; commit: string; inputs: PersonInputs }, bl = this.s.ballots![b.ballot]!;
-        bl.nfs[b.inputs.nf] = true;
-        if (bl.hidden) { bl.hidden.sealed[b.inputs.nf] = b.commit; bl.hidden.left++; } else bl.tally[b.choice]! += 1;
+        const b = tx.body as unknown as { ballot: string; choice: number; commit: string; inputs: PersonInputs; proxy?: unknown; deal: string; min: number }, bl = this.s.ballots![b.ballot]!;
+        const nf = bl.asset === undefined ? b.inputs.nf : shareTag(b.deal), n = bl.asset === undefined ? 1 : b.min, was = bl.nfs[nf] ? bl.proxied![nf]! : null;
+        if (bl.asset !== undefined && was === null) {
+          // the sums stay exact whatever is locked
+          if (!Number.isSafeInteger(Object.values(bl.weights ?? {}).reduce((x, y) => x + y, n))) fail('bad_request', 'too many votes');
+          (bl.weights ??= {})[nf] = n;
+        }
+        bl.nfs[nf] = true;
+        if (bl.hidden) { bl.hidden.sealed[nf] = b.commit; if (was === null) bl.hidden.left++; }
+        else { if (was !== null) bl.tally[was as number]! -= n; bl.tally[b.choice]! += n; }
+        if (b.proxy !== undefined) (bl.proxied ??= {})[nf] = bl.hidden ? b.commit : b.choice; else if (was !== null) delete bl.proxied![nf];
         return;
       }
       case 'vote.reveal': {
         const err = this.revealErrors(tx);
         if (err) throw err;
         const b = tx.body as unknown as { ballot: string; nf: string; choice: number }, bl = this.s.ballots![b.ballot]!, h = bl.hidden!;
-        delete h.sealed[b.nf]; h.left--; bl.tally[b.choice]! += 1;
+        delete h.sealed[b.nf]; h.left--; bl.tally[b.choice]! += bl.weights?.[b.nf] ?? 1;
         if (!h.left) this.closeBallot(b.ballot, bl);         // everybody has revealed: there is nothing more to wait for
         return;
       }
@@ -835,12 +935,24 @@ export class Machine {
         if (!isFieldHex(b.secret_hash)) fail('bad_request', 'secret_hash: a field element');
         if (this.s.enrolled[p.key]) fail('conflict', 'this passport is already in the list');
         this.s.passports[from] = p;
+        // a verifier needs a right of its own for that: it says that these two passports are one person
+        const said = p.kind === 'person' && hasRole(this.s, p.issuer, 'people', this.time) ? (b.disclosures as Disclosure[] | undefined)?.find(d => d.name === PERSON_CLAIM)?.value : undefined;
+        if (said !== undefined && (typeof said !== 'string' || !PERSON_ANCHOR_RE.test(said))) fail('bad_request', `${PERSON_CLAIM}: the person's anchor`);
+        const person = said as string | undefined, was = person === undefined ? undefined : this.s.persons?.[person];
+        // one person is in the list once: their former passport gives way to this one
+        if (was && was.key !== null) this.dropMember(was.key);
         const m = this.s.members, leaf = hex(memberLeaf(unhex(b.secret_hash as string), p.limit.per_min));
-        this.s.enrolled[p.key] = { index: m.leaves.length, expires: p.expires };
+        this.s.enrolled[p.key] = { index: m.leaves.length, expires: p.expires, ...(person !== undefined ? { person } : {}) };
         this.emit({ kind: 'member', index: m.leaves.length, leaf, to: [], all: true });
         const ep = Math.floor(this.time / EPOCH_MS);
         m.roots[m.root] = ep;                // the former root was current until this minute
         this.setMember(m.leaves.length, leaf); m.roots[m.root] = ep;
+        if (person !== undefined) {
+          // the same secret — the same tags, so nothing is counted twice; another one counts only after a time, or a person would vote again by changing it
+          const hash = b.secret_hash as string, since = !was ? this.time : was.hash === hash ? was.since : Math.max(this.time, was.since + PERSON_CHANGE_MS);
+          (this.s.persons ??= {})[person] = { key: p.key, hash, since, index: null };
+          this.seatPerson(person);
+        }
         return;
       }
       case 'passport.revoke': {
@@ -954,20 +1066,69 @@ export class Machine {
         if (b.purpose !== undefined && (typeof b.purpose !== 'string' || b.purpose.length > 64)) fail('bad_request', 'purpose: a string of up to 64 characters');
         // a validator's stake is in favor of the network's accreditor: otherwise seizure would return the money to the validator itself
         if (b.purpose === 'validator' && !this.s.accreditors.includes(b.beneficiary as Did)) fail('bad_request', 'a validator\'s stake must be in favor of the network\'s accreditor');
+        if (b.terms !== undefined) {
+          const wrong = b.purpose === 'validator' ? 'a validator\'s stake is taken by the proof of equivocation, without terms' : stakeTermsError(b.terms, from, b.beneficiary as Did);
+          if (wrong) fail('bad_request', wrong);
+        }
         this.move(from, null, amount, c);
-        this.s.stakes[id] = { id, party: from, beneficiary: b.beneficiary as Did, amount, currency: c, purpose: String(b.purpose ?? ''), at: this.time, state: 'locked' };
-        this.emit({ kind: 'stake', id, state: 'locked', to: [from, b.beneficiary as Did] });
+        this.s.stakes[id] = { id, party: from, beneficiary: b.beneficiary as Did, amount, currency: c, purpose: String(b.purpose ?? ''), at: this.time, state: 'locked', ...(b.terms !== undefined ? { terms: b.terms as StakeTerms } : {}) };
+        this.tellStake(this.s.stakes[id]!);
         return;
       }
       case 'stake.resolve': {
         const st = typeof b.id === 'string' ? this.s.stakes[b.id] : undefined;
         if (!st) fail('not_found', 'no such stake');
-        if (st!.beneficiary !== from) fail('forbidden', 'only the beneficiary can resolve the stake');
+        if (st!.beneficiary !== from && !(st!.terms && st!.party === from)) fail('forbidden', 'only the beneficiary can resolve the stake');
         if (st!.state !== 'locked') fail('conflict', 'the stake has already been resolved');
         if (b.action !== 'release' && b.action !== 'slash') fail('bad_request', 'action: release | slash');
+        // under judges nobody takes the stake alone, and nobody lets it go before those who have suffered can speak
+        if (st!.terms) {
+          if (b.action === 'slash') fail('forbidden', 'the stake is taken only by its judges: stake.accuse');
+          if (st!.leaving !== undefined) fail('conflict', 'the return has already been asked for');
+          st!.leaving = this.time + st!.terms.hold_ms;
+          this.tellStake(st!);
+          return;
+        }
         st!.state = b.action === 'release' ? 'released' : 'slashed';
         this.move(null, b.action === 'release' ? st!.party : st!.beneficiary, st!.amount, st!.currency);
-        this.emit({ kind: 'stake', id: st!.id, state: st!.state, to: [st!.party, st!.beneficiary] });
+        this.tellStake(st!);
+        return;
+      }
+      case 'stake.accuse': case 'stake.answer': case 'stake.vote': {
+        const st = typeof b.id === 'string' ? this.s.stakes[b.id] : undefined, t = st?.terms;
+        if (!st) fail('not_found', 'no such stake');
+        if (!t) fail('conflict', 'the stake has no judges');
+        if (st!.state !== 'locked') fail('conflict', 'the stake has already been resolved');
+        if (tx.type === 'stake.accuse') {
+          const amount = posInt(b.amount, 'amount');
+          if (st!.beneficiary !== from && !t!.judges.includes(from)) fail('forbidden', 'only the beneficiary or a judge can accuse');
+          if (st!.accused) fail('conflict', 'another accusation is being judged');
+          if (!isDid(b.to) || b.to === st!.party) fail('bad_request', 'to: did of whoever has suffered');
+          if (typeof b.reason !== 'string' || !b.reason.trim() || b.reason.length > MAX_REASON) fail('bad_request', `reason: a string of up to ${MAX_REASON} characters`);
+          const answer_until = this.time + t!.answer_ms;
+          st!.accused = { id, by: from, amount: Math.min(amount, st!.amount), to: b.to as Did, reason: b.reason as string, at: this.time, answer_until, decide_until: answer_until + t!.decide_ms, votes: {} };
+          this.tellStake(st!);
+          return;
+        }
+        const a = st!.accused;
+        if (!a || a.id !== b.accusation) fail('conflict', 'no such open accusation');
+        if (tx.type === 'stake.answer') {
+          if (st!.party !== from) fail('forbidden', 'only the accused answers');
+          if (a!.answer !== undefined || a!.answer_until <= this.time) fail('conflict', 'already answered, or the time for the answer is over');
+          if (typeof b.text !== 'string' || !b.text.trim() || b.text.length > MAX_REASON) fail('bad_request', `text: a string of up to ${MAX_REASON} characters`);
+          a!.answer = b.text as string;
+          this.tellStake(st!);
+          return;
+        }
+        if (!t!.judges.includes(from)) fail('forbidden', 'only a judge of the stake votes');
+        if (typeof b.guilty !== 'boolean') fail('bad_request', 'guilty: boolean');
+        if (a!.answer === undefined && a!.answer_until > this.time) fail('conflict', 'the accused may still answer');
+        if (a!.votes[from] !== undefined) fail('conflict', 'this judge has already voted');
+        a!.votes[from] = b.guilty as boolean;
+        const all = Object.values(a!.votes), guilty = all.filter(Boolean).length;
+        if (guilty >= t!.need) this.endAccusation(st!, 'taken');
+        else if (all.length - guilty > t!.judges.length - t!.need) this.endAccusation(st!, 'dismissed');
+        else this.tellStake(st!);
         return;
       }
       // ----- validator equivocation -----
@@ -988,7 +1149,7 @@ export class Machine {
           if (st.party !== v || st.purpose !== 'validator' || st.state !== 'locked') continue;
           st.state = 'slashed'; slashed += st.amount;
           this.move(null, st.beneficiary, st.amount, st.currency);
-          this.emit({ kind: 'stake', id: st.id, state: 'slashed', to: [st.party, st.beneficiary] });
+          this.tellStake(st);
         }
         if (!role && !slashed) fail('not_found', 'not a validator and no validator stake');
         book[e.key] = { validator: v, height: e.height, round: e.round, kind: e.kind, at: this.time, by: from, slashed };
@@ -1178,7 +1339,7 @@ export class Machine {
   }
 
   /** Check the proof that lines are locked and accept them. The common part of opening and deposit. */
-  private lockLines(tx: Tx, id: HashId, e: { id: string; plan: PlanPublic }, funder: string, already: PLine[], check?: (used: number[]) => void): { lines: PLine[]; min: number; cond: string } {
+  private lockLines(tx: Tx, id: HashId, e: { id: string; plan: PlanPublic }, funder: string, already: PLine[], check?: (used: number[]) => void, any = false): { lines: PLine[]; min: number; cond: string } {
     const b = tx.body as { proof?: unknown; inputs?: LockInputs; notes?: unknown[]; openings?: unknown[]; copies?: unknown[] };
     const p = b.inputs as LockInputs;
     if (typeof b.proof !== 'string' || !p || !isFieldHex(p.root) || !Array.isArray(p.nf) || p.nf.length !== 2 || !p.nf.every(isFieldHex) || !isFieldHex(p.cm_change)
@@ -1195,7 +1356,7 @@ export class Machine {
     for (const i of used) {
       const f = e.plan.payouts[i] ? funderOf(e.plan, i) : null;
       if (f === null) fail('bad_request', `no payout ${i}`);
-      if (f !== funder && f !== '*') fail('forbidden', `payout ${i} is backed by another role`);
+      if (!any && f !== funder && f !== '*') fail('forbidden', `payout ${i} is backed by another role`);
       if (already.some(l => l.payout === i && l.funder === funder)) fail('conflict', `payout ${i} is already backed by this role`);
     }
     // the caller's checks come before spending: a failed operation changes nothing (spec 12 §Operation)
@@ -1238,6 +1399,7 @@ export class Machine {
       if (!d || typeof d.role !== 'string' || !Object.hasOwn(keys, d.role) || d.role === plan.payer || !Array.isArray(d.keys) || d.keys.length < 1 || d.keys.length > MAX_CANDIDATES
         || !d.keys.every(isDid) || new Set(d.keys).size !== d.keys.length || d.keys.some(k => mine.includes(k))) fail('bad_request', `draw: { role, keys } — a role of this deal other than the payer, from 1 to ${MAX_CANDIDATES} different keys of the candidates`);
       if (typeof plan.dispute_event !== 'string') fail('bad_request', 'draw: the plan needs dispute_event');
+      if (d.appeal !== undefined && (!isAppealTimes(d.appeal) || d.keys.length < 2 || plan.payouts.filter(p => p.to === d.role).length !== 1)) fail('bad_request', 'draw.appeal: { ms, judge_ms }, at least two candidates and one payout to the role');
       if (plan.payouts.some(p => (p.to === d.role && p.move) || p.from_deposit === d.role)) fail('bad_request', 'draw: a payout to the drawn role cannot be moved, and the role backs nothing');
     }
     // on opening, the payer locks their own payouts; payouts from deposits (including the payer's own deposit) are put in later as a deposit
@@ -1264,6 +1426,7 @@ export class Machine {
     const src = typeof b.from?.escrow === 'string' ? this.s.pescrows[b.from.escrow] : undefined;
     if (!src) fail('not_found', 'no such source deal');
     if (src!.state !== 'locked') fail('conflict', 'the source deal is closed');
+    if (src!.standing) fail('conflict', STANDS);
     const line = Number.isSafeInteger(b.from?.line) ? src!.lines[b.from!.line as number] : undefined;
     if (!line) fail('bad_request', 'no such line');
     if (line!.state !== 'locked' || src!.done[line!.payout]) fail('conflict', 'the line is no longer locked');
@@ -1312,6 +1475,7 @@ export class Machine {
       if (pp.payouts.every(p => p.pool)) { mine = null; funder = '*'; } else funder = pp.payer;
     } else {
       if (dst!.state !== 'locked') fail('conflict', 'the destination deal is closed');
+      if (dst!.standing) fail('conflict', STANDS);
       if (!termsOk(hashId({ plan: dst!.plan, keys: dst!.keys } as unknown as Json))) fail('forbidden', 'the destination deal is not the one named by the fact');
       // without a role — a deposit into payouts from anyone's deposits (a pooled deal): the right comes from the source deal's fact
       if (b.role === undefined) funder = '*';
@@ -1379,11 +1543,17 @@ export class Machine {
     if (!e) fail('not_found', 'no such shielded escrow');
     if (e!.state !== 'locked') fail('conflict', 'the deal is closed');
     if (typeof b.role !== 'string' || roleKeyOf(e!, b.role) !== tx.from) fail('forbidden', 'a deposit is made by the key of its role');
-    const { lines, min, cond } = this.lockLines(tx, id, e!, b.role as string, e!.lines, used => { if (!used.length) fail('bad_request', 'a deposit without lines'); });
+    if ((b as { appeal?: unknown }).appeal !== undefined) return this.appealP(tx, id, e!, b.role as string);
+    if (e!.standing) fail('conflict', STANDS);
+    let fee = false;
+    const { lines, min, cond } = this.lockLines(tx, id, e!, b.role as string, e!.lines, used => {
+      if (!used.length) fail('bad_request', 'a deposit without lines');
+      fee = !!e!.plan.draw?.appeal && used.some(i => e!.plan.payouts[i]?.to === e!.plan.draw!.role);
+    });
     const from = e!.lines.length;
     e!.lines.push(...lines);
     const hidden = unhex(cond) !== 0n;
-    e!.deposits.push({ role: b.role as string, amount: min, at: this.time, ...(hidden ? { cond } : {}) });
+    e!.deposits.push({ role: b.role as string, amount: min, at: this.time, ...(hidden ? { cond } : {}), ...(fee ? { fee: true as const } : {}) });
     // the proven lower bound of the deposit is visible to the parties: they check the deposited condition against it before acting (ADR 0083);
     // the hidden condition is a hash that the deposit provably meets (ADR 0087)
     this.changeP(e!, { kind: 'deposit', role: b.role as string, min, ...(hidden ? { cond } : {}), lines: this.linesView(e!, from) });
@@ -1404,6 +1574,9 @@ export class Machine {
     try { sig = fromB64u(f!.sig); } catch { fail('bad_request', 'sig'); }
     if (!verifyBytes(f!.party, sig, factSigningBytes(f!), { live: true, history: keyHistoryOf(this.s, f!.party) })) fail('bad_request', 'the fact\'s signature does not match');
     if (e!.facts.some(x => x.fact.sig === f!.sig)) return;
+    const draw = e!.plan.draw, ruling = f!.event === 'ruling' && f!.role === draw?.role, second = ruling && e!.standing?.by !== undefined;
+    if (e!.standing && !second) fail('conflict', STANDS);
+    if (second) e!.facts = e!.facts.filter(x => x.fact.sig !== e!.appeal!.ruling.fact.sig);       // the second ruling takes the place of the first one; it stays in appeal
     if (f!.event === 'ruling' && e!.facts.some(x => x.fact.event === 'ruling' && x.fact.role === f!.role)) fail('conflict', 'the case has already been ruled on: a second ruling is not allowed');
     if (namesAmount(e!.plan as unknown as EscrowPlan, f!) && e!.facts.some(x => x.fact.event === f!.event && x.fact.role === f!.role)) fail('conflict', 'the amount is already named by this fact: it cannot be named twice');
     const amt = amountFieldErrors(e!.plan as unknown as EscrowPlan, f!, isFieldHex);
@@ -1422,17 +1595,57 @@ export class Machine {
     e!.facts.push({ fact: f!, received_at: this.time });
     this.changeP(e!, { kind: 'fact', fact: f, openings: op });
     if (hide) this.hideLines(e!, hide.payouts, hide.commit, hide.until);
+    if (second) { e!.appeal!.outcome = 'ruled'; return this.stands(e!); }
+    if (ruling && draw?.appeal && !e!.appeal) {
+      e!.standing = { at: this.time, until: this.time + draw.appeal.ms };
+      this.changeP(e!, { kind: 'standing', until: e!.standing.until });
+      return;
+    }
     // the lot is drawn in the next block: whoever made this one already knows its random number
     if (e!.plan.draw && !e!.drawn && f!.event === e!.plan.dispute_event) e!.drawing = true;
     this.evaluateP(e!);
   }
 
   /** Fill the role of plan.draw by lot with the random number of this block, if the previous one asked for it (spec 12 §Drawing a role). */
+  /**
+   * An appeal (spec 12 §Appeal, ADR 0164): whoever appeals puts in the fee of one more arbiter in the same operation; the network draws it among the others.
+   * The fee is theirs to lose whatever the outcome: a delay is not free.
+   */
+  private appealP(tx: Tx, id: HashId, e: PEscrow, role: string) {
+    const d = e.plan.draw, st = e.standing;
+    if ((tx.body as { appeal?: unknown }).appeal !== true) fail('bad_request', 'appeal: true');
+    if (!d?.appeal || role === d.role) fail('forbidden', 'a ruling in this deal cannot be appealed');
+    if (!st || st.by !== undefined || st.until <= this.time) fail('conflict', 'there is no ruling that can be appealed now');
+    const at = e.plan.payouts.findIndex(p => p.to === d!.role), from = e.lines.length;
+    const { lines, min } = this.lockLines(tx, id, e, role, [], used => { if (used.length !== 1 || used[0] !== at) fail('bad_request', 'an appeal: one line, the fee of the arbiter'); }, true);
+    const paid = e.deposits.filter(x => x.fee).map(x => x.amount);
+    if (min < Math.max(1, paid.length ? Math.min(...paid) : 1)) fail('bad_request', 'an appeal costs no less than the first case');
+    e.lines.push(...lines.map(l => ({ ...l, appeal: true as const })));
+    e.appeal = { key: e.drawn!, ruling: e.facts.filter(x => x.fact.event === 'ruling' && x.fact.role === d!.role).at(-1)!, outcome: null };
+    delete e.drawn;
+    e.drawing = true;
+    e.standing = { at: st!.at, until: this.time + d!.appeal!.judge_ms, by: role };
+    this.changeP(e, { kind: 'appealed', role, key: e.appeal.key, until: e.standing.until, min, lines: this.linesView(e, from) });
+  }
+  /** The wait for an appeal, or for the ruling on it, is over: the ruling stands. The conditions are as at the moment of the first ruling: the wait changes nothing in the deal. */
+  private standP(e: PEscrow) {
+    const st = e.standing;
+    if (!st || st.until > this.time) return;
+    if (st.by !== undefined) { e.drawn = e.appeal!.key; e.appeal!.outcome = 'lapsed'; delete e.drawing; }
+    this.stands(e);
+  }
+  private stands(e: PEscrow) {
+    const at = e.standing!.at;
+    delete e.standing;
+    this.changeP(e, { kind: 'stands', outcome: e.appeal?.outcome ?? null, key: e.drawn! });
+    this.evaluateP(e, at);
+    this.evaluateP(e);
+  }
   private drawP(e: PEscrow) {
     if (!e.drawing) return;
     delete e.drawing;
     const { role, keys } = e.plan.draw!;
-    e.drawn = drawKey(keys, this.s.random, e.id);
+    e.drawn = drawKey(keys.filter(k => k !== e.appeal?.key), this.s.random, e.id);
     this.changeP(e, { kind: 'drawn', role, key: e.drawn });
   }
 
@@ -1516,7 +1729,7 @@ export class Machine {
     // the recipient of a payout to the drawn role is the seat, whose secret all the parties know: only the drawn one may take it
     const drawn = p.mode === 0 && e!.plan.draw?.role === e!.plan.payouts[line!.payout]!.to;
     if (p.drawn !== (drawn ? 1 : 0) || !isFieldHex(p.pay_seen) || !isFieldHex(p.rest_seen)) fail('bad_request', 'drawn, pay_seen, rest_seen');
-    if (drawn && tx.from !== e!.drawn) fail('forbidden', 'the payout of a role filled by lot is claimed with the drawn key');
+    if (drawn && tx.from !== (line!.appeal ? e!.drawn : e!.appeal?.key ?? e!.drawn)) fail('forbidden', 'the payout of a role filled by lot is claimed with the drawn key');
     if (!this.proofOk(id)) fail('bad_proof', 'the proof does not verify');
     this.poolAppend([], taxed ? [p.cm_pay, p.cm_rest, t.cm_tax as string] : [p.cm_pay, p.cm_rest], [...b.notes as NoteCipher[], ...(taxed ? [null] : [])], [drawn ? undefined : { v: p.pay_seen, line: line!.cm, side: 1, escrow: p.escrow, payout: p.index }, { v: p.rest_seen, line: line!.cm, side: 2, escrow: p.escrow, payout: p.index },
       ...(taxed ? [{ v: t.tax_seen as string, line: line!.cm, tax: b.sealed as string }] : [])]);
@@ -1526,6 +1739,28 @@ export class Machine {
     this.closeIfDone(e!);
   }
 
+  /** A change of a stake — to everybody it concerns. */
+  private tellStake(st: Stake) { this.emit({ kind: 'stake', id: st.id, state: st.state, to: [...new Set([st.party, st.beneficiary, ...(st.terms?.judges ?? []), ...(st.accused ? [st.accused.to] : [])])] }); }
+  private endAccusation(st: Stake, outcome: 'taken' | 'dismissed' | 'lapsed') {
+    const a = st.accused!;
+    delete st.accused;
+    st.last = { id: a.id, outcome, at: this.time };
+    if (outcome === 'taken') {
+      const amount = Math.min(a.amount, st.amount);
+      this.move(null, a.to, amount, st.currency);
+      st.amount -= amount; st.taken = (st.taken ?? 0) + amount;
+      if (!st.amount) st.state = 'slashed';
+    }
+    this.tellStake(st);
+    this.returnStake(st);
+  }
+  /** The time from asking for the return is over and nobody is accusing: the rest goes back. */
+  private returnStake(st: Stake) {
+    if (st.state !== 'locked' || st.accused || st.leaving === undefined || st.leaving > this.time) return;
+    st.state = 'released';
+    this.move(null, st.party, st.amount, st.currency);
+    this.tellStake(st);
+  }
   private closeIfDone(e: PEscrow) {
     if (e.state !== 'locked' || !e.lines.every(l => l.state === 'claimed') || e.plan.payouts.some((_, i) => !e.done[i])) return;
     e.state = 'closed';
@@ -1537,12 +1772,12 @@ export class Machine {
     e.closure = { v: 1, chain: this.s.ledger, agreement: e.id, keys: activeKeys(e), refunded: Object.values(e.done).every(x => x === 'refunded'),
       disputed: has(e.plan.dispute_event), ruled: !!ruling, settled_by_agreement: !!e.plan.settlement_event && settlers.size >= 2,
       forfeit: Array.isArray(forfeit) ? forfeit.filter((x): x is string => typeof x === 'string') : [],
-      ...(Array.isArray(unpaid) && unpaid.length ? { unpaid: unpaid.filter((x): x is string => typeof x === 'string') } : {}), closed_at: this.time } as unknown as Json;
+      ...(Array.isArray(unpaid) && unpaid.length ? { unpaid: unpaid.filter((x): x is string => typeof x === 'string') } : {}), ...(e.appeal?.outcome === 'ruled' ? { appealed: e.appeal.key } : {}), closed_at: this.time } as unknown as Json;
     this.changeP(e, { kind: 'closed', closure: e.closure });
   }
 
   private linesView(e: PEscrow, from: number) {
-    return e.lines.slice(from).map((l, k) => ({ index: from + k, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening, ...(l.copy ? { copy: l.copy } : {}) }));
+    return e.lines.slice(from).map((l, k) => ({ index: from + k, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening, ...(l.copy ? { copy: l.copy } : {}), ...(l.appeal ? { appeal: true } : {}) }));
   }
 
   private mark(e: PEscrow, l: PLine, mode: 0 | 1, src = hex(0n)) {
@@ -1857,9 +2092,9 @@ export class Machine {
     return out;
   }
 
-  evaluateP(e: PEscrow) {
-    if (e.state !== 'locked') return;
-    const now = this.time, deps = e.deposits.map(d => ({ role: d.role, amount: d.amount, ...(d.cond ? { cond: d.cond } : {}) })), groups = this.groupsFor(e);
+  evaluateP(e: PEscrow, now = this.time) {
+    if (e.state !== 'locked' || e.standing) return;
+    const deps = e.deposits.map(d => ({ role: d.role, amount: d.amount, ...(d.cond ? { cond: d.cond } : {}) })), groups = this.groupsFor(e);
     if (!Object.values(e.done).includes('released') && evalCond(e.plan.refund_all, e.facts, e.funded_at, now, deps, groups, this.posted)) {
       e.plan.payouts.forEach((_, i) => { if (!e.done[i]) e.done[i] = 'refunded'; });
     } else {
@@ -1873,7 +2108,7 @@ export class Machine {
     e.plan.payouts.forEach((po, i) => {
       const d = e.done[i];
       if (!d) return;
-      const mine = e.lines.filter(l => l.payout === i);
+      const mine = e.lines.filter(l => l.payout === i && !l.appeal);
       const open = mine.filter(l => l.state === 'locked');
       if (!open.length) return;
       // a pooled payout: all lines go to the recipient
@@ -1884,6 +2119,8 @@ export class Machine {
         for (const l of open) if (l !== payer) this.mark(e, l, 1);
       } else for (const l of open) this.mark(e, l, 1);
     });
+    // the fee of the appeal goes to whoever has judged it, otherwise back to whoever has appealed
+    if (e.appeal) for (const l of e.lines) if (l.appeal && l.state === 'locked') this.mark(e, l, e.appeal.outcome === 'ruled' ? 0 : 1);
     this.closeIfDone(e);
   }
 
@@ -2084,6 +2321,7 @@ export function nextDeadline(s: State): number | null {
   for (const b of Object.values(s.ballots ?? {})) if (!b.closed) { consider(b.close_at); if (b.hidden?.reveal_until) consider(b.hidden.reveal_until); }
   for (const m of Object.values(s.motions ?? {})) if (m.state === 'open') consider(m.close_at);
   for (const w of Object.values(s.wills ?? {})) if (w.state === 'due') consider(w.at!);
+  for (const st of Object.values(s.stakes)) if (st.state === 'locked') { if (st.accused) { consider(st.accused.answer_until); consider(st.accused.decide_until); } if (st.leaving !== undefined) consider(st.leaving); }
   for (const e of Object.values(s.escrows)) {
     if (e.state !== 'locked') continue;
     if (Object.keys(e.paid).length === 0) visit(e.plan.refund_all, e);
@@ -2092,6 +2330,7 @@ export function nextDeadline(s: State): number | null {
   for (const e of Object.values(s.pescrows)) {
     if (e.state !== 'locked') continue;
     if (e.drawing) consider(s.time + 1);     // a lot waits for the next block
+    if (e.standing) { consider(e.standing.until); continue; }
     if (!Object.values(e.done).includes('released')) visit(e.plan.refund_all, e as unknown as Escrow);
     e.plan.payouts.forEach((po, i) => { if (!e.done[i]) { visit(po.release, e as unknown as Escrow); if (po.cancel) visit(po.cancel, e as unknown as Escrow); } });
   }

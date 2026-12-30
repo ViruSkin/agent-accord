@@ -17,7 +17,7 @@ import {
 
 import { payFromAccount, cashOut, fundFromAccount, type IssuerRef } from '../../accord-issuer/src/index.ts';
 import { DealsOnBehalf } from './on-behalf.ts';
-import { Whereabouts, ClaimsAgainstUs, isClaim, type ClaimTerms, Party, seatOf, drawnArbiter, disputeWithDrawn, showArbiter, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, revokes, passportLeaf, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { Whereabouts, ClaimsAgainstUs, isClaim, type ClaimTerms, Party, seatOf, drawnArbiter, appealRuling, disputeWithDrawn, showArbiter, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, revokes, passportLeaf, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type LineTo, type ShieldedAddress, type VoteProxy } from '../../accord-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
 import { DocumentWallet } from './documents.ts';
@@ -497,7 +497,7 @@ export class Agent {
 
   // ---------- secret ballot (ADR 0100) ----------
 
-  /** Add own passport to the network's anonymous list: voting is impossible without it. Repeating is harmless. */
+  /** Add own passport to the network's anonymous list and ourselves to its roll of people (ADR 0163): there is no voting without it. Only the person's anchor and the limit are shown. Repeating is harmless. */
   async enrollPassport(): Promise<void> {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
     if (this.party.wallet.anonymous) return;
@@ -521,7 +521,7 @@ export class Agent {
    * Open a ballot: question, options, deadline. Returns the id, which is sent out to the voters. revealMs — the votes are hidden until the deadline and are
    * revealed for that long (ADR 0161). circle — only these passports vote (ADR 0162): we check each against our trust and by fits (what the claims must say).
    */
-  async openBallot(o: { title: string; options: string[]; closeAt: number; revealMs?: number; circle?: { cards: PresentationBody[]; fits: (claims: Record<string, Json>) => boolean } }): Promise<string> {
+  async openBallot(o: { title: string; options: string[]; closeAt: number; revealMs?: number; circle?: { cards: PresentationBody[]; fits: (claims: Record<string, Json>) => boolean }; /** Securities vote, one unit — one vote (ADR 0166). */ asset?: string }): Promise<string> {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
     let voters: string[] | undefined;
     if (o.circle) {
@@ -531,12 +531,12 @@ export class Agent {
         if (!v.ok) throw new Error(`voter ${i + 1}: ${v.errors.join('; ')}`);
         if (v.credential.kind !== 'person' || !o.circle!.fits(v.claims)) throw new Error(`voter ${i + 1} is not of this circle`);
         const leaf = await passportLeaf(client, v.credential);
-        if (!leaf) throw new Error(`voter ${i + 1}: the passport is not in the network's list`);
+        if (!leaf) throw new Error(`voter ${i + 1}: the person is not on the network's roll`);
         return leaf;
       })))].sort();          // the order says nothing about who came first
     }
     const ballot = hashId({ ballot: crypto.randomUUID() } as unknown as Json);
-    const r = await this.party.client.send('vote.open', { ballot, title: o.title, options: o.options, close_at: o.closeAt, ...(o.revealMs ? { hidden: { reveal_ms: o.revealMs } } : {}), ...(voters ? { voters } : {}) });
+    const r = await this.party.client.send('vote.open', { ballot, title: o.title, options: o.options, close_at: o.closeAt, ...(o.revealMs ? { hidden: { reveal_ms: o.revealMs } } : {}), ...(voters ? { voters } : {}), ...(o.asset ? { asset: o.asset } : {}) });
     if (!r.ok) throw new Error(`the ballot was not opened: ${r.error}`);
     return ballot;
   }
@@ -546,11 +546,18 @@ export class Agent {
     await this.enrollPassport();
     return this.party.vote(ballot, choice);
   }
+  private get voting(): Party { if (!this.party) throw new Error('the agent is not connected to the Accord Network'); return this.party; }
+  /** Vote with securities: units of them stand still until the end of the ballot (ADR 0166). */
+  voteShares(ballot: string, choice: number, units: number) { return this.voting.voteShares(ballot, choice, units); }
+  /** A vote given to somebody else (ADR 0166): they make a key for us (from — any name they know us by), we give the vote to it, they vote. units — of securities, if those vote. */
+  voteKey(ballot: string, from: string): Did { return this.voting.voteKey(ballot, from); }
+  giveVote(ballot: string, to: Did, units?: number): Promise<VoteProxy> { return units === undefined ? this.voting.giveVote(ballot, to) : this.voting.giveShares(ballot, to, units); }
+  voteFor(from: string, given: VoteProxy, choice: number) { return this.voting.voteFor(from, given, choice); }
   /** The ballot: question, options, votes, whether it is closed (a single request). unrevealed — how many hidden votes are not known yet (or, when closed, never will be). circle — how many may vote. */
-  async ballot(ballot: string): Promise<{ title: string; options: string[]; tally: number[]; closed: boolean; close_at: number; voted: number; hidden: boolean; unrevealed: number; circle: number | null } | null> {
+  async ballot(ballot: string): Promise<{ title: string; options: string[]; tally: number[]; closed: boolean; close_at: number; voted: number; hidden: boolean; unrevealed: number; circle: number | null; /** Which securities vote; null — people do. */ asset: string | null } | null> {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
     const b = await this.party.ballot(ballot);
-    return b && { title: b.title, options: b.options, tally: b.tally, closed: b.closed, close_at: b.close_at, voted: Object.keys(b.nfs).length, hidden: !!b.hidden, unrevealed: b.hidden?.left ?? 0, circle: b.circle?.size ?? null };
+    return b && { title: b.title, options: b.options, tally: b.tally, closed: b.closed, close_at: b.close_at, voted: Object.keys(b.nfs).length, hidden: !!b.hidden, unrevealed: b.hidden?.left ?? 0, circle: b.circle?.size ?? null, asset: b.asset ?? null };
   }
   /** Ballot result — at the moment it is final, by a network event. */
   onBallotClosed(fn: (e: { ballot: string; title: string; options: string[]; tally: number[]; unrevealed: number }) => void): () => void {
@@ -631,6 +638,11 @@ export class Agent {
   /** The arbiter the network has drawn (waits for the lot after the dispute). */
   drawnArbiter(id: string): Promise<ArbiterCandidate> { if (!this.party) throw new Error('the agent is not connected to the Accord Network'); return drawnArbiter(this.party, this.agreementOf(id).offer, d => this.arbiterUrl(d)); }
   /** Hand our dispute to the drawn arbiter; the fact of the dispute is already on the network. */
+  /** Appeal the ruling in our deal while it waits (spec 06 §Appeal, ADR 0164): another arbiter, whose fee we pay. After somebody else's appeal hand it the case with openDispute. */
+  appeal(id: string, reason: string, data: Json = null): Promise<ArbiterCase> {
+    if (!this.party) throw new Error('the agent is not connected to the Accord Network');
+    return appealRuling(this.party, this.keys, this.agreementOf(id), reason, data, this.channel, d => this.arbiterUrl(d), this.acting(id as HashId));
+  }
   openDispute(id: string, reason: string, data: Json = null): Promise<ArbiterCase> {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
     return disputeWithDrawn(this.party, this.keys, this.agreementOf(id), reason, data, this.channel, d => this.arbiterUrl(d), this.acting(id as HashId));

@@ -2,6 +2,8 @@
 import { closeOnSilence, reconnectPause, anchorRotations, canonicalString, useTag, holdingTag, statusTag, type Anchored, type AuditTag, type Did, type HashId, type Json, type KeyPair, type UnsignedDocument } from 'accord-core';
 import { signTx, txId, type Tx, type TxType } from './tx.ts';
 import { signWatch } from './node.ts';
+import { MemberTree } from './members.ts';
+import { hex, unhex } from './zk.ts';
 import { blockId, commitOk, type Block, type BlockHeader, type Commit } from './block.ts';
 import { verifyStateProof, type StateKey, type StateProof } from './merkle.ts';
 import type { AccountView } from './views.ts';
@@ -67,14 +69,29 @@ export async function revokes(src: ChainSource, e: { kind?: unknown; state?: unk
   return doc.sigs.some(s => s.by === e.by) || (await courtsOf(src, doc)).includes(e.by as Did);
 }
 /**
- * The leaf of a passport in the network's list, by which its holder is let into a ballot for a circle (ADR 0162). null — the holder has not enrolled it, or it is no longer valid.
+ * The leaf of a passport's holder on the network's roll of people, by which they are let into a ballot for a circle (ADR 0162, 0163). null — the holder has not
+ * enrolled it, it does not say which person it is about, is no longer valid, or the person's new secret does not count yet.
  * Only the holder could have enrolled it: the leaf needs no proof from them.
  */
 export async function passportLeaf(src: ChainSource, passport: { issuer: Did; id: string }): Promise<string | null> {
-  const en = await read(src, ['enrolled', `${passport.issuer}#${passport.id}`]) as { index: number } | null;
-  if (!en) return null;
-  const leaf = await read(src, ['member', en.index]) as string | null;
-  return leaf && BigInt(leaf) !== 0n ? leaf : null;
+  const key = `${passport.issuer}#${passport.id}`, en = await read(src, ['enrolled', key]) as { person?: string } | null;
+  const p = en?.person === undefined ? null : await read(src, ['person', en.person]) as { key: string | null; index: number | null } | null;
+  if (!p || p.key !== key || p.index === null) return null;
+  return await read(src, ['voter', p.index]) as string | null;
+}
+/**
+ * The network's roll of people: as it is now or as it was when a ballot was opened. The whole of it is read, so the node does not learn which leaf is ours;
+ * the root is checked: a list made for us alone would mark our proof.
+ */
+export async function rollOf(client: Pick<ChainClient, 'proven' | 'url'>, ballot?: string): Promise<string[]> {
+  const u = new URL('/roll', client.url);
+  if (ballot !== undefined) u.searchParams.set('ballot', ballot);
+  const r = await fetch(u, { signal: AbortSignal.timeout(30_000) });
+  if (!r.ok) throw new Error(((await r.json().catch(() => null)) as { error?: string } | null)?.error ?? `the node did not give the roll of people: ${r.status}`);
+  const leaves = await r.json() as string[], root = hex(MemberTree.of(leaves.map(unhex)).root);
+  const now = await client.proven(ballot === undefined ? ['people'] : ['ballot', ballot]) as { root?: string; roots?: string[]; roll?: { root: string } } | null;
+  if (ballot === undefined ? now !== null && now.root !== root && !now.roots?.includes(root) : now?.roll?.root !== root) throw new Error('the node gave a roll of people that is not the network\'s');
+  return leaves;
 }
 /** The body of a document.revoke operation. */
 export const documentRevokeBody = (doc: UnsignedDocument): Json => ({ tag: statusTag(doc) });

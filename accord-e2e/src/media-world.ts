@@ -15,14 +15,14 @@ export interface MediaWorld extends World {
   day_ms: number; mediaIndexer: { ix: Indexer; url: string };
   svc: Record<'video' | 'music' | 'channel', { s: MediaService; org: Org; ref: { did: Did; url: string } }>;
   /** passport — a person with a passport (needed to sign a power of attorney). */
-  person(name: string, funds: number, o?: { passport?: boolean }): Promise<Agent>;
+  person(name: string, funds: number, o?: { passport?: boolean; document?: string }): Promise<Agent>;
 }
 
 export async function startMediaWorld(o: { dir: string; day_ms?: number; tune?: (k: string, f: MediaFile) => void }): Promise<MediaWorld> {
   const day_ms = o.day_ms ?? 2000;
   const w = await startWorld({ dir: o.dir, policy: { confirm_ms: 2000, handover_ms: 8000 } });
   const stops: Stoppable[] = [], agents: Agent[] = [];
-  await w.accreditChain(w.verifier.did, ['verifier']);
+  await w.accreditChain(w.verifier.did, ['verifier', 'people']);
   const schema = JSON.parse(readFileSync(join(REPO('accord-indexer'), 'examples/media-indexer/schema.json'), 'utf8')) as Json;
   const ix = await Indexer.init(join(o.dir, 'media-indexer'), [schema as never], { accreditors: { [w.accreditor.did]: w.accreditorUrl }, required_claims: ['organization', 'legal_name'], chains: w.trustedChains });
   const is = await ixServe(ix, 0); stops.push(is);
@@ -41,10 +41,10 @@ export async function startMediaWorld(o: { dir: string; day_ms?: number; tune?: 
   }
   const stop = w.stop;
   return Object.assign(w, { day_ms, mediaIndexer: { ix, url: url(is) }, svc,
-    async person(name: string, funds: number, po: { passport?: boolean } = {}) {
+    async person(name: string, funds: number, po: { passport?: boolean; document?: string } = {}) {
       const a = await Agent.init(join(o.dir, `person-${name}`));
       if (po.passport) {
-        await a.applyCredential(w.verifier.did, w.verifierUrl, { name, birth_date: '1950-03-08' });
+        await a.applyCredential(w.verifier.did, w.verifierUrl, { name, birth_date: '1950-03-08', document: { country: 'TH', number: po.document ?? `person-${name}` } });
         const decision = a.awaitCredential();
         await w.verifier.approve(w.verifier.applications().find(x => x.subject === a.did && x.status === 'pending')!.id);     // people may come at the same time
         await decision;

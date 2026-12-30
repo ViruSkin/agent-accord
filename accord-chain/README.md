@@ -160,9 +160,9 @@ Zero-knowledge proofs: a circuit in Noir, UltraHonk proofs (Barretenberg, WASM).
   one `/closed?ids=` request (the `closed` event in `replay`).
 
 ## Person tag (`circuits/person`, ADR 0060)
-The same list as for the anonymous sender, but the tag is `H(secret, scope)` without a number: one passport — one tag
+The network's roll of people (ADR 0163): one entry for a person, however many passports they have. The tag is `H(secret, scope)` without a number: one person — one tag
 in a scope. This is how a review carries a person's vote about a participant (`review-person.ts`,
-`wallet.personProof`): a passport has no second vote about the same participant.
+`wallet.personProof`): a person has no second vote about the same participant.
 
 ## Hidden review (the same `person` circuit, ADR 0064)
 Having closed a deal, a party adds a ticket with `review.ticket` (`party.ticket`): a leaf `H(H(secret), 0)` in the tree

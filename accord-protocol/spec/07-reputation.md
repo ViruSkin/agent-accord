@@ -5,10 +5,11 @@ How participants form an opinion of each other without a central rating.
 
 ## Closure certificate (v1, Accord Network)
 When a deal's shielded escrow closes (section 05), a closure appears in the network state:
-`{ v: 1, chain, agreement, keys, refunded, disputed, ruled, settled_by_agreement, forfeit, closed_at }`.
+`{ v: 1, chain, agreement, keys, refunded, disputed, ruled, settled_by_agreement, forfeit, appealed?, closed_at }`.
 - `keys` — the **one-time role keys** of this deal, not the parties' dids.
 - **There are no amounts, prices, goods or address in the certificate.** It proves that the deal took place and how it
   ended.
+- `appealed` — the key of the arbiter whose ruling was replaced on appeal (section 06 §Appeal); absent if there was no appeal or the first ruling stands.
 - `disputed`, `settled_by_agreement` — by the events from the plan (`dispute_event`, `settlement_event`).
 - `ruled` — whether there was an arbiter's ruling. `forfeit` — the roles that lost the dispute: their deposit went to
   the arbiter's fee.
@@ -52,16 +53,16 @@ Whom to trust is up to each: a list `{ chain, validators }`.
   - One vote per party to the deal: a named and an anonymous review of one role about the same participant count as one,
     the latest is in force (`created_at`).
 - **Person's vote.** A review MAY carry `person = { proof, inputs, members }` — a person tag: a proof under the
-  `person` circuit (section 12 §Person tag, ADR 0060) that the author's passport is on the network's membership list
-  (the same one as for an anonymous sender).
+  `person` circuit (section 12 §Person tag, ADR 0060) that the author is on the network's roll of people
+  (section 12 §Roll of people).
   - `inputs.scope` = 2^40 + (the first 5 bytes of SHA-256(`"accord/review-person/v1\n"` ‖ subject) as a BE number) mod
     2^40 — the participant's scope; `inputs.nf` = H([secret, scope], PERSON) — the **person tag** for this participant.
-    There is no counter: one passport gives exactly one tag per participant;
+    There is no counter: one person has exactly one tag per participant;
   - `inputs.msg` = the field from JCS(`{ v: 2, kind: "review-person", agreement, subject, role, by }`), where `by` is
     the author's role (`author_proof.role`): the tag cannot be moved to another review, including a review by the other
     party to the same deal;
-  - `members` — `{ block, commit, proof }` from a network node (`/proof?key=["members"]`): the block header is signed by
-    a quorum of the trusted validators of this certificate's network, the `members` leaf matches the state root and
+  - `members` — `{ block, commit, proof }` from a network node (`/proof?key=["people"]`): the block header is signed by
+    a quorum of the trusted validators of this certificate's network, the `people` leaf matches the state root and
     names `inputs.root` (the current one or one of those in force). The block MUST be no earlier than the closing of the
     deal (`block.time ≥ closure.closed_at`): a passport revoked before the closing gives no vote under a former root.
   - Calculation: one person has **one vote** on a given participant — their latest review, however many deals there were

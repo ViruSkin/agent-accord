@@ -155,6 +155,56 @@ describe('escrow by the network clock', () => {
   });
 });
 
+describe('a stake under judges (spec 12 §Judged stake, ADR 0165)', () => {
+  const owner = generateKeyPair(), acc = generateKeyPair(), judges = [generateKeyPair(), generateKeyPair(), generateKeyPair()], victim = generateKeyPair();
+  const terms = { judges: judges.map(j => j.did), need: 2, answer_ms: 3_600_000, decide_ms: 3_600_000, hold_ms: 20_000_000 };
+  const lock = (over: object = {}, purpose = 'arbiter accreditation') => run(owner, 'stake.lock', { currency: 'THB', amount: 1_000_00, beneficiary: acc.did, purpose, terms: { ...terms, ...over } }, 60_000);
+  const mine = () => Object.values(s.stakes).filter(x => x.party === owner.did).at(-1)!;
+  const accuse = (k: KeyPair, amount = 400_00) => run(k, 'stake.accuse', { id: mine().id, amount, to: victim.did, reason: 'ruled for a relative' }, 60_000);
+  const vote = (k: KeyPair, guilty: boolean, dt = 60_000) => run(k, 'stake.vote', { id: mine().id, accusation: mine().accused?.id ?? 'x', guilty }, dt);
+
+  test('the beneficiary alone takes nothing; two judges of three do, after the answer; the money goes to the victim', () => {
+    expect(run(W.verifier, 'reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000_00, until: now + 1e9 }).ok).toBe(true);
+    expect(run(W.issuerA, 'issue', { to: owner.did, currency: 'THB', amount: 5_000_00 }).ok).toBe(true);
+    for (const bad of [{ need: 1 }, { need: 4 }, { judges: [] }, { judges: [owner.did, judges[0]!.did] }, { judges: [acc.did] }, { hold_ms: 0 }]) expect(lock(bad).code).toBe('bad_request');
+    expect(lock().ok).toBe(true);
+    expect(run(acc, 'stake.resolve', { id: mine().id, action: 'slash' }, 60_000).code).toBe('forbidden');
+    expect(accuse(victim).code).toBe('forbidden');
+    expect(accuse(acc).ok).toBe(true);
+    expect(accuse(judges[0]!).code).toBe('conflict');
+    expect(vote(judges[0]!, true).code).toBe('conflict');                  // the accused may still answer
+    expect(run(owner, 'stake.answer', { id: mine().id, accusation: mine().accused!.id, text: 'he is no relative' }, 60_000).ok).toBe(true);
+    expect(vote(judges[0]!, true).ok).toBe(true);
+    expect(vote(judges[0]!, true).code).toBe('conflict');
+    expect(vote(acc, true).code).toBe('forbidden');
+    expect(bal(victim)).toBe(0);
+    expect(vote(judges[2]!, true).ok).toBe(true);
+    expect(bal(victim)).toBe(400_00);
+    expect(mine()).toMatchObject({ state: 'locked', amount: 600_00, taken: 400_00, last: { outcome: 'taken' } });
+  });
+
+  test('the return waits for its time and for the accusation; silence of the judges and an acquittal take nothing', () => {
+    expect(run(owner, 'stake.resolve', { id: mine().id, action: 'release' }, 60_000).ok).toBe(true);
+    const back = mine().leaving!, had = bal(owner);
+    expect(accuse(judges[1]!, 9_999_00).ok).toBe(true);
+    expect(mine().accused!.amount).toBe(600_00);
+    now = mine().accused!.answer_until;
+    expect(nextDeadline(s)).toBeLessThanOrEqual(mine().accused!.decide_until);
+    expect(vote(judges[0]!, false).ok).toBe(true);
+    expect(vote(judges[1]!, false).ok).toBe(true);
+    expect(mine().last!.outcome).toBe('dismissed');
+    now = back - 60_000 - 5_000;
+    expect(accuse(acc).ok).toBe(true);
+    const until = mine().accused!.decide_until;
+    expect(until).toBeGreaterThan(back);
+    new Machine(s, back).begin();
+    expect(mine().state).toBe('locked');
+    new Machine(s, until).begin(); now = until; s.time = until;
+    expect(mine()).toMatchObject({ state: 'released', last: { outcome: 'lapsed' } });
+    expect(bal(owner)).toBe(had + 600_00);
+  });
+});
+
 describe('validator equivocation', () => {
   test('a proof from anyone: the role is removed, the stake goes to the accreditor; a forgery and a repeat do not pass', () => {
     const v = W.nodes[1]!, witness = generateKeyPair();

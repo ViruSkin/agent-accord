@@ -153,7 +153,7 @@ export interface AccreditationBody {
   kinds: CredentialKind[];
   valid_from: string;
   valid_until: string;
-  deposit: Json;          // a description for now; locking — in the Accord Network later
+  deposit: Json;          // the stake in the Accord Network (spec 09 §Stake); null — none
   [k: string]: Json;
 }
 export interface AccreditationRevokeBody { accreditation: RecordId; since: string; reason: string; [k: string]: Json }

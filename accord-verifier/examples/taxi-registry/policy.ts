@@ -25,7 +25,7 @@ export function taxiRegistryPolicy(): VerifierPolicy {
       if (kind === 'person') {
         const d = c.document as Doc;
         // taxi permit — if a driving license was presented; the numbers themselves do not go into the passport
-        return { anchor: await ctx.anchor('taxi', d.country, d.number), ...(typeof c.driver_license === 'string' ? { taxi_driver: true } : {}) };
+        return { anchor: await ctx.anchor('taxi', d.country, d.number), anchor_network: await ctx.anchor('network', d.country, d.number), ...(typeof c.driver_license === 'string' ? { taxi_driver: true } : {}) };
       }
       const out: Record<string, Json> = { plate: c.plate!, model: c.model!, color: c.color!, taxi_permit: true, inspection_until: c.inspection_until!,
         anchor: await ctx.anchor('taxi-vehicle', String(c.country), String(c.vin)) };

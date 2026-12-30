@@ -8,7 +8,7 @@ import {
   type Did, type Json, type HashId, type DealBehavior, type MessageHandler,
 } from 'accord-core';
 import type { Indexer } from '../../src/index.ts';
-import { checkLot, disputeWithDrawn, seatOf, type Party, type DealEvent } from '../../../accord-chain/src/index.ts';
+import { checkLot, disputeWithDrawn, rulingInForce, seatOf, type Party, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { BOND_PROFILE, BOND_PAYOUT, MT_BOND_COMPLAINT, MT_BOND_COMPLAINT_OK, bondPlan, type BondRules, type BondQuoteTerms, type Complaint } from '../../../accord-agent/examples/bond/profile.ts';
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -94,9 +94,8 @@ export class BondDesk {
   }
 
   private onEscrow(e: DealEvent) {
-    if (e.kind !== 'fact') return;
-    const f = e.change.fact as { event?: string; data?: { forfeit?: string[] } } | undefined;
-    if (f?.event !== 'ruling' || !this.deals.deal(e.escrow as HashId)) return;
+    const f = rulingInForce(e, this.party.deal(e.escrow)) as { data?: { forfeit?: string[] } } | null;
+    if (!f || !this.deals.deal(e.escrow as HashId)) return;
     const lost = Array.isArray(f.data?.forfeit) && f.data!.forfeit.includes('author');
     if (lost && !this.isForfeited(e.escrow)) this.write('forfeited', [...this.forfeited(), e.escrow]);
     const c = this.complaints().find(x => x.bond === e.escrow && x.status === 'disputed') ?? null;

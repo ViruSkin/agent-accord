@@ -2,6 +2,7 @@
 // facts with hidden amounts. "Claimed by whoever is entitled": as soon as the network has marked a line
 // "to be paid out" (we are the recipient) or "to be refunded" (we put it in), the party claims it itself.
 // ADR 0009 item 21, ADR 0010.
+import { HOLDER_ROLE, shareTag, signShareProxy, votePlan, type VoteProxy } from './ballot.ts';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hmac } from '@noble/hashes/hmac.js';
@@ -21,10 +22,12 @@ import type { Ballot, LineState, PEscrow, PoolOutput, PlanPublic, TaxRate } from
 export interface DealLine { index: number; payout: number; funder: string; cm: string; state: LineState; src_cm: string; opening: LineOpening | null;
   /** The line is not what the agreement says (another currency or payout): it is not a payment under this deal, whatever its amount. */
   wrong?: string | undefined;
+  /** The fee for the appeal (ADR 0164). */ appeal?: true;
   /** The line has left by a hidden move (ADR 0095): the leaf in the note tree, its number, deadline, destination (commit). */
   hidden?: { leaf: string; pool_index: number; until: number; commit: string } }
 export interface DealView { id: string; plan: PlanPublic; keys: Record<string, Did>; lines: DealLine[]; facts: Fact[]; closed: boolean; closure: Json | null;
-  /** The key drawn for the role of plan.draw (ADR 0122). */ drawn?: Did; /** The roles' deposits: the lower bound of the amount proven to the network (the amount itself is hidden). */ deposits?: { role: string; min: number }[]; /** The time of the lock (the plan's deadlines are counted from it). */ funded_at?: number }
+  /** The key drawn for the role of plan.draw (ADR 0122). */ drawn?: Did; /** Whose ruling has been appealed (ADR 0164). */ former?: Did;
+  /** The ruling waits for an appeal until this time, or the appeal is being judged (by — the role that has appealed): the deal stands still. */ standing?: { until: number; by?: string }; /** The roles' deposits: the lower bound of the amount proven to the network (the amount itself is hidden). */ deposits?: { role: string; min: number }[]; /** The time of the lock (the plan's deadlines are counted from it). */ funded_at?: number }
 /** A deal event for the party's application: a change on the network and, if it is about a line, the line itself. */
 export interface DealEvent { escrow: string; kind: string; change: Record<string, Json>; line?: DealLine;
   /** For a fact: no such fact (event and role) has been in this deal before. The network accepts any event name from any role, also again. */
@@ -36,6 +39,17 @@ export interface DealEvent { escrow: string; kind: string; change: Record<string
 export function factBy(e: DealEvent, event: string, role: string | readonly string[]): Fact | null {
   const f = e.kind === 'fact' ? e.change.fact as unknown as Fact : null;
   return f && e.first && f.event === event && (typeof role === 'string' ? f.role === role : role.includes(f.role)) ? f : null;
+}
+
+/**
+ * The ruling of the drawn arbiter once it is in force: at once, or, where a ruling can be appealed (ADR 0164), when the deal no longer stands still. Whoever acts
+ * on a ruling beyond the deal itself MUST wait for this and not for the fact alone.
+ */
+export function rulingInForce(e: DealEvent, d: DealView | undefined): Fact | null {
+  const role = d?.plan.draw?.role;
+  if (!d || role === undefined) return null;
+  if (!d.plan.draw!.appeal) return factBy(e, 'ruling', role);
+  return e.kind === 'stands' ? d.facts.filter(f => f.event === 'ruling' && f.role === role).at(-1) ?? null : null;
 }
 
 const ZERO = hex(0n);
@@ -63,6 +77,8 @@ interface Saved { keys: Record<string, string>; bind: Record<string, string>;
   seats?: Record<string, string>;
   /** Our hidden votes, to be revealed at the deadline (ADR 0161): ballot → the openings; which of them the network took is seen by the commitment. */
   votes?: Record<string, { nf: string; choice: number; salt: string }[]>;
+  /** Securities we have locked to vote with (ADR 0166): ballot → the deals; done — our own vote with them has been cast. */
+  shares?: Record<string, { deal: string; min: number; salt: string; done?: boolean }[]>;
   /** Joint purses we are a member of: id → the members' common secret and the reference of our voting key. */
   purses?: Record<string, { secret: string; ref: string }>;
   /** We are a treasury for these currencies: taxes withheld in deals are sealed for our wallet (ADR 0134). */
@@ -182,9 +198,12 @@ export class Party {
   /** An open deal as the network has it — as the events that led to it. */
   private load(s: PEscrow) { for (const ch of this.eventsOf(s)) this.enqueue(s.id, ch); }
   private eventsOf(s: PEscrow): Record<string, Json>[] {
-    return [{ kind: 'opened', plan: s.plan as never, keys: s.keys, funded_at: s.funded_at, lines: s.lines.map((l, index) => ({ index, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening, ...(l.copy ? { copy: l.copy } : {}) })) as never },
+    return [{ kind: 'opened', plan: s.plan as never, keys: s.keys, funded_at: s.funded_at, lines: s.lines.map((l, index) => ({ index, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening, ...(l.copy ? { copy: l.copy } : {}), ...(l.appeal ? { appeal: true } : {}) })) as never },
+      ...(s.appeal ? [{ kind: 'fact', fact: s.appeal.ruling.fact as never, openings: {} }, { kind: 'appealed', key: s.appeal.key, ...(s.standing ? { role: s.standing.by as never, until: s.standing.until } : {}), lines: [] } as unknown as Record<string, Json>] : []),
       ...s.facts.map(f => ({ kind: 'fact', fact: f.fact as never, openings: {} })),
       ...(s.drawn ? [{ kind: 'drawn', role: s.plan.draw!.role, key: s.drawn }] : []),
+      ...(s.standing && !s.appeal ? [{ kind: 'standing', until: s.standing.until }] : []),
+      ...(s.drawn && s.plan.draw?.appeal && !s.standing && s.facts.some(f => f.fact.event === 'ruling' && f.fact.role === s.plan.draw!.role) ? [{ kind: 'stands', outcome: s.appeal?.outcome ?? null, key: s.drawn }] : []),
       ...s.deposits.map(d => ({ kind: 'deposit', role: d.role, min: d.amount, lines: [] })),
       ...s.lines.flatMap((l, index) => l.state !== 'locked' ? [{ kind: l.state as string, index, cm: l.cm, src_cm: l.src_cm }] : [])];
   }
@@ -281,8 +300,9 @@ export class Party {
     this.seats.set(escrow, { keys: keyPairFromSeed(secret), wallet: w });
   }
   /** The key drawn for a role: at once if it is known, otherwise when the network draws it (a one-shot limit on waiting). */
-  drawn(escrow: string, role: string, ms = 60_000): Promise<Did> {
-    const now = () => { const d = this.deals.get(escrow); return d?.plan.draw?.role === role ? d.drawn : undefined; };
+  /** want — wait for this key: after an appeal the former one may still be the last we know of. */
+  drawn(escrow: string, role: string, ms = 60_000, want?: Did): Promise<Did> {
+    const now = () => { const d = this.deals.get(escrow); return d?.plan.draw?.role === role && (want === undefined || d.drawn === want) ? d.drawn : undefined; };
     const got = now();
     if (got) return Promise.resolve(got);
     return new Promise((resolve, reject) => {
@@ -502,6 +522,8 @@ export class Party {
       for (const l of d.lines) if (l?.opening && !l.wrong) ev('line', { kind: 'line' }, l);
       if (d.drawn) ev('drawn', { kind: 'drawn', role: d.plan.draw!.role, key: d.drawn });
       d.facts.forEach((f, i) => { try { fn({ escrow: d.id, kind: 'fact', change: { kind: 'fact', fact: f as unknown as Json }, first: isFirst(d.facts, i) }); } catch { /* */ } });
+      if (d.standing) ev('standing', { kind: 'standing', until: d.standing.until, ...(d.standing.by ? { by: d.standing.by } : {}) });
+      else if (d.plan.draw?.appeal && d.drawn && d.facts.some(f => f.event === 'ruling' && f.role === d.plan.draw!.role)) ev('stands', { kind: 'stands', key: d.drawn });
       for (const x of d.deposits ?? []) ev('deposit', { kind: 'deposit', role: x.role, min: x.min, lines: [] });
       for (const l of d.lines) if (l && l.state !== 'locked') ev(l.state, { kind: l.state, index: l.index, cm: l.cm, src_cm: l.src_cm }, l);
     }
@@ -633,10 +655,10 @@ export class Party {
   }
   /** A role's deposit: lines for the payouts it backs. */
   /** cond — the hidden deposit condition from the plan (ADR 0087): the amount is at least min, the deposit currency, the salt from the agreement. */
-  async deposit(escrow: string, role: string, currency: string, lines: (LineTo & { payout: number })[], cond?: { min: number; salt: string }): Promise<TxResult> {
+  async deposit(escrow: string, role: string, currency: string, lines: (LineTo & { payout: number })[], cond?: { min: number; salt: string }, appeal = false): Promise<TxResult> {
     const from = await this.payingFrom(escrow, lines, currency);
     if (!from.purse) await this.ensure(from.amount, currency);
-    const r = await from.wallet.depositEscrow(this.keyFor(escrow), { escrow, role, currency, lines, ...(cond ? { cond } : {}), ...(from.purse ? { purse: from.purse } : {}) });
+    const r = await from.wallet.depositEscrow(this.keyFor(escrow), { escrow, role, currency, lines, ...(cond ? { cond } : {}), ...(appeal ? { appeal } : {}), ...(from.purse ? { purse: from.purse } : {}) });
     if (r.ok) this.keepOpenings(escrow, r.openings);
     await this.caughtUp();
     return r;
@@ -869,7 +891,10 @@ export class Party {
       switch (ch.kind) {
         case 'opened': return same(e.plan, ch.plan) && same(e.keys, ch.keys) && (ch.funded_at === undefined || ch.funded_at === e.funded_at);
         case 'drawn': return e.drawn === ch.key;
-        case 'fact': return e.facts.some(x => same(x.fact, ch.fact));
+        case 'fact': return [...e.facts, ...(e.appeal ? [e.appeal.ruling] : [])].some(x => same(x.fact, ch.fact));
+        case 'standing': return !!e.appeal || (e.standing ? e.standing.until === ch.until : e.facts.some(x => x.fact.event === 'ruling'));
+        case 'appealed': return e.appeal?.key === ch.key;
+        case 'stands': return !e.standing && e.drawn === ch.key && (e.appeal?.outcome ?? null) === ch.outcome;
         case 'deposit': return e.deposits.some(x => x.role === ch.role && x.amount === ch.min && (ch.cond === undefined || x.cond === ch.cond));
         case 'released': case 'refundable': case 'claimed': {
           const l = e.lines[ch.index as number];
@@ -909,7 +934,7 @@ export class Party {
     const kind = ch.kind as string;
     let proven = this.ours(escrow, d?.keys ?? ch.keys);
     if (proven) await this.proveChange(escrow, ch);
-    const addLines = async (raw: { index: number; payout: number; funder: string; cm: string; opening: NoteCipher | null; copy?: NoteCipher | null }[]) => {
+    const addLines = async (raw: { index: number; payout: number; funder: string; cm: string; opening: NoteCipher | null; copy?: NoteCipher | null; appeal?: true }[]) => {
       for (const l of raw) {
         if (!d || d.lines[l.index]) continue;
         let op = (this.saved.openings[escrow] ?? []).find(o => o.cm === l.cm) ?? null;
@@ -923,7 +948,7 @@ export class Party {
         // while we were waiting for the decryption, the result of our own operation may have saved this line's opening
         op ??= (this.saved.openings[escrow] ?? []).find(o => o.cm === l.cm) ?? null;
         if (op && !proven) { await this.proveChange(escrow, ch); proven = true; }
-        d.lines[l.index] = { index: l.index, payout: l.payout, funder: l.funder, cm: l.cm, state: 'locked', src_cm: ZERO, opening: op };
+        d.lines[l.index] = { index: l.index, payout: l.payout, funder: l.funder, cm: l.cm, state: 'locked', src_cm: ZERO, opening: op, ...(l.appeal ? { appeal: true as const } : {}) };
         // a hidden condition named in the plan is proven to the network, currency included (ADR 0087); one that is not in the plan proves nothing
         // what we put in ourselves we know (a cover in securities); a remainder of a moved line is in the currency of that line: the circuit keeps it
         const wrong = (op && !this.owns(op.payer.owner) && this.taxWrong(d, op)) || (op && kind !== 'moved' && !this.owns(op.payer.owner) && !(typeof ch.cond === 'string' && canonicalString(d.plan as unknown as Json).includes(ch.cond)) ? this.lineWrong(escrow, op) : undefined);
@@ -956,9 +981,17 @@ export class Party {
       return;
     }
     else if (kind === 'drawn') d.drawn = ch.key as Did;
+    else if (kind === 'standing') d.standing = { until: Number(ch.until) };
+    else if (kind === 'appealed') {
+      d.former = ch.key as Did; delete d.drawn; delete d.standing;
+      if (typeof ch.until === 'number') d.standing = { until: ch.until, by: String(ch.role) };
+      await addLines(ch.lines as never);
+    } else if (kind === 'stands') { delete d.standing; d.drawn = ch.key as Did; }
     else if (kind === 'deposit') { await addLines(ch.lines as never); (d.deposits ??= []).push({ role: String(ch.role), min: Number(ch.min ?? 0) }); }
     else if (kind === 'fact') {
       const f = ch.fact as unknown as Fact;
+      // the ruling on an appeal takes the place of the first one
+      if (d.former && f.event === 'ruling' && f.role === d.plan.draw?.role) d.facts = d.facts.filter(x => x.sig === f.sig || x.event !== 'ruling' || x.role !== f.role);
       if (!d.facts.some(x => x.sig === f.sig)) d.facts.push(f);
       for (const list of Object.values((ch.openings ?? {}) as unknown as Record<string, NoteCipher[]>)) for (const c of list) {
         const x = await this.decrypt<{ cm: string; value: number; blind: string }>(c);
@@ -976,8 +1009,8 @@ export class Party {
   }
 
   /**
-   * Secret ballot (ADR 0100): a vote from a one-time key with the passport's tag — one passport, one vote. The passport
-   * must be enrolled in the network's list (enroll). The result comes as a network event at the deadline or from the ballot itself.
+   * Secret ballot (ADR 0100): a vote from a one-time key with the person's tag — one person, one vote. The person
+   * must be on the network's roll (enroll with a passport that says which person it is about, ADR 0163) when the ballot is opened. The result comes as a network event at the deadline or from the ballot itself.
    * Hidden votes (ADR 0161) are revealed by the party itself at the deadline: it must be on the network at some moment of the time given for that.
    */
   async vote(ballot: string, choice: number): Promise<TxResult> {
@@ -986,12 +1019,71 @@ export class Party {
     if (!Number.isInteger(choice) || choice < 0 || choice >= b.options.length) throw new Error('choice: option number');
     const circle = b.circle ? await this.client.proven(['circle', ballot]) as string[] | null : undefined;
     if (circle === null) throw new Error('the ballot is closed');
+    if (b.asset !== undefined) throw new Error('securities vote in this ballot: voteShares');
     if (!b.hidden) return this.client.sendTx(await this.wallet.voteTx(ballot, choice, circle ? { circle } : {}));
     const salt = hex(randomField());
     const tx = await this.wallet.voteTx(ballot, choice, { salt, ...(circle ? { circle } : {}) });
     // written down before it is sent: a vote whose opening is lost cannot be counted
     ((this.saved.votes ??= {})[ballot] ??= []).push({ nf: (tx.body as unknown as { inputs: { nf: string } }).inputs.nf, choice, salt }); this.persist();
     return this.client.sendTx(tx);
+  }
+  // ---------- votes given to somebody else, votes by securities (spec 12 §Secret ballot, ADR 0166) ----------
+  /** Our one-time key for a vote somebody wants to give us: one per person who gives it (from — any name we know them by), so that nobody sees two votes together. */
+  voteKey(ballot: string, from: string): Did { return this.dealKey(`vote:${ballot}:${from}`).did; }
+  /** Give our own vote to the holder of this key: they choose. We may still vote ourselves, and then only our vote counts. */
+  async giveVote(ballot: string, to: Did): Promise<VoteProxy> {
+    const b = await this.openFor(ballot);
+    if (b.asset !== undefined) throw new Error('securities vote in this ballot: giveShares');
+    return this.wallet.voteProxy(ballot, to, b.circle ? await this.client.proven(['circle', ballot]) as string[] : undefined);
+  }
+  /** Vote for whoever has given us the vote; from — the name voteKey was called with. */
+  async voteFor(from: string, p: VoteProxy, choice: number): Promise<TxResult> {
+    const key = this.dealKey(`vote:${p.ballot}:${from}`), b = await this.openFor(p.ballot, choice);
+    if (p.v !== 0 || p.to !== key.did) throw new Error('the vote was not given to our key');
+    const right = 'deal' in p ? { deal: p.deal, min: p.min, salt: p.salt, proxy: p.sig } : { proof: p.proof, inputs: p.inputs, proxy: true };
+    return this.cast(key, p.ballot, b, choice, 'deal' in p ? shareTag(p.deal) : p.inputs.nf, right);
+  }
+  /**
+   * Vote with securities: units of them stand still in a deal with ourselves until the end of the ballot, one unit — one vote. How many units voted for what is visible, whose they
+   * are is not. The same units already locked (an interrupted vote, a vote given to somebody) are used again.
+   */
+  async voteShares(ballot: string, choice: number, units: number): Promise<TxResult> {
+    const b = await this.openFor(ballot, choice), s = await this.lockShares(ballot, b, units);
+    const r = await this.cast(this.keyFor(s.deal), ballot, b, choice, shareTag(s.deal), { deal: s.deal, min: s.min, salt: s.salt });
+    if (r.ok) { s.done = true; this.persist(); }
+    return r;
+  }
+  /** Give the votes of our securities to the holder of this key. */
+  async giveShares(ballot: string, to: Did, units: number): Promise<VoteProxy> {
+    const s = await this.lockShares(ballot, await this.openFor(ballot), units);
+    return { v: 0, ballot, to, deal: s.deal, min: s.min, salt: s.salt, sig: signShareProxy(this.keyFor(s.deal), ballot, to) };
+  }
+  private async openFor(ballot: string, choice?: number): Promise<Ballot> {
+    const b = await this.ballot(ballot);
+    if (!b) throw new Error('no such ballot');
+    if (b.closed) throw new Error('the ballot is closed');
+    if (choice !== undefined && (!Number.isInteger(choice) || choice < 0 || choice >= b.options.length)) throw new Error('choice: option number');
+    return b;
+  }
+  private async lockShares(ballot: string, b: Ballot, units: number) {
+    if (b.asset === undefined) throw new Error('people vote in this ballot, not securities');
+    const mine = (this.saved.shares ??= {})[ballot] ??= [], held = mine.find(s => s.min === units && !s.done && this.deal(s.deal));
+    if (held) return held;
+    const deal = hashId({ vote: crypto.randomUUID() } as unknown as Json), s: { deal: string; min: number; salt: string; done?: boolean } = { deal, min: units, salt: hex(randomField()) }, ref = `shares:${deal}`;
+    this.bind(ref, deal);
+    mine.push(s); this.persist();
+    const r = await this.lock(deal, { plan: votePlan(b.close_at), keys: { [HOLDER_ROLE]: this.dealKey(ref).did }, currency: b.asset, lines: [{ cap: units, to: this.wallet.address }], cond: { min: units, salt: s.salt } });
+    if (!r.ok) throw new Error(`the securities were not locked: ${r.error}`);
+    return s;
+  }
+  private cast(key: KeyPair, ballot: string, b: Ballot, choice: number, nf: string, right: Record<string, unknown>): Promise<TxResult> {
+    let vote: Record<string, unknown> = { choice };
+    if (b.hidden) {
+      const salt = hex(randomField());
+      vote = { commit: voteCommit(ballot, choice, salt) };
+      ((this.saved.votes ??= {})[ballot] ??= []).push({ nf, choice, salt }); this.persist();
+    }
+    return this.client.sendTx(signTx(key, { chain: this.client.chain, type: 'vote.cast', body: { ballot, ...vote, ...right } as unknown as Json }));
   }
   /** The ballot as the network has it, with a proof. */
   async ballot(ballot: string): Promise<Ballot | null> { return await this.client.proven(['ballot', ballot]) as Ballot | null; }
@@ -1006,10 +1098,12 @@ export class Party {
       const b = await this.ballot(ballot);
       if (!b || b.closed) return done();
       if (!b.hidden || b.hidden.reveal_until === null) { this.revealing.delete(ballot); return; }       // the network will tell when
-      const sealed = b.hidden.sealed, own = this.saved.votes?.[ballot]?.find(v => sealed[v.nf] === voteCommit(ballot, v.choice, v.salt));
-      if (!own) return done();
+      const sealed = b.hidden.sealed, ours = (this.saved.votes?.[ballot] ?? []).filter(v => sealed[v.nf] === voteCommit(ballot, v.choice, v.salt));
+      // there may be several: our own, those given to us, those of our securities
+      for (const own of ours) {
       const r = await this.client.sendTx(signTx(generateKeyPair(), { chain: this.client.chain, type: 'vote.reveal', body: { ballot, nf: own.nf, choice: own.choice, salt: own.salt } }));
       if (!r.ok) throw new Error(r.error ?? 'the vote was not revealed');          // looked at anew next time
+      }
       done();
     }));
   }
@@ -1022,6 +1116,8 @@ export class Party {
     if (l.state === 'released' && this.owns(op.recipient.owner)) mode = 0;
     if (l.state === 'refundable' && this.owns(op.payer.owner)) mode = 1;
     if (mode === null) return;
+    // the fee of a drawn role is only for the one it is due to: all the parties read the line
+    if (mode === 0 && d.plan.draw?.role === d.plan.payouts[l.payout]?.to) { const due = l.appeal ? d.drawn : d.former ?? d.drawn; let me: Did | null = null; try { me = this.keyFor(d.id).did; } catch { /* not a side */ } if (due !== undefined && me !== due) return; }
     let src: { value: number; blind: string } | undefined;
     if (mode === 0 && l.src_cm !== ZERO) { const a = this.saved.amounts[l.src_cm]; if (!a) return; src = a; }   // waiting for the amount's opening
     this.claiming.add(l.cm);

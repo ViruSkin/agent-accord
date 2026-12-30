@@ -316,7 +316,7 @@ results are not for sale.
   → `indexer.pass.issued`, signed with the `holder` key.
 - **A search with a pass** is signed with the `holder` key. The indexer admits a search if the sender has a valid
   pass with searches left; otherwise it refuses with `payment_required`. Each page is one search.
-- **The free share is for a person** (ADR 0118). `free_per_hour` is given once an hour per passport: `indexer.free { person }` →
+- **The free share is for a person** (ADR 0118). `free_per_hour` is given once an hour per person: `indexer.free { person }` →
   `indexer.pass.issued` with a pass of the plan `free` until the end of the hour (hours are counted from the Unix epoch). `person = { proof,
   inputs, members }` as in section 07 §Person's vote, with `scope = 2^43 +` the first 40 bits of SHA-256(`"accord/search-person/v1\n"` ‖
   indexer ‖ `"\n"` ‖ hour) and `msg` from the same line with `"\n"` ‖ the sender's key added. The indexer MUST refuse a tag already seen this

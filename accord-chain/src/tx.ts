@@ -17,7 +17,7 @@ export type TxType =
   | 'document.register' | 'document.transfer'         // transferable document: issue and transfer (ADR 0016)
   | 'document.revoke'                                 // revocation of a document by its signer (ADR 0039)
   | 'escrow.open' | 'escrow.fact' | 'escrow.deposit'
-  | 'stake.lock' | 'stake.resolve'
+  | 'stake.lock' | 'stake.resolve' | 'stake.accuse' | 'stake.answer' | 'stake.vote'
   | 'validator.equivocation'                          // anyone: a proof of a validator's equivocation
   | 'review.ticket'                                   // a party to a closed deal: a hidden review ticket (ADR 0064)
   | 'group.open' | 'group.join'                       // threshold group: the organizer opens it and admits deals (ADR 0088)

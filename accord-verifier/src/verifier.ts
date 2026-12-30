@@ -77,6 +77,8 @@ export interface VerifierPolicy {
   derive?(kind: CredentialKind, claims: Record<string, Json>, now: Date, ctx: DeriveContext): Record<string, Json> | Promise<Record<string, Json>>;
 }
 
+/** Lock a stake in the Accord Network (stake.lock with this body, signed by our key); returns the id of the operation. */
+export type LockStake = (body: Record<string, Json>) => Promise<string>;
 /** What the verifier can do at issue: for example, get a reputation anchor from its accreditor (ADR 0012). */
 export interface DeriveContext { anchor(sphere: string, country: string, number: string): Promise<string> }
 
@@ -131,8 +133,12 @@ export class Verifier {
     return existsSync(p) ? this.read<AccreditationState>(p) : null;
   }
 
-  async applyForAccreditation(channel: Channel, accreditor: Did, url: string, body: { name: string; kinds: CredentialKind[]; contact?: string; url?: string }): Promise<AccreditationState> {
-    const res = await request(channel, this.keys, createEnvelope(this.keys, { to: accreditor, type: MT_ACC_APPLY, body: body as unknown as Json }), MT_ACC_APPLICATION);
+  async applyForAccreditation(channel: Channel, accreditor: Did, url: string, body: { name: string; kinds: CredentialKind[]; contact?: string; url?: string }, lock?: LockStake): Promise<AccreditationState> {
+    // some accreditors take verifiers only with a stake, on their own terms (spec 09 §Stake, ADR 0165)
+    const need = (await request(channel, this.keys, createEnvelope(this.keys, { to: accreditor, type: 'accreditor.stake', body: {} }), 'accreditor.stake')).body as unknown as { verifier_min_stake: { amount: number; currency: string } | null; stake_terms: Json };
+    if (need.verifier_min_stake && !lock) throw new Error(`the accreditor requires a stake of ${need.verifier_min_stake.amount} ${need.verifier_min_stake.currency}`);
+    const stake = need.verifier_min_stake ? { id: await lock!({ beneficiary: accreditor, ...need.verifier_min_stake, purpose: 'verifier accreditation', ...(need.stake_terms ? { terms: need.stake_terms } : {}) }) } : null;
+    const res = await request(channel, this.keys, createEnvelope(this.keys, { to: accreditor, type: MT_ACC_APPLY, body: { ...body, ...(stake ? { stake } : {}) } as unknown as Json }), MT_ACC_APPLICATION);
     const b = res.body as { id: string; status: string; accreditation: string | null };
     const st: AccreditationState = { accreditor, url, application_id: b.id, status: b.status, accreditation: b.accreditation, checked_at: new Date().toISOString() };
     writeJson(Verifier.paths(this.dir).accreditation, st);

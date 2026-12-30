@@ -31,7 +31,7 @@ const items = (s: State): Item[] => stateLeaves(s).map(leaf => ({ path: keyPath(
 /** The state fields that are laid out into leaves. A new field without a rule is an error: the root must not miss it. */
 const FIELDS = ['chain', 'audit', 'audits', 'ledger', 'height', 'time', 'last', 'params', 'accreditors', 'accreditations', 'passports', 'revoked', 'buckets',
   'seen', 'balances', 'issuers', 'reserves', 'redemptions', 'escrows', 'stakes', 'equivocations', 'pescrows', 'members', 'enrolled', 'rate', 'uses', 'holdings', 'doc_revoked', 'pool',
-  'ticket_trees', 'ticket_leaves', 'ticket_roots', 'ticketed', 'successions', 'key_rotations', 'groups', 'hidden_lines', 'tax', 'ballots', 'circles', 'posted', 'purses', 'motions', 'random', 'turns', 'wills', 'will_notes'];
+  'ticket_trees', 'ticket_leaves', 'ticket_roots', 'ticketed', 'successions', 'key_rotations', 'groups', 'hidden_lines', 'tax', 'ballots', 'circles', 'posted', 'purses', 'motions', 'random', 'turns', 'wills', 'will_notes', 'people', 'persons', 'roll_gone'];
 
 /**
  * Leaf containers (spec 12 §State root, the table): where in the state the values are and under what kind of key.
@@ -40,12 +40,13 @@ const FIELDS = ['chain', 'audit', 'audits', 'ledger', 'height', 'time', 'last', 
 interface Container { path: string[]; kind: string; depth: 1 | 2; array?: true; flag?: true }
 const MAP1: [string, string][] = [['accreditations', 'accreditation'], ['passports', 'passport'], ['revoked', 'revoked'], ['buckets', 'bucket'], ['seen', 'seen'],
   ['redemptions', 'redemption'], ['escrows', 'escrow'], ['stakes', 'stake'], ['equivocations', 'equivocation'], ['pescrows', 'pescrow'], ['audits', 'audit_copy'],
-  ['enrolled', 'enrolled'], ['uses', 'use'], ['holdings', 'holding'], ['ticket_trees', 'ticket_tree'], ['ticketed', 'ticketed'], ['successions', 'succession'], ['key_rotations', 'key_rotation'], ['groups', 'group'], ['hidden_lines', 'hidden_line'], ['ballots', 'ballot'], ['circles', 'circle'], ['turns', 'turn'], ['purses', 'purse'], ['motions', 'motion'], ['wills', 'will'], ['will_notes', 'will_note']];
+  ['enrolled', 'enrolled'], ['uses', 'use'], ['holdings', 'holding'], ['ticket_trees', 'ticket_tree'], ['ticketed', 'ticketed'], ['successions', 'succession'], ['key_rotations', 'key_rotation'], ['groups', 'group'], ['hidden_lines', 'hidden_line'], ['ballots', 'ballot'], ['circles', 'circle'], ['turns', 'turn'], ['purses', 'purse'], ['motions', 'motion'], ['wills', 'will'], ['will_notes', 'will_note'], ['persons', 'person'], ['roll_gone', 'voter_gone']];
 const MAP2: [string, string][] = [['balances', 'balance'], ['issuers', 'issuer'], ['reserves', 'reserve'], ['rate', 'rate'], ['doc_revoked', 'doc_revoked'], ['ticket_leaves', 'ticket'], ['ticket_roots', 'ticket_root'], ['posted', 'posted']];
 const CONTAINERS: Container[] = [
   ...MAP1.map(([f, kind]) => ({ path: [f], kind, depth: 1 as const })),
   ...MAP2.map(([f, kind]) => ({ path: [f], kind, depth: 2 as const })),
   { path: ['members', 'leaves'], kind: 'member', depth: 1, array: true },
+  { path: ['people', 'leaves'], kind: 'voter', depth: 1, array: true },
   { path: ['pool', 'roots'], kind: 'pool_root', depth: 1, flag: true },
   { path: ['pool', 'nullifiers'], kind: 'nullifier', depth: 1, flag: true },
 ];
@@ -77,6 +78,8 @@ const singles = (s: State): StateLeaf[] => [
   { k: ['random'], v: s.random },
   { k: ['members'], v: { root: s.members.root, roots: Object.keys(s.members.roots).sort() } },
   { k: ['pool'], v: { size: s.pool.size, frontier: s.pool.frontier, root: s.pool.root, supply: s.pool.supply } as unknown as Json },
+  // the roll of people (ADR 0163): while nobody is on it there is no leaf
+  ...(s.people ? [{ k: ['people'], v: { root: s.people.root, roots: Object.keys(s.people.roots).sort(), size: s.people.leaves.length, n: s.people.n } }] : []),
   // tax rates (ADR 0099): one leaf; while there are no rates there is no leaf
   ...(s.tax ? [{ k: ['tax'], v: s.tax.rates as unknown as Json }] : []),
 ];

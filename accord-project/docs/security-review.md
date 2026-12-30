@@ -94,7 +94,7 @@ A mistake here is money out of thin air.
 | `move`, `spend` | line → lines of another deal | who owns the destination lines; the remainder |
 | `moveout` | the same through the tree, hiding the source deal | `back = 1` without a preimage of `commit`; the `until` deadline |
 | `groupsum` | the sum of the conditions is not below the goal | the same `cond` repeated in the list: does the network check for it |
-| `person`, `ratelimit` | one tag per passport and scope; at most `quota` per minute | one `secret` in several leaves with different `quota` |
+| `person`, `ratelimit` | one tag per secret and scope (one secret for a person on the roll); at most `quota` per minute | one `secret` in several leaves with different `quota` |
 
 Common to all:
 - the Poseidon2 sponge (`hash`): the purpose tag is in the capacity, the input length is not included. Is it enough that
