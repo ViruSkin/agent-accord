@@ -216,7 +216,8 @@ export async function answerEntry(link: ProximityLink, input: { tickets: EntryTi
   if (rttMs > (input.maxRttMs ?? MEET_MAX_RTT_MS)) return refuse(`the turnstile is far away: round trip ${Math.round(rttMs)} ms`);
   const proof = signHolderProof(t.key, t.tag, new Date(now()), f.venue, f.challenge);
   link.send(enc({ t: 'proof', box: await box(k, proof) }));
-  const end = await next(link, FRAME_MS * 2);
+  // the turnstile now asks the network who holds the document: this takes as long as the network needs
+  const end = await next(link, MEET_CONFIRM_MS);
   return end.t === 'done' ? proof : null;
 }
 
