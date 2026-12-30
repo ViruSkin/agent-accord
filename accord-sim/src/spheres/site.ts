@@ -2,7 +2,7 @@
 // stories they live. The world itself knows nothing about them (see index.ts for the list).
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
-import type { Did, HashId, Json, KeyPair, MessageHandler, TrustFeed, StreamHandler } from 'accord-core';
+import type { CallResult, Did, HashId, Json, KeyPair, MessageHandler, TrustFeed, StreamHandler } from 'accord-core';
 import type { DealEvent, Party } from '../../../accord-chain/src/index.ts';
 import type { Verifier, VerifierPolicy } from '../../../accord-verifier/src/index.ts';
 import type { Indexer } from '../../../accord-indexer/src/index.ts';
@@ -15,12 +15,18 @@ import type { Participant } from '../world.ts';
 export type Serve = Parameters<typeof startServer>[3];
 export interface Registry { v: Verifier; url: string }
 export interface Member { node: Node; did: Did; url: string }
+/** Another money of the world and the shares of its companies. */
+export const FOREIGN = 'EUR', SHARES = ['TH0000AAA018', 'TH0000BBB020'];
+/** What is in the wallet from the start (the rest comes from the bank account at the moment of payment): a unit and how much. */
+export type Cash = Record<string, number>;
 export interface Site {
   dir: string; currency: string;
   chain: { did: Did; url: string; chain: string }; trustedChains: { chain: Did; validators: Did[] }[];
   accreditor: { did: Did; url: string };
   /** Everyone accredited now, live: arbiters for the people, their dids for the services, the whole view of trust. */
   arbiters: ArbiterChoice; accepted: Did[]; feed: TrustFeed;
+  /** The last signed price of every share, from the share market if it works in this world. */
+  prices: Map<string, CallResult>;
   /** The notary of the world: an ordinary passport of an organization. */
   notary: Registry;
   /** A registry of the sphere, accredited by the state. */
@@ -30,9 +36,9 @@ export interface Site {
     /** An indexer that also makes deals (a deposit for a listing): its wallet, and the messages it answers besides the usual ones. */
     extra?: (ix: Indexer, wallet: Party) => Promise<Record<string, MessageHandler>>): Promise<{ ix: Indexer; did: Did; url: string }>;
   /** A service: a node with a passport, on the network, with money for deposits, shown on the screen. */
-  member(o: { id: string; role: string; name: string; from: Registry; kind?: 'person' | 'organization' | 'vehicle'; claims: Record<string, Json>; funds?: number; serve(n: Node): Serve; where?: Pick<Participant, 'places' | 'zone' | 'profile'> }): Promise<Member>;
+  member(o: { id: string; role: string; name: string; from: Registry; kind?: 'person' | 'organization' | 'vehicle'; claims: Record<string, Json>; funds?: number; cash?: Cash; serve(n: Node): Serve; where?: Pick<Participant, 'places' | 'zone' | 'profile'> }): Promise<Member>;
   /** A person with an agent, a passport of the sphere and money in the bank. */
-  person(o: { id: string; name: string; from: Registry; claims?: Record<string, Json>; area: string; funds?: number; indexers?: { did: Did; url: string }[] }): Promise<Agent>;
+  person(o: { id: string; name: string; from: Registry; claims?: Record<string, Json>; area: string; funds?: number; cash?: Cash; indexers?: { did: Did; url: string }[] }): Promise<Agent>;
   add(p: Participant, keys?: KeyPair): Participant;
   onStop(fn: () => void): void;
 }

@@ -17,8 +17,16 @@ import { board } from './board.ts';
 import { lease } from './lease.ts';
 import { telecom } from './telecom.ts';
 import { gov } from './gov.ts';
+import { tours } from './tours.ts';
+import { fund } from './fund.ts';
+import { property } from './property.ts';
+import { credit } from './credit.ts';
+import { exchange } from './exchange.ts';
+import { stocks } from './stocks.ts';
+import { payroll } from './payroll.ts';
+import { benefits } from './benefits.ts';
 
-export const SPHERES: Record<string, StartSphere> = { taxi, food, appointment, rental, tickets, stay, clinic, parcel, travel, works, transit, media, utility, board, lease, telecom, gov };
+export const SPHERES: Record<string, StartSphere> = { taxi, food, appointment, rental, tickets, stay, clinic, parcel, travel, works, transit, media, utility, board, lease, telecom, gov, tours, fund, property, credit, exchange, stocks, payroll, benefits };
 
 /** One story at a time, the spheres in turn: the load on the computer does not depend on how many spheres there are. */
 export class SpheresLife {

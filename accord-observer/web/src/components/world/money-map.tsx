@@ -14,7 +14,7 @@ const COLOR: Record<MoneyLine['state'], string> = { locked: '#f59e0b', released:
 
 export function MoneyMap({ store, o, d, lens }: { store: WorldStore; o: Order | undefined; d: ChainDeal; lens: Lens }) {
   const funders = [...new Set(d.lines.map(l => l.funder))]
-  const lines = [...d.lines].sort((a, b) => Number(b.funder === d.plan.payer) - Number(a.funder === d.plan.payer) || a.index - b.index)
+  const lines = d.lines.filter(l => l.amount !== 0).sort((a, b) => Number(b.funder === d.plan.payer) - Number(a.funder === d.plan.payer) || a.index - b.index)
   const h = Math.max(funders.length, lines.length, 2) * ROW
   const mine = lens === 'all' || lens === 'stranger' ? null : didOf(o, d, lens)
   const sees = (l: MoneyLine) => lens === 'all' || (!!mine && (didOf(o, d, l.funder) === mine || didOf(o, d, payee(d, l)) === mine))
