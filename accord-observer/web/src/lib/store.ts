@@ -26,6 +26,8 @@ export interface Order {
   createdAt: string; updatedAt: string
   /** The sphere: the profile of the agreement without the version. */
   sphere: string; terms: Body; proposeSeq: number
+  /** What it is about, for the spheres where the open part of the quotes says it. */
+  title?: string
   roles: Record<string, Did>
   items: Item[]
   from: { code: string; name: string } | null
@@ -241,7 +243,7 @@ export class WorldStore {
       const aq = ((t.arbiter_quotes as Body[] | undefined) ?? []).find(q => q.issuer === arb)
       const sq = ((offer.quotes as Body[] | undefined) ?? []).find(q => q.issuer === obj(offer.roles).seller)
       const pc = obj(obj(sq?.terms).parcel)
-      o = { key: id, id: null, offerId: id, createdAt: m.at, updatedAt: m.at, sphere: String(offer.profile ?? '').split('/')[0]!, terms: t, proposeSeq: m.seq, roles: obj(offer.roles) as Record<string, Did>, items,
+      o = { key: id, id: null, offerId: id, createdAt: m.at, updatedAt: m.at, sphere: String(offer.profile ?? '').split('/')[0]!, terms: t, proposeSeq: m.seq, ...(titled(offer) ? { title: titled(offer)! } : {}), roles: obj(offer.roles) as Record<string, Did>, items,
         from: d.from ? { code: String(obj(d.from).code ?? ''), name: String(obj(d.from).name ?? '') } : null,
         delivery: d.price ? { price: dprice ?? 0, eta_hours: Number(d.eta_hours ?? 0), service: String(d.service ?? '') } : null,
         goods: amt(t.goods_max_total) ?? amt(st.goods_max_total) ?? 0, total: amt(t.total_max) ?? ((amt(st.goods_max_total) ?? 0) + (dprice ?? 0)), currency: String(pay.currency ?? obj(t.total_max).currency ?? this.currency()),
@@ -441,4 +443,18 @@ function describeCarrierQuery(b: Body): string {
     if (f.path === 'storage') parts.push(String(f.value))
   }
   return parts.join(', ') || 'the parcel'
+}
+
+/** The subject of a deal from the open part of its offer; the prices in it are sealed. */
+function titled(offer: Body): string | undefined {
+  const t = obj(offer.terms), q = ((offer.quotes as Body[] | undefined) ?? []).map(x => obj(x.terms)), list = (v: unknown) => (Array.isArray(v) ? v : []) as Body[]
+  const plain = (s: unknown) => { const x = String(s ?? '').replaceAll('-', ' '); return x ? x[0]!.toUpperCase() + x.slice(1) : x }
+  switch (String(offer.profile ?? '').split('/')[0]) {
+    case 'taxi': return `A ride of ${(Number(obj(t.route).distance_m) / 1000).toFixed(1)} km`
+    case 'food': return q.flatMap(x => list(x.items)).map(i => plain(i.code) + (Number(i.qty) > 1 ? ' × ' + i.qty : '')).join(', ')
+    case 'appointment': return q[0] ? list(q[0].services).map(plain).join(' and ') + ' with ' + String(q[0].master) : undefined
+    case 'rental': { const u = obj(q[0]?.unit), m = list(u.disclosures).find(d => d.name === 'model')?.value; return `${String(m ?? t.plate)} for ${String(t.days)} ${Number(t.days) === 1 ? 'day' : 'days'}` }
+    case 'tickets': { const n = list(t.seats).length; return `${String(obj(q[0]?.session).title ?? 'Tickets')}, ${n} ${n === 1 ? 'ticket' : 'tickets'}` }
+    default: return undefined
+  }
 }
