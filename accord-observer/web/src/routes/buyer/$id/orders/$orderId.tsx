@@ -96,6 +96,7 @@ function BuyerOrder() {
             <CardContent className="space-y-1 text-sm">{o.reviews.map(r => <div key={r.role}><Stars n={r.rating} /> <span className="text-muted-foreground">{r.role === 'seller' ? store.name(o.roles.seller) : store.name(o.roles.carrier)}:</span> {r.text}</div>)}
               <div className="text-xs text-muted-foreground">Backed by the ledger's closure certificate — only real buyers of a closed deal can review.</div></CardContent></Card>
         ) : null}
+        <a href={'/deal/' + (o.id ?? o.offerId)} className="block rounded-2xl bg-indigo-600 px-4 py-3 text-center text-sm font-semibold text-white hover:bg-indigo-700">See this deal from every side: the money, the messages, the blockchain →</a>
         <UnderTheHood msgs={o.msgs} viewer={me.did} />
       </div>
     </Shell>

@@ -1,0 +1,97 @@
+// The protocol in plain words: spheres, roles, facts, conditions of a deal, operations of the network.
+import type { ChainDeal, ChainTx, MoneyLine, Order } from './store'
+type Body = Record<string, unknown>
+const obj = (x: unknown): Body => (x && typeof x === 'object' ? x as Body : {})
+
+export const SPHERES: Record<string, { icon: string; name: string }> = {
+  commerce: { icon: '🛍️', name: 'Shopping' }, parking: { icon: '🅿️', name: 'Parking' }, repair: { icon: '🔧', name: 'Repairs' }, taxi: { icon: '🚕', name: 'Taxi' }, food: { icon: '🍜', name: 'Food' },
+  appointment: { icon: '💇', name: 'Appointments' }, clinic: { icon: '🩺', name: 'Clinic' }, rental: { icon: '🛵', name: 'Rental' }, tickets: { icon: '🎬', name: 'Tickets' }, stay: { icon: '🏨', name: 'Hotels' },
+  allowance: { icon: '🔑', name: 'Allowance' },
+}
+export const sphere = (s: string) => SPHERES[s] ?? { icon: '🤝', name: s ? s[0]!.toUpperCase() + s.slice(1) : 'Deal' }
+
+export const ROLE: Record<string, { icon: string; name: string }> = {
+  buyer: { icon: '🧑', name: 'Buyer' }, seller: { icon: '🏪', name: 'Shop' }, carrier: { icon: '📦', name: 'Courier' }, arbiter: { icon: '⚖️', name: 'Arbiter' }, insurer: { icon: '🛡️', name: 'Insurer' },
+  driver: { icon: '🚗', name: 'Driver' }, parking: { icon: '🅿️', name: 'Parking' }, customer: { icon: '🧑', name: 'Customer' }, workshop: { icon: '🔧', name: 'Workshop' },
+  principal: { icon: '🧑', name: 'Owner' }, representative: { icon: '🤖', name: 'Thing' }, passenger: { icon: '🧑', name: 'Passenger' }, restaurant: { icon: '🍜', name: 'Restaurant' }, courier: { icon: '📦', name: 'Courier' },
+}
+export const role = (r: string) => ROLE[r] ?? { icon: '👤', name: r ? r[0]!.toUpperCase() + r.slice(1).replaceAll('_', ' ') : 'Somebody' }
+const the = (r: string) => 'the ' + role(r).name.toLowerCase()
+
+const FACT: Record<string, [icon: string, past: string]> = {
+  handed_over: ['📤', 'handed the parcel over'], delivered: ['📍', 'delivered it'], received: ['✅', 'confirmed: received'], picked: ['⚖️', 'weighed and packed the goods'], disputed: ['🚨', 'opened a dispute'],
+  ruling: ['⚖️', 'ruled on the dispute'], settlement: ['🤝', 'agreed to a settlement'], cancel: ['✖️', 'cancelled'], entered: ['🅿️', 'let the car in'], left: ['🏁', 'let the car out and put the bill'],
+  handed: ['🔑', 'took the thing over'], estimate: ['📋', 'named the price after an inspection'], decided: ['👍', 'answered about the price'], ready: ['🔔', 'said it is ready'], returned: ['🔑', 'gave the thing back'],
+  spend: ['💳', 'spent from the allowance'], give: ['🎁', 'gave the rest away'], close: ['🔒', 'closed the allowance'], accepted: ['👍', 'accepted'], arrived: ['📍', 'arrived'], started: ['▶️', 'started'], finished: ['🏁', 'finished'],
+}
+export const factIcon = (e: string) => FACT[e]?.[0] ?? '📌'
+export const factText = (e: string) => FACT[e]?.[1] ?? 'reported “' + e.replaceAll('_', ' ') + '”'
+
+const span = (ms: unknown) => { const s = Math.round(Number(ms) / 1000); return s < 120 ? s + ' seconds' : s < 7200 ? Math.round(s / 60) + ' minutes' : s < 172_800 ? Math.round(s / 3600) + ' hours' : Math.round(s / 86_400) + ' days' }
+/** A condition of the plan in words. */
+export function condition(c: unknown): string {
+  const x = obj(c)
+  const list = (v: unknown, w: string) => ((v as unknown[] | undefined) ?? []).map(y => { const t = condition(y); return Array.isArray(obj(y).any) && w === ' and ' ? '(' + t + ')' : t }).join(w)
+  if (Array.isArray(x.any)) return list(x.any, ', or ')
+  if (Array.isArray(x.all)) {
+    const no = x.all.filter(y => obj(y).not), yes = x.all.filter(y => !obj(y).not)
+    return list(yes, ' and ') + (no.length ? (yes.length ? ', unless ' : 'unless ') + no.map(y => condition(obj(y).not)).join(' or ') : '')
+  }
+  if (x.not) return 'unless ' + condition(x.not)
+  if (x.cosigned) { const y = obj(x.cosigned); return `${the(String(y.by))} ${factText(String(y.fact))}${y.near ? ', and both devices met in person' : ', signed by both'}` }
+  if (x.after) { const y = obj(x.after); return `${span(y.ms)} have passed since ${the(String(y.by))} ${factText(String(y.fact))}` }
+  if (x.deadline) return `${span(obj(x.deadline).ms)} have passed since the payment`
+  if (x.agree) { const y = obj(x.agree); return `all agree on the same settlement (${((y.by as string[] | undefined) ?? []).map(r => role(r).name.toLowerCase()).join(', ')})` }
+  if (typeof x.fact === 'string') return `${the(String(x.by))} ${factText(x.fact)}`
+  return JSON.stringify(c)
+}
+/** The separate ways a condition can come true. */
+export const ways = (c: unknown): string[] => (Array.isArray(obj(c).any) ? (obj(c).any as unknown[]).map(condition) : [condition(c)])
+
+/** What a line of money in the deal is for. */
+export function purpose(d: ChainDeal, l: Pick<MoneyLine, 'payout' | 'funder'>): string {
+  const p = obj((d.plan.payouts as unknown[] | undefined)?.[l.payout])
+  if (p.from_deposits || p.to === 'arbiter') return `${l.funder in d.keys ? the(l.funder) + '’s part ' : ''}for the arbiter, if there is a dispute`
+  if (p.from_deposit) return p.to === 'insurer' ? 'insurance premium' : p.from_deposit === 'insurer' ? 'cover if the goods are lost' : 'deposit'
+  if (l.funder !== d.plan.payer) return 'guarantee deposit'
+  return p.to === 'seller' ? 'for the goods' : p.to === 'carrier' ? 'for the delivery' : 'payment'
+}
+export const payee = (d: ChainDeal, l: Pick<MoneyLine, 'payout'>) => String(obj((d.plan.payouts as unknown[] | undefined)?.[l.payout]).to ?? '')
+
+export const titleOf = (o: Order): string => {
+  if (o.items.length) return o.items.map(i => i.title).join(', ')
+  const t = o.terms
+  if (o.sphere === 'repair') return `${String(t.item ?? 'A thing')}: ${String(t.work ?? 'repair')}`
+  if (o.sphere === 'parking') return String(t.lot ?? 'Parking')
+  if (o.sphere === 'commerce') return 'An order'
+  return String(t.title ?? sphere(o.sphere).name)
+}
+
+export interface Explained { icon: string; title: string; plain: string; open: [string, string][]; hidden: [string, string][] }
+const PERSON: [string, string] = ['Who did it', 'only a one-time key is visible: it belongs to this deal alone and leads to nobody']
+/** An operation of the network: what it is, what a stranger learns from it and what stays hidden. */
+export function explain(tx: ChainTx): Explained {
+  const b = tx.body, f = obj(b.fact), r = String(b.role ?? f.role ?? '')
+  const deal: [string, string][] = b.escrow || f.agreement ? [['Deal', String(b.escrow ?? f.agreement).replace('sha256:', '').slice(0, 16) + '…']] : []
+  switch (tx.type) {
+    case 'shield.mint': return { icon: '🏦', title: 'The bank puts money on the network', plain: 'A bank took money from a client’s account and issued the same sum on the network, one to one. The total of what a bank has issued is always public, so nobody can print money in secret.',
+      open: [['Sum', (Number(b.amount) / 100).toLocaleString('en-US') + ' ' + String(b.currency)], ['Bank', tx.from.slice(-8)]], hidden: [['Whose money it is', 'the note is encrypted for its owner']] }
+    case 'shield.escrow.open': return { icon: '🔐', title: 'Money is locked in a deal', plain: 'The payer locked the whole sum. From now on it belongs to nobody: neither side can take it back or grab it, only the conditions below decide.',
+      open: [...deal, ['Roles', Object.keys(obj(b.keys)).map(x => role(x).name).join(', ')], ['Conditions of payment', 'written in the open, the network follows them by itself']],
+      hidden: [['Sums', 'a zero-knowledge proof shows that the money is real and enough, without the number'], ['People and shops', 'one-time keys, different in every deal'], ['What is bought', 'the network never hears of it: only a fingerprint of the agreement is here']] }
+    case 'shield.escrow.deposit': return { icon: '🧷', title: `${role(r).name} puts in a deposit`, plain: `${role(r).name} backs its promise with its own money. If it is at fault, the deposit pays for it; if all goes well, the deposit comes back.`,
+      open: [...deal, ['Role', role(r).name], ...(Number(obj(b.inputs).total_min) ? [['At least', (Number(obj(b.inputs).total_min) / 100).toLocaleString('en-US') + ' — proven, as the agreement asks'] as [string, string]] : [])], hidden: [['Exact sum', 'hidden by a zero-knowledge proof'], PERSON] }
+    case 'shield.escrow.fact': return { icon: factIcon(String(f.event)), title: `${role(r).name} ${factText(String(f.event))}`, plain: f.event === 'delivered' || obj(f.data).cosign ? 'Two devices met in person and both signed. This cannot be made up from afar, and nobody can deny it later.' : 'A signed statement. The network does not judge whether it is true: it only checks who has signed and what the conditions say about it.',
+      open: [...deal, ['Statement', String(f.event)], ['Role', role(r).name], ...(obj(f.data).cosign ? [['Also signed by', role(String(obj(obj(f.data).cosign).role)).name] as [string, string]] : [])],
+      hidden: [PERSON, ...(Object.keys(obj(b.openings)).length ? [['Sums in it', 'encrypted for the sides of the deal'] as [string, string]] : [])] }
+    case 'shield.escrow.claim': { const back = obj(b.inputs).mode === 1; return { icon: back ? '↩️' : '💸', title: back ? 'Money goes back' : 'Money is paid out', plain: back ? 'The condition for this part has not come true, so whoever had put it in takes it back.' : 'The conditions have come true, and the receiver takes the money by itself. Nobody has to press “pay”.',
+      open: [...deal, ['Part of the money', 'number ' + String(b.line)]], hidden: [['Sum', 'hidden by a zero-knowledge proof'], ['Who got it', 'a one-time key'], ['Where it went', 'a new encrypted note among all the others']] } }
+    case 'shield.escrow.spend': return { icon: '💳', title: 'A thing pays from its allowance', plain: 'A device spends the money its owner has set aside for it. The network itself does not let it spend more or on something else.', open: [...deal, ['Roles', Object.keys(obj(b.keys)).map(x => role(x).name).join(', ')]], hidden: [['Sum', 'hidden by a zero-knowledge proof'], PERSON] }
+    case 'shield.transfer': return { icon: '✉️', title: 'A private transfer', plain: 'Somebody has sent money to somebody. The network has only checked that no money has appeared or disappeared.', open: [], hidden: [['Sum', 'hidden by a zero-knowledge proof'], ['From whom', 'hidden'], ['To whom', 'hidden']] }
+    case 'reserve.attest': return { icon: '📜', title: 'An auditor confirms the bank’s reserve', plain: 'An independent auditor states how much real money the bank holds. The network does not let the bank issue more than that.', open: [['Reserve', (Number(b.amount) / 100).toLocaleString('en-US') + ' ' + String(b.currency)]], hidden: [] }
+    case 'issue': return { icon: '🏦', title: 'The bank issues money in the open', plain: 'Money for an open account: here it is for the stake of an arbiter, which everybody must be able to see.', open: [['Sum', (Number(b.amount) / 100).toLocaleString('en-US') + ' ' + String(b.currency)], ['To', String(b.to).slice(-8)]], hidden: [] }
+    case 'stake.lock': return { icon: '⚖️', title: 'An arbiter locks a stake', plain: 'Those who judge others risk their own money. If an arbiter is proven biased, the stake is taken.', open: [['Sum', (Number(b.amount) / 100).toLocaleString('en-US') + ' ' + String(b.currency)], ['Purpose', String(b.purpose ?? '')]], hidden: [] }
+    case 'stake.resolve': return { icon: '🔨', title: b.action === 'slash' ? 'A stake is taken away' : 'A stake is given back', plain: 'The decision about a stake is public: everybody sees at once that this arbiter is no longer trusted.', open: [['Decision', String(b.action)]], hidden: [] }
+    default: return { icon: '📦', title: tx.type.replaceAll('.', ' '), plain: 'An operation of the network.', open: deal, hidden: [] }
+  }
+}

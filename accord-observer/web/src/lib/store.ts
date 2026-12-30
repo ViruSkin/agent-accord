@@ -24,6 +24,8 @@ export type Status = 'agreed' | 'paid' | 'shipped' | 'delivered' | 'completed' |
 export interface Order {
   key: string; id: string | null; offerId: string
   createdAt: string; updatedAt: string
+  /** The sphere: the profile of the agreement without the version. */
+  sphere: string; terms: Body; proposeSeq: number
   roles: Record<string, Did>
   items: Item[]
   from: { code: string; name: string } | null
@@ -44,6 +46,15 @@ export interface Order {
   trail: Trail | null
 }
 export interface Step { at: string; kind: 'search' | 'results' | 'ask' | 'quote' | 'declined' | 'propose' | 'signed' | 'paid'; text: string; who: Did | null; msg: string }
+/** A block of the network as a stranger reads it; `seen` — what only the sides know (the demonstration adds it, the network has none of it). */
+export interface ChainTx { id: string; type: string; from: Did; at: number; bytes: number; ok: boolean; error: string | null; body: Body
+  seen: { who?: Did; paid?: number; rest?: number; currency?: string } }
+export interface ChainBlock { height: number; id: string; prev: string | null; time: number; proposer: Did; state: string; random: string; txs: ChainTx[]
+  deals: { escrow: string; kind: string; line?: number; lines?: { index: number; payout: number; funder: string }[]; closure?: Body }[] }
+export interface MoneyLine { index: number; payout: number; funder: string; state: 'locked' | 'released' | 'refundable' | 'paid' | 'returned' | 'moved'; amount?: number; paid?: number; rest?: number; currency: string }
+export interface Fact { event: string; role: string; at: number; height: number; tx: string; data: Body }
+/** A deal as it stands on the network: conditions, one-time keys, lines of money, facts. */
+export interface ChainDeal { id: string; at: number; height: number; keys: Record<string, Did>; plan: Body; lines: MoneyLine[]; facts: Fact[]; txs: { height: number; tx: ChainTx }[]; closed: { at: number; height: number; closure: Body } | null; who: Record<string, Did> }
 export interface Trail { key: string; buyer: Did; startedAt: string; need: string; steps: Step[]; order: string | null }
 /** What a device agent (a refrigerator, a car) told its owner's agent. */
 export interface DeviceNeed { id: string; state: 'working' | 'asked' | 'done' | 'refused' | 'failed'; title?: string; reason?: string; amount?: { amount: number; currency: string }; agreement?: string; at: string; problem?: string }
@@ -68,6 +79,10 @@ export class WorldStore {
   bank = new Map<Did, Record<string, number>>()
   listings = new Map<Did, Map<string, Listing>>()
   devices = new Map<Did, DeviceState>()
+  blocks: ChainBlock[] = []
+  chainDeals = new Map<string, ChainDeal>()
+  /** Sums of the lines: only the sides open them, each for itself. */
+  private sums = new Map<string, { cap: number; currency: string }>()
   records: (SignedRecord & { at: string })[] = []
   private recSeen = new Set<string>()
   version = 0
@@ -86,7 +101,7 @@ export class WorldStore {
   }
   reset() {
     this.msgs.clear(); this.msgList = []; this.orders.clear(); this.orderAlias.clear(); this.orderList = []
-    this.trails.clear(); this.balances.clear(); this.bank.clear(); this.listings.clear(); this.devices.clear(); this.records = []; this.recSeen.clear()
+    this.trails.clear(); this.balances.clear(); this.bank.clear(); this.listings.clear(); this.devices.clear(); this.blocks = []; this.chainDeals.clear(); this.sums.clear(); this.records = []; this.recSeen.clear()
   }
   name(did: Did | null | undefined) { return did ? this.byDid.get(did)?.name ?? did.slice(did.lastIndexOf(':') + 1).slice(0, 8) + '…' : '—' }
   role(did: Did | null | undefined) { return did ? this.byDid.get(did)?.role ?? '' : '' }
@@ -180,6 +195,7 @@ export class WorldStore {
       }
       case 'device.answer': { const q = this.device(env.to).questions.get(String(b.question ?? '')); if (q && !q.answer) q.answer = { ok: b.ok === true, at: m.at }; return }
       case 'chain.deal': return this.chainDeal(m, b)
+      case 'chain.block': return this.block(b as unknown as ChainBlock)
       case 'indexer.search': case 'indexer.results': case 'node.quote.request': case 'node.quote': case 'accord.error': this.trailStep(m); return
       case 'agreement.propose': return this.propose(m, e)
       case 'agreement.accept': {
@@ -225,7 +241,7 @@ export class WorldStore {
       const aq = ((t.arbiter_quotes as Body[] | undefined) ?? []).find(q => q.issuer === arb)
       const sq = ((offer.quotes as Body[] | undefined) ?? []).find(q => q.issuer === obj(offer.roles).seller)
       const pc = obj(obj(sq?.terms).parcel)
-      o = { key: id, id: null, offerId: id, createdAt: m.at, updatedAt: m.at, roles: obj(offer.roles) as Record<string, Did>, items,
+      o = { key: id, id: null, offerId: id, createdAt: m.at, updatedAt: m.at, sphere: String(offer.profile ?? '').split('/')[0]!, terms: t, proposeSeq: m.seq, roles: obj(offer.roles) as Record<string, Did>, items,
         from: d.from ? { code: String(obj(d.from).code ?? ''), name: String(obj(d.from).name ?? '') } : null,
         delivery: d.price ? { price: dprice ?? 0, eta_hours: Number(d.eta_hours ?? 0), service: String(d.service ?? '') } : null,
         goods: amt(t.goods_max_total) ?? amt(st.goods_max_total) ?? 0, total: amt(t.total_max) ?? ((amt(st.goods_max_total) ?? 0) + (dprice ?? 0)), currency: String(pay.currency ?? obj(t.total_max).currency ?? this.currency()),
@@ -253,6 +269,13 @@ export class WorldStore {
    * the deal state holds only what everyone can see (who locked, the facts, the outcome).
    */
   private chainDeal(m: Msg, b: Body) {
+    const ln = obj(b.line), op = obj(ln.opening)
+    if (typeof op.cap === 'number') {
+      const key = String(b.escrow) + ':' + ln.index, l = this.chainDeals.get(String(b.escrow))?.lines.find(x => x.index === ln.index)
+      this.sums.set(key, { cap: op.cap, currency: String(op.currency) })
+      if (l) { l.amount = op.cap; l.currency = String(op.currency) }
+      if (this.sums.size > 9000) for (const k of [...this.sums.keys()].slice(0, 3000)) this.sums.delete(k)
+    }
     const o = this.order(String(b.escrow ?? ''))
     if (!o) return
     this.attach(o, m)
@@ -267,6 +290,45 @@ export class WorldStore {
     if (b.kind === 'closed') { const c = obj(ch.closure); es.closure = c; es.state = c.refunded === true ? 'refunded' : 'settled' }
     this.escrow(o, { ...es, facts: [...es.facts] })
   }
+
+  /** The deals put together from the blocks alone: the same way a stranger could. */
+  private block(b: ChainBlock) {
+    this.blocks.push(b)
+    if (this.blocks.length > 3000) this.blocks.splice(0, 1000)
+    for (const tx of b.txs) {
+      if (!tx.ok) continue
+      const id = String(tx.body.escrow ?? obj(tx.body.fact).agreement ?? '')
+      if (tx.body.plan && tx.body.keys && !this.chainDeals.has(id))
+        this.chainDeals.set(id, { id, at: b.time, height: b.height, keys: tx.body.keys as Record<string, Did>, plan: obj(tx.body.plan), lines: [], facts: [], txs: [], closed: null, who: {} })
+      const d = this.chainDeals.get(id)
+      if (!d) continue
+      d.txs.push({ height: b.height, tx })
+      const role = Object.keys(d.keys).find(r => d.keys[r] === tx.from)
+      const f = tx.body.fact ? obj(tx.body.fact) : null
+      if (tx.seen.who) d.who[role ?? String(f?.role ?? 'arbiter')] = tx.seen.who
+      if (f) d.facts.push({ event: String(f.event), role: String(f.role), at: b.time, height: b.height, tx: tx.id, data: obj(f.data) })
+    }
+    for (const e of b.deals) {
+      const d = this.chainDeals.get(e.escrow)
+      if (!d) continue
+      for (const l of e.lines ?? []) if (!d.lines.some(x => x.index === l.index)) {
+        const known = this.sums.get(e.escrow + ':' + l.index)
+        d.lines.push({ index: l.index, payout: l.payout, funder: l.funder, state: 'locked', currency: known?.currency ?? this.currency(), ...(known ? { amount: known.cap } : {}) })
+      }
+      const line = d.lines.find(l => l.index === e.line)
+      if (line && (e.kind === 'released' || e.kind === 'refundable')) line.state = e.kind
+      if (line && e.kind === 'moved') line.state = 'moved'
+      if (line && e.kind === 'claimed') {
+        const t = b.txs.find(x => x.type === 'shield.escrow.claim' && x.body.escrow === e.escrow && x.body.line === e.line)
+        line.state = obj(t?.body.inputs).mode === 1 ? 'returned' : 'paid'
+        if (t?.seen.paid !== undefined) { line.paid = t.seen.paid; line.rest = t.seen.rest ?? 0 }
+      }
+      if (e.kind === 'closed' && !d.closed) d.closed = { at: b.time, height: b.height, closure: obj(e.closure) }
+    }
+    if (this.chainDeals.size > 900) for (const k of [...this.chainDeals.keys()].slice(0, 300)) this.chainDeals.delete(k)
+  }
+  /** The deal on the network of this order, and the other way round. */
+  chainOf(o: Order | undefined): ChainDeal | undefined { return o?.id ? this.chainDeals.get(o.id) : undefined }
 
   private step(o: Order, m: Msg, kind: Step['kind'], text: string, who: Did | null) {
     if (!o.trail || o.trail.steps.some(s => s.msg === m.key)) return

@@ -10,7 +10,10 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ChainRouteImport } from './routes/chain'
+import { Route as DealsRouteImport } from './routes/deals'
 import { Route as NetworkRouteImport } from './routes/network'
+import { Route as DealIdRouteImport } from './routes/deal/$id'
 import { Route as BuyerIdIndexRouteImport } from './routes/buyer/$id/index'
 import { Route as CourierIdIndexRouteImport } from './routes/courier/$id/index'
 import { Route as DeviceIdIndexRouteImport } from './routes/device/$id/index'
@@ -24,9 +27,24 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ChainRoute = ChainRouteImport.update({
+  id: '/chain',
+  path: '/chain',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DealsRoute = DealsRouteImport.update({
+  id: '/deals',
+  path: '/deals',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const NetworkRoute = NetworkRouteImport.update({
   id: '/network',
   path: '/network',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DealIdRoute = DealIdRouteImport.update({
+  id: '/deal/$id',
+  path: '/deal/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
 const BuyerIdIndexRoute = BuyerIdIndexRouteImport.update({
@@ -67,7 +85,10 @@ const ShopIdOrdersOrderIdRoute = ShopIdOrdersOrderIdRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/chain': typeof ChainRoute
+  '/deals': typeof DealsRoute
   '/network': typeof NetworkRoute
+  '/deal/$id': typeof DealIdRoute
   '/buyer/$id/': typeof BuyerIdIndexRoute
   '/courier/$id/': typeof CourierIdIndexRoute
   '/device/$id/': typeof DeviceIdIndexRoute
@@ -78,7 +99,10 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/chain': typeof ChainRoute
+  '/deals': typeof DealsRoute
   '/network': typeof NetworkRoute
+  '/deal/$id': typeof DealIdRoute
   '/buyer/$id': typeof BuyerIdIndexRoute
   '/courier/$id': typeof CourierIdIndexRoute
   '/device/$id': typeof DeviceIdIndexRoute
@@ -90,7 +114,10 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/chain': typeof ChainRoute
+  '/deals': typeof DealsRoute
   '/network': typeof NetworkRoute
+  '/deal/$id': typeof DealIdRoute
   '/buyer/$id/': typeof BuyerIdIndexRoute
   '/courier/$id/': typeof CourierIdIndexRoute
   '/device/$id/': typeof DeviceIdIndexRoute
@@ -103,7 +130,10 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/chain'
+    | '/deals'
     | '/network'
+    | '/deal/$id'
     | '/buyer/$id/'
     | '/courier/$id/'
     | '/device/$id/'
@@ -114,7 +144,10 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/chain'
+    | '/deals'
     | '/network'
+    | '/deal/$id'
     | '/buyer/$id'
     | '/courier/$id'
     | '/device/$id'
@@ -125,7 +158,10 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/chain'
+    | '/deals'
     | '/network'
+    | '/deal/$id'
     | '/buyer/$id/'
     | '/courier/$id/'
     | '/device/$id/'
@@ -137,7 +173,10 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  ChainRoute: typeof ChainRoute
+  DealsRoute: typeof DealsRoute
   NetworkRoute: typeof NetworkRoute
+  DealIdRoute: typeof DealIdRoute
   BuyerIdIndexRoute: typeof BuyerIdIndexRoute
   CourierIdIndexRoute: typeof CourierIdIndexRoute
   DeviceIdIndexRoute: typeof DeviceIdIndexRoute
@@ -156,11 +195,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/chain': {
+      id: '/chain'
+      path: '/chain'
+      fullPath: '/chain'
+      preLoaderRoute: typeof ChainRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/deals': {
+      id: '/deals'
+      path: '/deals'
+      fullPath: '/deals'
+      preLoaderRoute: typeof DealsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/network': {
       id: '/network'
       path: '/network'
       fullPath: '/network'
       preLoaderRoute: typeof NetworkRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/deal/$id': {
+      id: '/deal/$id'
+      path: '/deal/$id'
+      fullPath: '/deal/$id'
+      preLoaderRoute: typeof DealIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/buyer/$id/': {
@@ -217,7 +277,10 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  ChainRoute: ChainRoute,
+  DealsRoute: DealsRoute,
   NetworkRoute: NetworkRoute,
+  DealIdRoute: DealIdRoute,
   BuyerIdIndexRoute: BuyerIdIndexRoute,
   CourierIdIndexRoute: CourierIdIndexRoute,
   DeviceIdIndexRoute: DeviceIdIndexRoute,

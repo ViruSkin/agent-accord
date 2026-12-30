@@ -53,6 +53,7 @@ function Job() {
           </Card>
         </div>
         {o.dispute ? <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm">⚖️ Dispute: “{o.dispute.statement}”.{o.ruling ? ' Ruling: ' + String(o.ruling.data.reason ?? '') : ''}</div> : null}
+        <a href={'/deal/' + (o.id ?? o.offerId)} className="block rounded-2xl bg-indigo-600 px-4 py-3 text-center text-sm font-semibold text-white hover:bg-indigo-700">See this deal from every side: the money, the messages, the blockchain →</a>
         <UnderTheHood msgs={o.msgs} viewer={me.did} />
       </div>
     </Shell>
