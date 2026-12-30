@@ -7,6 +7,7 @@ import { buy } from '../../../accord-agent/examples/commerce/buy.ts';
 import { familyCharter } from '../../../accord-agent/examples/family/family.ts';
 import type { Agent } from '../../../accord-agent/src/index.ts';
 import { areaByName } from '../phuket.ts';
+import { purseScreen } from './purse-view.ts';
 import { closed, DAY, must, readJson, type StartSphere } from './site.ts';
 
 const NAME = 'Corner Light Shop';
@@ -36,6 +37,7 @@ export const family: StartSphere = async s => {
   })) as [{ a: Agent; member: { name: string; did: Agent['did']; url: string } }, { a: Agent; member: { name: string; did: Agent['did']; url: string } }, { a: Agent; member: { name: string; did: Agent['did']; url: string } }];
   const say = async (a: Agent, text: string) => { const q = (await a.purses.until(() => a.purses.questions().find(x => x.title.includes(text))))!; await a.purses.answer(q.id, true); };
   let id = '';
+  const screen = purseScreen(s, { id: 'purse-family', name: 'The Saetang family', kind: 'family', about: 'Two parents and a daughter with pocket money', members: [mom, dad, kid].map(x => ({ a: x.a, name: x.member.name })), purse: () => id });
   const open = async () => {
     mom.a.purses.propose(familyCharter({ name: 'Home', adults: [mom.member, dad.member], children: [{ member: kid.member, pocket: money(100) }], freely: { max: money(3_000), per: { count: 50, ms: DAY } } }));
     await Promise.all([dad, kid].map(x => say(x.a, 'invites you')));
@@ -44,19 +46,22 @@ export const family: StartSphere = async s => {
 
   return { id: 'family', async story(t) {
     if (!id) await open();
+    await screen.show();
     if (mom.a.purses.balance(id, s.currency) < 500_000) {
       for (const x of [mom, dad]) must(await x.a.purses.put(id, money(5_000), 'for the month'), 'the contribution');
       await Promise.all([mom, dad, kid].map(x => x.a.party!.purseWallet(id).waitUntil(() => x.a.purses.balance(id, s.currency) >= 500_000)));
       t.log('family: both parents put money into the common purse');
+      await screen.show();
     }
     const child = t.r.chance(0.5), who = child ? kid.a : mom.a, title = child ? `a lamp for my room` : 'bulbs for the kitchen';
     const buying = buy(who, { query: { schema: 'goods', type: 'commerce.listing', filters: [{ path: 'category', op: 'eq', value: 'lighting.bulbs' }] }, quantity: 2, zone: geo, address: { city: 'Phuket', street: 'Kamala', name: '-', phone: '-' },
       chain: s.chain, arbiters: s.arbiters, policy, fulfillment: 'pickup', onBehalf: { purse: id, title } });
-    if (child) { void say(dad.a, title).then(() => t.log('family: the daughter asks, the father agrees'), () => {}); }
+    if (child) { void say(dad.a, title).then(() => { screen.asked(kid.member.name, title, dad.member.name, true); t.log('family: the daughter asks, the father agrees'); }, () => {}); }
     const r = await buying;
     if (!r.ok) throw new Error((r.refusals ?? []).map(x => x.reason).join('; '));
     const deal = r.agreementId as HashId;
     t.log(`family: ${title}`);
+    await screen.show();
     await t.pause(3, 6);
     must(await shop.node.fact(deal, 'ready'), 'ready');
     const [counter, hand] = proximityPair();
@@ -64,5 +69,6 @@ export const family: StartSphere = async s => {
     await t.pause(2, 5);
     must(await who.deals.fact(deal, 'received'), 'received');
     await closed(who.party!, deal);
+    await screen.show();
   } };
 };

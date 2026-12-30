@@ -42,6 +42,10 @@ export interface Site {
   /** A person with an agent, a passport of the sphere and money in the bank. */
   person(o: { id: string; name: string; from: Registry; claims?: Record<string, Json>; area: string; funds?: number; cash?: Cash; indexers?: { did: Did; url: string }[] }): Promise<Agent>;
   add(p: Participant, keys?: KeyPair): Participant;
+  /** Tell the screen who lives here now (it is told by itself when a sphere is ready). */
+  introduce(): void;
+  /** The name of a participant by the beginning of its key. */
+  who(key: string): string | undefined;
   onStop(fn: () => void): void;
 }
 /** Tools of a story: a random choice, a human pause, a line in the log. */

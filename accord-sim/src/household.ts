@@ -63,6 +63,7 @@ export async function startHousehold(s: HouseholdSite): Promise<Household> {
   const srv = await startGateway(gw, { port: 0, chain: s.chain });
   s.joined(gw.did, gw.agent.party!);
   s.bank(gw.agent, s.spec.funds);
+  s.add({ id: 'gateway', role: 'gateway', name: `Gateway of ${s.spec.name}`, did: `gateway:${gw.did}` as Did, url: gw.url ?? '', profile: { acts_as: gw.did } });
   s.add({ id: s.spec.id, role: 'buyer', name: s.spec.name, did: gw.did, url: gw.url ?? '', places: [{ name: `${s.spec.address.house} ${s.spec.address.street}`, geo: s.spec.zone, kind: 'home' }],
     profile: { area: s.spec.district, address: s.spec.address_line, phone: s.spec.address.phone } }, gw.agent.keys);
 
