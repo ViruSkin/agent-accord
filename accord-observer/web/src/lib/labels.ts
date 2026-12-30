@@ -64,6 +64,7 @@ export function describe(env: Envelope): string {
     case 'issuer.cashout': return 'cashes out to the bank account'
     case 'issuer.cashed': return `bank credits the account: ${money(b.amount, b.currency)}`
     case 'chain.bank': { const bal = obj(b.balances); return `bank account ${Object.entries(bal).map(([c, a]) => money(a, c)).join(', ') || '0'}` }
+    case 'chain.block': return `block ${b.height}: ${(b.txs as unknown[] | undefined)?.length ?? 0} operations`
     case 'chain.deal': { const c = obj(b.change); return b.kind === 'fact' ? `network: fact "${obj(c.fact).event}" recorded` : b.kind === 'closed' ? (obj(c.closure).refunded === true ? 'network: deal refunded' : 'network: deal closed') : `network: deal ${String(b.kind)}` }
     case 'ledger.stake': return `locks a stake of ${money(b.amount)}`
     case 'arbiter.dispute': return `opens a dispute: "${b.statement}"`

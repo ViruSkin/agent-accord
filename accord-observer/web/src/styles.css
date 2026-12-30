@@ -169,3 +169,8 @@
 
 /* map: keep Leaflet panes below popovers (select, tooltips) */
 html, body { height: 100%; }
+
+/* money on its way: dashes run along the line */
+.flow { stroke-dasharray: 7 6; animation: flow 1s linear infinite; }
+@keyframes flow { to { stroke-dashoffset: -13; } }
+@media (prefers-reduced-motion: reduce) { .flow { animation: none; } }

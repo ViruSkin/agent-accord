@@ -10,6 +10,8 @@ every deal event on the Accord network. It is a demonstration and debugging tool
    - sending and receiving envelopes over WebSocket (journal subscriptions, indexer and arbiter streams);
    - a participant's account at the world's bank (`chain.bank`): the bank's books outside the network, the balance at the moment of change; the screens show the bank account with the wallet next to it;
    - deal events and balances on the Accord network (`chain.deal`, `chain.balance`): the network uses its own connection, bypassing envelopes, so the simulated world relays to the hub what each participant's wallet sees. Amounts on the network are hidden and the goods in the offer are sealed; "god mode" opens them. The screen itself asks the hub to open the goods, the delivery price and the total of each order and shows them in the order card;
+   - every block of the network (`chain.block`, relayed by the simulated world): the operations as a stranger reads them, and next to them who the sides are and what was paid. The screens
+     "Blockchain" and "Deal" are built on it: a deal can be looked at as a stranger, as each side, or with everything open;
    - new journal records.
 
    Every copy has `seen_by` — whose code saw it. The "who sees what" mode is built on it.
