@@ -50,7 +50,7 @@
 - **Breaking:** an appeal (spec 06, 12 §Appeal, ADR 0164): `appeal` in an arbiter's quote and in `plan.draw`, `appeal: true` in `shield.escrow.deposit`; the events `standing`, `appealed`, `stands`; `appealed` in the closure; `appeal` and `appealed` in `arbiter.case`.
 - **Breaking:** stakes under judges (spec 06, 09, 12 §Judged stake, ADR 0165): `terms` in `stake.lock`, the operations `stake.accuse`, `stake.answer`, `stake.vote`; the message `accreditor.stake`; `deposit` of an accreditation is a stake.
 - Votes given to somebody else and votes by securities (spec 12 §Secret ballot, ADR 0166): `proxy` in `vote.cast`, `asset` in `vote.open`.
-- `auction/v0` (spec 05 §Auction, ADR 0167): choice by points (`score`), several winners (`winners`, `slot`), refusals in the result (`open`, the mark `refused`), `values` in a bid, `evidence`. Profile `supply/v0`: purchases between enterprises and public procurement.
+- `auction/v0` (spec 05 §Auction, ADR 0167): choice by points (`score`), several winners (`winners`, `slot`), refusals in the result (`open`, the mark `refused`), `values` in a bid, `evidence`. Profile `supply/v0`: purchases between enterprises and public procurement; the tender says who brings the goods, a batch may go as a parcel. `parcel/v0`: payment by the recipient (`paid_by`).
 - One-time blind tokens (ADR 0114): spec 09 §One-time tokens.
 - hire/v0: a job board (ADR 0126) — anonymous candidate cards, invitations; record `jobs.rules`, messages `jobs.*`; the application field `card`. **Breaking:** schema `jobs` 0.2 —
   `requires` of a vacancy is a list `{ type, fields, match }`, a required `status`, new `employment` and `text`.
