@@ -457,6 +457,11 @@ function titled(offer: Body): string | undefined {
     case 'tickets': { const n = list(t.seats).length; return `${String(obj(q[0]?.session).title ?? 'Tickets')}, ${n} ${n === 1 ? 'ticket' : 'tickets'}` }
     case 'stay': { const h = q[0] ?? {}; return `${String(h.room_type ?? 'A room')}, ${String(h.nights)} ${Number(h.nights) === 1 ? 'night' : 'nights'}` }
     case 'clinic': return String(obj(q[0]?.service).title ?? '') || undefined
+    case 'board': return String(obj(q[0]?.what ?? t.what).title ?? '') || undefined
+    case 'bond': return 'Deposit for a listing'
+    case 'lease': return t.month === undefined ? String(q[0]?.unit ?? t.unit ?? '') || undefined : `Rent, month ${Number(t.month) + 1}`
+    case 'telecom': return t.period === undefined ? String(obj(q[0]?.plan).code ?? '') || undefined : `Mobile, month ${Number(t.period) + 1}`
+    case 'gov': return String(obj(q[0]).title ?? '') || undefined
     case 'works': return list(q[0]?.stages).map(x => String(x.title)).join(', ') || undefined
     case 'transit': return 'A day in the city'
     case 'media': return String(obj(q[0]?.what).title ?? '') || undefined
