@@ -25,15 +25,21 @@ import { exchange } from './exchange.ts';
 import { stocks } from './stocks.ts';
 import { payroll } from './payroll.ts';
 import { benefits } from './benefits.ts';
+import { supply } from './supply.ts';
+import { hire } from './hire.ts';
+import { pharmacy } from './pharmacy.ts';
+import { house } from './house.ts';
+import { family } from './family.ts';
 
-export const SPHERES: Record<string, StartSphere> = { taxi, food, appointment, rental, tickets, stay, clinic, parcel, travel, works, transit, media, utility, board, lease, telecom, gov, tours, fund, property, credit, exchange, stocks, payroll, benefits };
+export const SPHERES: Record<string, StartSphere> = { taxi, food, appointment, rental, tickets, stay, clinic, parcel, travel, works, transit, media, utility, board, lease, telecom, gov, tours, fund, property, credit, exchange, stocks, payroll, benefits, supply, hire, pharmacy, house, family };
 
 /** One story at a time, the spheres in turn: the load on the computer does not depend on how many spheres there are. */
 export class SpheresLife {
   private running = true;
-  constructor(private readonly spheres: Sphere[], private readonly t: Tell, private readonly calm = 1) {}
+  constructor(private readonly spheres: Sphere[], private readonly t: Tell, private readonly calm = 1, /** They may join later: until the first one there is nothing to play. */ private readonly first: Promise<void> = Promise.resolve()) {}
   stop() { this.running = false; }
   async run() {
+    await this.first;
     while (this.running && this.spheres.length) for (const s of this.t.r.picks(this.spheres, this.spheres.length, this.spheres.length)) {
       await this.t.pause(4 * this.calm, 10 * this.calm);
       if (!this.running) return;
