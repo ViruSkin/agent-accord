@@ -28,7 +28,13 @@ Generation is seeded: the same `--seed` gives the same world. The world's data i
 | Delivery | Gecko Express, Cool Bag Riders (chilled and frozen), Longtail Parcel, Hornbill Express, Lotus Post, Island Post, Gibbon Express, Big Load (large items, up to 1 t). Each has its own rates, weight and size limits and fragile handling; the buyer takes the cheapest suitable one, so different parcels leave with different carriers |
 | Infrastructure | an accreditor, a verifier, the Accord network (its own validator), a ฿ issuing bank with a reserve (Andaman Bank, `accord-issuer`): every participant has an account in baht, and money is minted from the account into the wallet at the moment of payment (ADR 0102), 2 arbiters with a stake (Andaman, Siam Trade), an insurer (Andaman Cargo Insurance, insures orders from ฿5,000) |
 | A household | a person with their own gateway, a refrigerator that buys everyday food by itself and asks about delicacies, a car that parks and has itself repaired (`src/household.ts`, ADR 0110); the workshop Pit Lane and the Andaman Mall parking |
+| Other spheres | taxi (three cars), ready meals (two kitchens and a courier), a salon, rental of scooters and cars (two companies), a cinema; each has its own registry, indexer and person (`src/spheres/`) |
 | Buyers | 12: Thais and foreigners living on the island; an address in an area; ฿30,000 – 150,000 in a bank account, the wallet is empty |
+
+## Adding a sphere (`src/spheres/`)
+A sphere is one file and a line in `src/spheres/index.ts`. The file exports a function that gets the world (`Site`: a registry, an indexer, a service, a person with money) and
+returns `story()` — one story from a wish to the money paid out. The spheres take turns, one story at a time, so their number does not add to the load. The world itself knows nothing about them.
+Check it with `bun test test/spheres.test.ts`.
 
 ## Life of the world: the director and the bots (`src/director.ts`)
 

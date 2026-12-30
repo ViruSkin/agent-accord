@@ -7,6 +7,7 @@ import { quotePurchase, executePurchase, disputeDeposit } from '../../accord-age
 import type { QueryTemplate } from '../../accord-agent/src/index.ts';
 import type { SimWorld, SimBuyer } from './world.ts';
 import { HouseholdLife } from './household.ts';
+import { SpheresLife } from './spheres/index.ts';
 import { makeRand, type Rand } from './random.ts';
 
 /** How the deal will go. */
@@ -52,6 +53,7 @@ export class Director {
   readonly plans = new Map<HashId, Plan>();
   readonly outcomes: { id: HashId; story: Story; state: string; title: string }[] = [];
   readonly home: HouseholdLife;
+  readonly spheres: SpheresLife;
   private handed = new Set<HashId>();
   private r: Rand;
   private speed: number;
@@ -69,6 +71,7 @@ export class Director {
     this.log = o.log ?? (() => {});
     this.wireShops(); this.wireCarriers(); this.wireArbiters(); this.wireBuyers();
     this.home = new HouseholdLife(w.household, this, makeRand((o.seed ?? 7) + 1), (a, b) => this.pause(a, b), this.log, this.calm);
+    this.spheres = new SpheresLife(w.spheres, { r: makeRand((o.seed ?? 7) + 2), pause: (a, b) => this.pause(a, b), log: this.log }, this.calm);
   }
 
   /** A human pause: from min to max seconds, sped up. */
@@ -227,6 +230,7 @@ export class Director {
     this.running = true;
     let made = 0, revoked = false;
     this.home.run();
+    void this.spheres.run();
     const loop = async (b: SimBuyer) => {
       await this.pause(0, this.calm > 1 ? 90 * this.calm : 8);   // a calm world starts calmly too
       while (this.running && (o.purchases === undefined || made < o.purchases)) {
@@ -247,5 +251,5 @@ export class Director {
     this.log(`accreditation revoked: ${arb.a.node.config().name}`);
   }
 
-  stop() { this.running = false; this.home.stop(); for (const s of this.stops) s(); }
+  stop() { this.running = false; this.home.stop(); this.spheres.stop(); for (const s of this.stops) s(); }
 }

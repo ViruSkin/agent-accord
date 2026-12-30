@@ -8,7 +8,7 @@ import { Director } from '../src/director.ts';
 let w: SimWorld, d: Director;
 const said: string[] = [];
 beforeAll(async () => {
-  w = await startSimWorld(generateWorld({ seed: 42 }), { dir: new URL('../.test-data/household/', import.meta.url).pathname, policy: { confirm_ms: 5_000, handover_ms: 60_000 } });
+  w = await startSimWorld(generateWorld({ seed: 42 }), { dir: new URL('../.test-data/household/', import.meta.url).pathname, spheres: [], policy: { confirm_ms: 5_000, handover_ms: 60_000 } });
   d = new Director(w, { speed: 30, log: s => said.push(s) });
 }, 120_000);
 afterAll(() => { d?.stop(); w?.stop(); });
