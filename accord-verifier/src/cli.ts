@@ -1,6 +1,7 @@
 // Verifier operator command line.
 import { parseArgs } from 'node:util';
 import { HttpChannel, rotateParticipantKeys, type CredentialKind, type Did } from 'accord-core';
+import { ChainClient } from '../../accord-chain/src/index.ts';
 import { Verifier } from './verifier.ts';
 import { startServer } from './server.ts';
 
@@ -14,6 +15,7 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
 
   apply-accreditation --accreditor <did> --url <http://…> --name <name> [--public-url <address of this verifier>]
                       [--kinds person,organization] [--contact …]
+                      [--chain-url <node url> --chain-id <name>]   if the accreditor requires a stake: it is locked on its terms
   accreditation-wait                     wait for the accreditor's decision (it arrives by itself)
 
   applications [--all]                   passport applications
@@ -32,7 +34,7 @@ const { values: o, positionals: [cmd, arg] } = parseArgs({
   allowPositionals: true,
   options: {
     data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, all: { type: 'boolean' }, days: { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' }, 
-    reason: { type: 'string' }, accreditor: { type: 'string' }, url: { type: 'string' }, name: { type: 'string' }, kinds: { type: 'string' },
+    'chain-url': { type: 'string' }, 'chain-id': { type: 'string' }, reason: { type: 'string' }, accreditor: { type: 'string' }, url: { type: 'string' }, name: { type: 'string' }, kinds: { type: 'string' },
     contact: { type: 'string' }, 'public-url': { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
 });
@@ -57,7 +59,10 @@ try {
       const url = need(o.url, '--url');
       const st = await (await open()).applyForAccreditation(new HttpChannel(url), need(o.accreditor, '--accreditor') as Did, url, {
         name: need(o.name, '--name'), ...(o['public-url'] ? { url: o['public-url'] } : {}), kinds: (o.kinds ?? 'person,organization').split(',') as CredentialKind[], ...(o.contact ? { contact: o.contact } : {}),
-      });
+      }, o['chain-url'] ? async body => {
+        const c = await ChainClient.connect(o['chain-url']!, (await open()).keys, need(o['chain-id'], '--chain-id'));
+        try { const r = await c.send('stake.lock', body); if (!r.ok) throw new Error(`the stake was not locked: ${r.error}`); return r.id; } finally { c.close(); }
+      } : undefined);
       console.log(`application submitted: ${st.application_id}, status ${st.status}`);
       break;
     }

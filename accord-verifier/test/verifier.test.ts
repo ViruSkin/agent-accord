@@ -21,6 +21,7 @@ const state = generateKeyPair();
 const stateLog = await Log.open(state, new MemoryLogStorage());
 let accApproved = false;
 const accSrv = serveParticipant({ keys: state, port: 0, log: stateLog, handlers: {
+  'accreditor.stake': async e => replyTo(state, e, { type: 'accreditor.stake', body: { chain: null, verifier_min_stake: null, stake_terms: null } }),
   'accreditor.apply': async e => replyTo(state, e, { type: 'accreditor.application', body: { id: 'AAAAAAAAAAAAAAAAAAAAAA', status: 'pending', accreditation: null, reason: null } }),
   [MT_LOG_GET]: e => handleLogGet(state, stateLog, e),
 }, streams: {
