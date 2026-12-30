@@ -39,7 +39,7 @@ a buyer that does not take what it ordered.
 - The auction of the core has points, several winners and refusals for every sphere, not only for this one.
 - Whether the goods are like the sample is judged by people, and in a dispute by the arbiter.
 - That a public tender is not concluded while a refusal is disputed is kept by the buyer's agent and seen by everybody; the network does not enforce it.
-- Collusion of bidders is not caught, as in ADR 0084.
+- Collusion of bidders is not caught, as in ADR 0084; bids of one owner — [0168](0168-tender-rules.md).
 
 ## Rejected
 - Points relative to the best bid ("the lowest price gets everything, the others in proportion"): a dummy bid changes who wins.
@@ -49,5 +49,4 @@ a buyer that does not take what it ordered.
 ## Deferred
 - Requirements met by separate documents (a certificate for one kind of goods), not by a claim of the passport.
 - One batch in several parcels.
-- Several different goods in one tender.
 - Tools of the gateway for this sphere.

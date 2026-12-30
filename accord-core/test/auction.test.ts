@@ -1,6 +1,6 @@
 // Auction (ADR 0084): the result is verified by a bidder — signature, reveals, winner rule, own bid.
 import { describe, expect, test } from 'bun:test';
-import { generateKeyPair, bidCommit, signAuctionResult, verifyAuctionResult, auctionWinner, expectedMark, reserveOfferErrors, auctionFindings, bidPoints, ruleErrors, type AuctionResult, type BidFact } from '../src/index.ts';
+import { generateKeyPair, bidCommit, signAuctionResult, verifyAuctionResult, auctionWinner, expectedMark, reserveOfferErrors, auctionFindings, bidPoints, bidFits, judge, ruleErrors, type AuctionResult, type BidFact } from '../src/index.ts';
 
 const org = generateKeyPair(), lot = 'lot-1';
 const bid = (deal: string, amount: number, salt = 's' + deal) => ({ deal, commit: bidCommit({ lot, amount, salt }), amount, salt });
@@ -82,5 +82,31 @@ describe('auction: result', () => {
     expect(verifyAuctionResult(r, { organizer: org.did, lot }).ok).toBe(true);
     expect(auctionFindings({ organizer: org.did, lot, deal: 'a', commit: a.commit, facts: [{ event: 'reveal', role: 'bidder', data: { amount: 100, salt: a.salt } }, { event: 'refused', role: 'organizer', data: { result: r } }] })).toEqual(['the organizer refused the bid: a certificate is required']);
     expect(verifyAuctionResult(signAuctionResult(org, { lot, ...rule, bids: [a, b] }), { organizer: org.did, lot }).ok).toBe(false);
+  });
+  test('one owner — one competitor (ADR 0168): only the best bid of a group takes part, also for the reserve', () => {
+    const rule = { min_price: 1, reverse: true as const, max_price: 1_000, winners: 2, one_per_group: true as const }, of = (d: string, a: number, group?: string) => ({ ...bid(d, a), ...(group ? { group } : {}) });
+    const r = signAuctionResult(org, { lot, ...rule, bids: [of('a', 100, 'g'), of('b', 200, 'g'), of('c', 300)] });
+    expect(['a', 'b', 'c'].map(d => expectedMark(r, d).event)).toEqual(['won', 'lost', 'won']);
+    expect(verifyAuctionResult(r, { organizer: org.did, lot, rule }).ok).toBe(true);
+    const { one_per_group: _, ...plain } = rule;
+    expect(verifyAuctionResult(signAuctionResult(org, { lot, ...plain, bids: [of('a', 100, 'g')] }), { organizer: org.did, lot }).ok).toBe(false);
+  });
+  test('parts of the price: the amount is their sum; judges: only those who judged everybody count, before the reveal', () => {
+    const [j1, j2] = [generateKeyPair(), generateKeyPair()], rule = { min_price: 1, reverse: true as const, max_price: 1_001, parts: [{ name: 'item_0', count: 10 }, { name: 'item_1', count: 1 }], judges: { dids: [j1.did, j2.did], ms: 1_000 },
+      score: { price: 5_000, criteria: [{ name: 'design', weight: 5_000, best: 10, worst: 0, judged: true as const }] } };
+    expect(ruleErrors(rule)).toEqual([]);
+    expect([bidFits(rule, 300, { item_0: 20, item_1: 100 }), bidFits(rule, 299, { item_0: 20, item_1: 100 }), bidFits(rule, 300, { item_0: 30 })]).toEqual([true, false, false]);
+    const mk = (deal: string, item_0: number, says: [typeof j1, number][]) => { const values = { item_0, item_1: 1 }, amount = item_0 * 10 + 1, salt = deal, commit = bidCommit({ lot, amount, salt, values }); return { deal, commit, amount, salt, values, judged: says.map(([k, v]) => judge(k, rule, { organizer: org.did, lot, commit, values: { design: v } })) }; };
+    const a = mk('a', 10, [[j1, 2], [j2, 9]]), b = mk('b', 20, [[j1, 9]]);          // j2 has not judged b: only j1 counts
+    const r = signAuctionResult(org, { lot, ...rule, bids: [a, b] });
+    expect(r.winner).toBe('b');
+    expect(verifyAuctionResult(r, { organizer: org.did, lot, rule }).ok).toBe(true);
+    const bad = { ...b, judged: [{ ...b.judged[0]!, values: { design: 10 } }] };
+    expect(verifyAuctionResult(signAuctionResult(org, { lot, ...rule, bids: [a, bad] }), { organizer: org.did, lot }).ok).toBe(false);
+    expect(() => judge(j1, rule, { organizer: org.did, lot, commit: a.commit, values: { design: 11 } })).toThrow('within the limits');
+    const said = { event: 'judged', role: 'organizer', data: { judged: b.judged } }, rev = { event: 'reveal', role: 'bidder', data: { amount: b.amount, salt: b.salt, values: b.values } }, won = { event: 'won', role: 'organizer', data: { result: r } };
+    const see = (facts: BidFact[]) => auctionFindings({ organizer: org.did, lot, deal: 'b', commit: b.commit, facts: facts as never });
+    expect(see([said, rev, won])).toEqual([]);
+    expect(see([rev, said, won])).toEqual(['the judgements were not in the network before the reveal']);
   });
 });

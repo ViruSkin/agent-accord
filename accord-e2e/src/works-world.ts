@@ -9,7 +9,7 @@ import { startServer as accServe } from '../../accord-accreditor/src/server.ts';
 import { statePolicy } from '../../accord-accreditor/examples/state/policy.ts';
 import { Verifier } from '../../accord-verifier/src/verifier.ts';
 import { startServer as verServe } from '../../accord-verifier/src/server.ts';
-import { worksRegistryPolicy } from '../../accord-verifier/examples/works-registry/policy.ts';
+import { worksRegistryPolicy, type OwnersBook } from '../../accord-verifier/examples/works-registry/policy.ts';
 import { Indexer, startServer as ixServe } from '../../accord-indexer/src/index.ts';
 import { Node, startServer as nodeServe } from '../../accord-node/src/index.ts';
 import { Contractor, publishServices, type Estimate } from '../../accord-node/examples/works/contractor-service.ts';
@@ -40,7 +40,7 @@ export interface WorksWorld {
   stop(): void;
 }
 
-export async function startWorksWorld(o: { dir: string; timing: WorksTiming }): Promise<WorksWorld> {
+export async function startWorksWorld(o: { dir: string; timing: WorksTiming; owners?: OwnersBook }): Promise<WorksWorld> {
   rmSync(o.dir, { recursive: true, force: true });
   mkdirSync(o.dir, { recursive: true });
   const stops: Stoppable[] = [], parties: Party[] = [], agents: Agent[] = [], feeds: TrustFeed[] = [];
@@ -48,7 +48,7 @@ export async function startWorksWorld(o: { dir: string; timing: WorksTiming }): 
 
   const accreditor = await Accreditor.init(d('accreditor'), statePolicy);
   const as = accServe(accreditor, 0); stops.push(as);
-  const registry = await Verifier.init(d('registry'), worksRegistryPolicy());
+  const registry = await Verifier.init(d('registry'), worksRegistryPolicy({ owners: o.owners }));
   const rs = verServe(registry, 0); stops.push(rs);
   await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Registry of tradespeople', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
   const accd = registry.awaitAccreditation();

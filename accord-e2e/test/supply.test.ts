@@ -46,9 +46,9 @@ afterAll(async () => { W?.stop(); await shutdownZk(); });
 
 test('the plans are accepted by the network; quantities add up; a crooked tender is not opened', () => {
   const about = { v: 0, shares: [60, 40], ...base() } as unknown as TenderAbout;
-  expect([shareOf(about, 0), shareOf(about, 1)]).toEqual([[30_000, 30_000], [20_000, 20_000]]);
-  expect([0, 1, 2].flatMap(i => shareOf({ ...about, quantity: 101_000, shares: [34, 33, 33], batches: { ...about.batches, count: 3 } }, i)).reduce((x, y) => x + y)).toBe(101_000);
-  expect(contractPlan(about, contractPrice(about, 0, CUR, 5_000), 1).payouts).toHaveLength(3);
+  expect([shareOf(about, 0), shareOf(about, 1)]).toEqual([[[30_000], [30_000]], [[20_000], [20_000]]]);
+  expect([0, 1, 2].flatMap(i => shareOf({ ...about, quantity: 101_000, shares: [34, 33, 33], batches: { ...about.batches, count: 3 } }, i).flat()).reduce((x, y) => x + y)).toBe(101_000);
+  expect(contractPlan(about, contractPrice(about, 0, CUR, { amount: 5_000 }), 1).payouts).toHaveLength(3);
   expect(batchPlan(about, 1).payouts).toHaveLength(3);
   const lot = { lot: 'x', currency: CUR, min_price: 1, max_price: 2, reverse: true, deposit: 1, closes_at: '', reveal_ms: 1, pay_ms: 1, about } as never as AuctionLot;
   expect(tenderErrors(lot)).toEqual(['shares: one for each winner, not growing, 100 in all']);

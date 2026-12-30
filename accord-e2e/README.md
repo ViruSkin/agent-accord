@@ -116,6 +116,7 @@ All organizations get passports from the verifier and register with the indexers
     - `tours.test.ts` — the "group tours" sphere (ADR 0088, profile tours/v0)
     - `works.test.ts` — the "contract works" sphere (ADR 0036, profile works/v0)
     - `supply.test.ts` — purchases between enterprises and public procurement (ADR 0167, profile supply/v0)
+    - `supply-rules.test.ts` — rules of tenders (ADR 0168): one owner, questions, low prices, experience, items, a commission, joint purchases, tender control
 
 ```bash
 bun install

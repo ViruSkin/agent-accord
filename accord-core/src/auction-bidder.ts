@@ -11,17 +11,17 @@ import type { Json, HashId } from './canonical.ts';
 import type { Quote } from './quote.ts';
 import type { ArbiterCase } from './arbitration.ts';
 import type { DealClient } from './deal-client.ts';
-import { AUCTION_PROFILE, BID_PAYOUT, bidPlan, bidCommit, bidFits, ruleOf, type BidMark, verifyAuctionResult, expectedMark, reserveOfferErrors, type AuctionRule, type BidValues, type AuctionLot, type AuctionResult } from './auction.ts';
+import { AUCTION_PROFILE, BID_PAYOUT, bidPlan, bidCommit, bidFits, judgedLate, revealAt, ruleOf, type BidMark, verifyAuctionResult, expectedMark, reserveOfferErrors, type AuctionRule, type BidValues, type AuctionLot, type AuctionResult } from './auction.ts';
 
 export interface LotTerms { lot: AuctionLot; arbiters: Did[]; deal_key: Did; pay_to: Json }
 export interface CheckedLot { organizer: Did; url: string; quote: Quote; terms: LotTerms }
 /** What the bidder remembers about a bid: the amount and the salt — held only by it until the reveal. */
-export interface MyBid { lot: string; organizer: Did; amount: number; salt: string; commit: string; closes_at: string; reveal: boolean; revealed?: boolean; outcome?: BidMark; result?: AuctionResult; marks?: string[]; values?: BidValues; rule?: AuctionRule; /** Which winner's place is ours (ADR 0167). */ slot?: number }
+export interface MyBid { lot: string; organizer: Did; amount: number; salt: string; commit: string; /** When to reveal: the closing, or the end of the judges' time. */ closes_at: string; reveal: boolean; revealed?: boolean; outcome?: BidMark; result?: AuctionResult; marks?: string[]; values?: BidValues; rule?: AuctionRule; /** Which winner's place is ours (ADR 0167). */ slot?: number }
 /**
  * Bid outcome: the result is verified (signature, reveals, rule, our bid) — or errors to take to the arbiter. reserve —
  * we are in the reserve (place in the order): the deposit waits; won with price — the lot is offered to us at our bid.
  */
-export type BidOutcome = { deal: HashId; ok: true; won: boolean; price: number | null; result: AuctionResult; reserve?: number; /** Our place among several winners. */ slot?: number; /** The organizer did not admit the bid: the reason; it can be disputed. */ refused?: string } | { deal: HashId; ok: false; errors: string[] };
+export type BidOutcome = { deal: HashId; ok: true; won: boolean; price: number | null; result: AuctionResult; reserve?: number; /** Our place among several winners. */ slot?: number; /** The organizer did not admit the bid: the reason; it can be disputed. */ refused?: string; /** Another bid of the same owner was better: only it took part. */ related?: string } | { deal: HashId; ok: false; errors: string[] };
 
 /** The bidder's owner: an agent or a node. */
 export interface BidderHost {
@@ -65,7 +65,7 @@ export class Bidder {
    */
   async place(c: CheckedLot, o: { amount: number; chain: { did: Did; url: string }; arbiters: { trusted: { did: Did; url: string }[] }; reveal?: boolean; values?: BidValues; evidence?: Json }): Promise<HashId> {
     const lot = c.terms.lot;
-    if (!bidFits(ruleOf(lot), o.amount, o.values)) throw new Error(lot.score && o.amount >= lot.min_price && o.amount <= lot.max_price! ? `the bid must have values within the limits: ${lot.score.criteria.map(c => `${c.name} (${c.worst}…${c.best})`).join(', ')}` : lot.reverse ? `the bid must be from ${lot.min_price} to ${lot.max_price}` : `the bid must be at least ${lot.min_price}`);
+    if (!bidFits(ruleOf(lot), o.amount, o.values)) throw new Error((lot.score || lot.parts) && o.amount >= lot.min_price && o.amount <= lot.max_price! ? `the bid must have values within the limits: ${[...(lot.score?.criteria ?? []).filter(c => !c.judged).map(c => `${c.name} (${c.worst}…${c.best})`), ...(lot.parts ?? []).map(p => `${p.name} (× ${p.count})`)].join(', ')}` : lot.reverse ? `the bid must be from ${lot.min_price} to ${lot.max_price}` : `the bid must be at least ${lot.min_price}`);
     const common = commonArbiters(c.terms.arbiters, o.arbiters.trusted.map(a => a.did));
     if (!common.length) throw new Error('no common arbiter with the organizer');
     const urls = Object.fromEntries(o.arbiters.trusted.filter(a => common.includes(a.did)).map(a => [a.did, a.url]));
@@ -73,7 +73,7 @@ export class Bidder {
     const seat = buildSeat(quotes, k => this.host.seatAddress(k), urls), parts = seatParts(seat);
     const salt = toB64u(crypto.getRandomValues(new Uint8Array(32)));
     const commit = bidCommit({ lot: lot.lot, amount: o.amount, salt, ...(o.values ? { values: o.values } : {}) });
-    const reveal_ms = Date.parse(lot.closes_at) - Date.now() + lot.reveal_ms;
+    const reveal_ms = revealAt(lot) - Date.now() + lot.reveal_ms;
     const ref = `bid:${c.quote.id}`;
     const res = await this.host.client.propose({ profile: AUCTION_PROFILE, roles: { bidder: this.host.did, organizer: c.organizer },
       terms: { lot: lot.lot, commit, reveal_ms, ...(o.evidence !== undefined ? { evidence: o.evidence } : {}), arbiter_quotes: quotes, arbiter_urls: urls, payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: lot.currency,
@@ -84,7 +84,7 @@ export class Bidder {
     this.host.bind(ref, res.id);
     const f = await this.host.client.fund(res.id, [{ cap: lot.deposit, to: c.terms.pay_to as never }]) as { ok: boolean; error?: string | null };
     if (!f.ok) throw new Error(`deposit not locked: ${f.error}`);
-    this.save({ ...this.bids(), [res.id]: { lot: lot.lot, organizer: c.organizer, amount: o.amount, salt, commit, closes_at: lot.closes_at, reveal: o.reveal !== false, rule: ruleOf(lot), ...(o.values ? { values: o.values } : {}) } });
+    this.save({ ...this.bids(), [res.id]: { lot: lot.lot, organizer: c.organizer, amount: o.amount, salt, commit, closes_at: new Date(revealAt(lot)).toISOString(), reveal: o.reveal !== false, rule: ruleOf(lot), ...(o.values ? { values: o.values } : {}) } });
     this.arm(res.id);
     return res.id;
   }
@@ -126,7 +126,9 @@ export class Bidder {
     const v = verifyAuctionResult(f.data?.result, { organizer: b.organizer, lot: b.lot, ...(b.rule ? { rule: b.rule } : {}), mine: { deal, commit: b.commit, amount: b.revealed ? b.amount : null } });
     const word = { won: 'a win', reserve: 'reserve', lost: 'a loss', refused: 'a refusal' } as const;
     let out: BidOutcome, slot: number | undefined;
+    const own = v.ok ? v.result.bids.find(x => x.deal === deal) : undefined, late = own ? judgedLate(this.host.facts(deal) ?? [], own) : [];
     if (!v.ok) out = { deal, ok: false, errors: v.errors };
+    else if (late.length) out = { deal, ok: false, errors: late };
     else if (b.outcome === 'reserve') {
       // we were in the reserve: now the lot is offered to us (by the order of the result) or the reserve is released
       const errs = v.result.sig !== b.result?.sig ? ['the result differs from the one given with the reserve mark'] : event === 'won' ? reserveOfferErrors(v.result, deal, f.data?.after, f.data?.slot) : event === 'lost' ? [] : ['reserve marked twice'];
@@ -136,7 +138,8 @@ export class Bidder {
       const exp = expectedMark(v.result, deal), refused = v.result.bids.find(x => x.deal === deal)?.refused;
       if (exp.event === 'won') slot = exp.rank;
       out = exp.event !== event ? { deal, ok: false, errors: [`the organizer marked "${event}", but by the result it is ${word[exp.event]}`] }
-        : { deal, ok: true, won: event === 'won', price: event === 'won' ? b.amount : v.result.price, result: v.result, ...(event === 'reserve' ? { reserve: exp.rank } : {}), ...(refused !== undefined ? { refused } : {}) };
+        : { deal, ok: true, won: event === 'won', price: event === 'won' ? b.amount : v.result.price, result: v.result, ...(event === 'reserve' ? { reserve: exp.rank } : {}), ...(refused !== undefined ? { refused } : {}),
+          ...(event === 'lost' && own?.group !== undefined ? { related: v.result.bids.find(x => x.group === own.group && x.deal !== deal)?.deal ?? '' } : {}) };
     }
     if (out.ok && out.won && (v.ok && (v.result.winners ?? 1) > 1)) out.slot = slot!;
     this.save({ ...this.bids(), [deal]: { ...b, outcome: event, ...(out.ok && out.won ? { slot: slot! } : {}), ...(out.ok ? { result: out.result } : {}), ...(f.sig ? { marks: [...(b.marks ?? []), f.sig] } : {}) } });

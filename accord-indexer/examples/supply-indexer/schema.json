@@ -100,7 +100,34 @@
         "lot": {
           "type": "text",
           "required": true,
-          "max": 32000
+          "max": 200000
+        }
+      }
+    },
+    "supply.answer": {
+      "description": "The buyer's answer to a question about a tender: for everybody at once, without who has asked",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true,
+          "max": 64
+        },
+        "tender": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "max": 64
+        },
+        "question": {
+          "type": "text",
+          "required": true,
+          "max": 2000
+        },
+        "answer": {
+          "type": "text",
+          "required": true,
+          "max": 8000
         }
       }
     },

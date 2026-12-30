@@ -473,8 +473,8 @@ export class Agent {
     return r;
   }
   /** Who pays in a deal we run: we ourselves, a principal from their allowance, or a joint purse (then refunds go to them too). */
-  payer(o?: { principal: Did; allowance: string } | { purse: string; title: string; /** in whose name, under their power of attorney (an enterprise) */ principal?: Did }) {
-    if (o && 'purse' in o) return { pay_to: this.purses.address(o.purse), as: (profile: string, role: string) => o.principal ? { principals: this.actingFor(o.principal, profile, role) } : {}, fund: (id: HashId, lines: LineTo[]) => { this.purses.use(o.purse, id, o.title); return this.deals.fund(id, lines); } };
+  payer(o?: { principal: Did; allowance: string } | { purse: string; title: string; /** by which rule of the purse; without it — the one that needs the fewest people */ rule?: string; /** in whose name, under their power of attorney (an enterprise) */ principal?: Did }) {
+    if (o && 'purse' in o) return { pay_to: this.purses.address(o.purse), as: (profile: string, role: string) => o.principal ? { principals: this.actingFor(o.principal, profile, role) } : {}, fund: (id: HashId, lines: LineTo[]) => { this.purses.use(o.purse, id, o.title, o.rule); return this.deals.fund(id, lines); } };
     const to = o ? this.allowanceBack(o) : this.payTo();
     if (!to) throw new Error('the principal\'s address is not known: a power of attorney kit is needed');
     return {

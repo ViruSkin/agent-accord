@@ -70,7 +70,7 @@ Each example is a participant of a sphere built on this framework (the second la
 - [examples/telecom-indexer](examples/telecom-indexer/README.md) — profile `telecom/v0` (`accord-protocol/spec/domains/telecom`, ADR 0075).
 - [examples/tours-indexer](examples/tours-indexer/README.md) — profile `tours/v0` (`accord-protocol/spec/domains/tours`, ADR 0088).
 - [examples/works-indexer](examples/works-indexer/README.md) — the `works` schema (ADR 0036, profile `works/v0`): the contractor's profile (`works.contractor`).
-- [examples/supply-indexer](examples/supply-indexer/README.md) — the `supply` schema (ADR 0167, profile `supply/v0`): tenders, awards of public ones, suppliers.
+- [examples/supply-indexer](examples/supply-indexer/README.md) — the `supply` schema (ADR 0167, profile `supply/v0`): tenders, answers to questions, awards of public ones, suppliers.
 
 ## Running
 See [examples/goods-indexer](examples/goods-indexer/README.md) and `bun run cli --help`.

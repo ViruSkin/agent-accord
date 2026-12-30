@@ -93,6 +93,8 @@ describe('enterprise', () => {
     // with a purse of one's own, but in the enterprise's name: the shop asks the network about the power of attorney
     buyer.purses.propose({ name: 'Own', members: [member('Anan', buyer)], rules: [{ name: 'any', of: [buyer.did], votes: 1 }], change: { of: [buyer.did], votes: 1 }, share: 'none' });
     const mine = await buyer.purses.until(() => buyer.purses.ids()[0]);
+    await expect(shopping(buyer, mine, 'in their name')).rejects.toThrow('no valid power of attorney');      // their own agent knows it is revoked
+    (buyer as unknown as { powersGone: () => string[] }).powersGone = () => [];                              // and one that hides it does not get past the shop
     expect(await shopping(buyer, mine, 'in their name').then(r => JSON.stringify(r.refusals), e => (e as Error).message)).toContain('revoked');
     expect(buyer.party!.wallet.balance(CUR)).toBe(own);
     await second.purses.until(() => second.purses.ids().includes(next));

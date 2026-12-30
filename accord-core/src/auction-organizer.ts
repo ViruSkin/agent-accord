@@ -14,7 +14,7 @@ import type { Offer } from './agreement.ts';
 import type { Quote } from './quote.ts';
 import type { StoredDeal } from './provider.ts';
 import { offerSeat, verifySeat, withoutSeat } from './arbitration.ts';
-import { AUCTION_PROFILE, BID_PAYOUT, bidPlan, signAuctionResult, ruleOf, ruleErrors, type BidValues, auctionOrder, expectedMark, type AuctionLot, type AuctionResult, type AuctionBid } from './auction.ts';
+import { AUCTION_PROFILE, BID_PAYOUT, bidPlan, signAuctionResult, ruleOf, ruleErrors, revealAt, judgementOk, type Judgement, type BidValues, auctionOrder, expectedMark, type AuctionLot, type AuctionResult, type AuctionBid } from './auction.ts';
 
 /** Deal event in the network — what the organizer needs. */
 export interface AuctionDealEvent { escrow: string; kind: string; change: Record<string, Json>; line?: { payout: number; opening?: { cap: number; recipient: { owner: string } } | null } }
@@ -48,19 +48,21 @@ export interface AuctionOptions {
   tolerance_ms?: number;
   /** Whether the bidder may take part (ADR 0167): null — yes, otherwise the reason. Asked when the bid is accepted; evidence — terms.evidence of the bid. */
   admit?(lot: AuctionLot, offer: Offer): Promise<string | null>;
+  /** Which bids have a common owner (ADR 0168), asked once before the result: deal → mark, the same for related ones. */
+  groups?(lot: AuctionLot, deals: string[]): Record<string, string>;
   log?: (s: string) => void;
 }
 /** Quote to a bidder: lot, organizer, arbiters, key and address. */
 export interface LotQuoteTerms { lot: AuctionLot; arbiters: Did[]; deal_key: Did; pay_to: Json }
 /** The bidder's deal: lot, bid commitment, reveal period counted from locking, payment (the bidPlan plan). */
 export interface BidTerms { lot: string; commit: string; reveal_ms: number; /** What the bidder shows to be admitted, sealed for the organizer. */ evidence?: Json; payment: { chain: Did; currency: string; plan: Json; keys: Record<string, Did>; pay_to: Record<string, Json> } }
-interface Bid { commit: string; reveal_ms: number; funded_at?: number; amount?: number; salt?: string; values?: BidValues; refused?: string }
+interface Bid { commit: string; reveal_ms: number; funded_at?: number; amount?: number; salt?: string; values?: BidValues; refused?: string; judged?: Judgement[] }
 /**
  * A winner's place: whose it is now (rank — in the order of the result, turn — how many had it before), how the purchase goes.
  * done — the deal is concluded and the deposit has gone back: nothing more is to be bought for this place.
  */
 export interface Slot { deal: string; rank: number; turn: number; price: number; settled?: boolean; bought?: boolean; credited?: boolean; done?: boolean }
-interface LotState { lot: AuctionLot; bids: Record<string, Bid>; result?: AuctionResult; slots?: Slot[]; disputes?: string[]; /** Disputes that are over: whether the organizer has lost. */ ruled?: Record<string, boolean> }
+interface LotState { lot: AuctionLot; bids: Record<string, Bid>; /** The judgements are in the network: no more are taken. */ judged?: true; result?: AuctionResult; slots?: Slot[]; disputes?: string[]; /** Disputes that are over: whether the organizer has lost. */ ruled?: Record<string, boolean> }
 
 const same = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
 
@@ -206,10 +208,10 @@ export class Auctioneer {
     const lq = q.terms as unknown as LotQuoteTerms, t = offer.terms as unknown as BidTerms;
     const s = this.state(lq.lot.lot);
     if (!s || t.lot !== s.lot.lot || typeof t.commit !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(t.commit)) throw new AccordError('forbidden', 'the bid must be for our lot and carry a commitment');
-    const left = Date.parse(s.lot.closes_at) - Date.now();
+    const left = Date.parse(s.lot.closes_at) - Date.now(), judging = s.lot.judges?.ms ?? 0;
     if (left <= 0 || s.result) throw new AccordError('conflict', 'bidding is closed');
     // reveal period from locking — closing plus the reveal window (with clock tolerance)
-    if (Math.abs(t.reveal_ms - (left + s.lot.reveal_ms)) > (this.opts.tolerance_ms ?? 5_000)) throw new AccordError('forbidden', 'the reveal period does not match the auction closing');
+    if (Math.abs(t.reveal_ms - (left + judging + s.lot.reveal_ms)) > (this.opts.tolerance_ms ?? 5_000)) throw new AccordError('forbidden', 'the reveal period does not match the auction closing');
     const p = t.payment;
     if (!p || !this.opts.chains.includes(p.chain) || p.currency !== s.lot.currency || !same(withoutSeat(p.plan as object), bidPlan({ reveal_ms: t.reveal_ms, pay_ms: s.lot.pay_ms, ...(s.lot.reserve ? { reserve: s.lot.reserve } : {}) }))) throw new AccordError('forbidden', `the plan must follow the profile ${AUCTION_PROFILE}`);
     if (p.keys?.organizer !== lq.deal_key || !same(p.pay_to?.organizer, lq.pay_to)) throw new AccordError('forbidden', 'the organizer key and address must be from the quote');
@@ -260,15 +262,46 @@ export class Auctioneer {
   private arm(lot: string) {
     const s = this.state(lot);
     if (!s || s.result) return;
-    const end = Math.max(Date.parse(s.lot.closes_at) + s.lot.reveal_ms, ...Object.values(s.bids).map(b => (b.funded_at ?? 0) + b.reveal_ms));
+    const end = Math.max(revealAt(s.lot) + s.lot.reveal_ms, ...Object.values(s.bids).map(b => (b.funded_at ?? 0) + b.reveal_ms));
+    if (s.lot.judges && !s.judged) {
+      // whoever of the judges is late does not hold the others up
+      const key = `judged:${lot}`, ms = s.lot.judges.ms;
+      clearTimeout(this.timers.get(key));
+      this.timers.set(key, setTimeout(() => { this.timers.delete(key); void this.postJudged(lot).catch(err => this.opts.log?.(`auction ${lot}: ${(err as Error).message}`)); }, Math.max(0, revealAt(s.lot) - Math.min(10_000, ms / 4) - Date.now())));
+    }
     clearTimeout(this.timers.get(lot));
     this.timers.set(lot, setTimeout(() => { this.timers.delete(lot); void this.close(lot).catch(err => this.opts.log?.(`auction ${lot}: ${(err as Error).message}`)); }, Math.max(0, end - Date.now() + 500)));
+  }
+  /** Bids to be judged after the closing: only the commitments. Who made them the sphere does not tell the judges. */
+  toJudge(lot: string): { deal: string; commit: string }[] {
+    const s = this.state(lot);
+    if (!s?.lot.judges || Date.parse(s.lot.closes_at) > Date.now()) return [];
+    return Object.entries(s.bids).filter(([, b]) => !b.refused).map(([deal, b]) => ({ deal, commit: b.commit }));
+  }
+  /** A judge's word on a bid. When every judge has judged every bid, all of it goes to the network at once, otherwise — shortly before the reveal. */
+  async judgement(lot: string, commit: string, j: Judgement): Promise<void> {
+    const s = this.state(lot), e = s && Object.entries(s.bids).find(([, b]) => b.commit === commit && !b.refused);
+    if (!s?.lot.judges || !e || s.judged || Date.parse(s.lot.closes_at) > Date.now()) throw new AccordError('conflict', 'this bid is not being judged now');
+    if (!judgementOk(ruleOf(s.lot), { organizer: this.host.did, lot, commit }, j)) throw new AccordError('forbidden', 'the judgement is not from a judge of this lot or is out of the limits');
+    if (e[1].judged?.some(x => x.judge === j.judge)) throw new AccordError('conflict', 'this judge has already judged the bid');
+    s.bids[e[0]] = { ...e[1], judged: [...(e[1].judged ?? []), j] }; this.save(s);
+    if (Object.values(s.bids).every(b => b.refused || b.judged?.length === s.lot.judges!.dids.length)) await this.postJudged(lot);
+  }
+  private async postJudged(lot: string) {
+    const s = this.state(lot);
+    if (!s || s.judged || s.result) return;
+    this.save({ ...s, judged: true });
+    await Promise.all(Object.entries(s.bids).filter(([, b]) => b.judged).map(async ([deal, b]) => {
+      const f = await this.host.fact(deal, 'judged', { judged: b.judged as unknown as Json }, 'organizer');
+      if (!f.ok) this.opts.log?.(`auction ${lot}: judgements of ${deal}: ${f.error}`);
+    }));
   }
   /** Result: signed, reveals checked, winner by the rule; everyone who revealed gets a won or lost fact with the result. */
   private async close(lot: string) {
     const s = this.state(lot);
     if (!s || s.result) return;
-    const bids: AuctionBid[] = Object.entries(s.bids).map(([deal, b]) => ({ deal, commit: b.commit, amount: b.amount ?? null, salt: b.salt ?? null, ...(b.values ? { values: b.values } : {}), ...(b.refused ? { refused: b.refused } : {}) }));
+    const groups = s.lot.one_per_group ? this.opts.groups?.(s.lot, Object.keys(s.bids)) ?? {} : {};
+    const bids: AuctionBid[] = Object.entries(s.bids).map(([deal, b]) => ({ deal, commit: b.commit, amount: b.amount ?? null, salt: b.salt ?? null, ...(b.values ? { values: b.values } : {}), ...(b.refused ? { refused: b.refused } : {}), ...(groups[deal] ? { group: groups[deal] } : {}), ...(b.judged ? { judged: b.judged } : {}) }));
     const result = signAuctionResult(this.host.keys, { lot, ...ruleOf(s.lot), ...(s.lot.reserve ? { reserve: s.lot.reserve } : {}), bids });
     this.save({ ...s, result, slots: auctionOrder(result.bids, ruleOf(result)).slice(0, result.winners ?? 1).map((b, rank) => ({ deal: b.deal, rank, turn: 0, price: b.amount! })) });
     for (const b of result.bids) {
