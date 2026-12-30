@@ -457,6 +457,10 @@ function titled(offer: Body): string | undefined {
     case 'tickets': { const n = list(t.seats).length; return `${String(obj(q[0]?.session).title ?? 'Tickets')}, ${n} ${n === 1 ? 'ticket' : 'tickets'}` }
     case 'stay': { const h = q[0] ?? {}; return `${String(h.room_type ?? 'A room')}, ${String(h.nights)} ${Number(h.nights) === 1 ? 'night' : 'nights'}` }
     case 'clinic': return String(obj(q[0]?.service).title ?? '') || undefined
+    case 'works': return list(q[0]?.stages).map(x => String(x.title)).join(', ') || undefined
+    case 'transit': return 'A day in the city'
+    case 'media': return String(obj(q[0]?.what).title ?? '') || undefined
+    case 'utility': return t.period === undefined ? 'Electricity: the contract' : `Electricity, month ${Number(t.period) + 1}`
     case 'parcel': return `A parcel of ${Number(obj(t.parcel).weight_g) / 1000} kg`
     case 'travel': { const p = obj(q[0]?.plan), name = (k: string) => { const code = String(obj(obj(p[k]).call).station); return String(list(obj(obj(q[0]?.stations)[code]).disclosures).find(x => x.name === 'legal_name')?.value ?? code) }; return `${name('departure')} → ${name('arrival')}` }
     default: return undefined

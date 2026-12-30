@@ -87,5 +87,5 @@ export function describe(env: Envelope): string {
 export const ROLE_COLOR: Record<string, string> = {
   shop: '#ea580c', carrier: '#0891b2', buyer: '#2563eb', indexer: '#7c3aed', ledger: '#16a34a',
   arbiter: '#dc2626', insurer: '#ca8a04', accreditor: '#4f46e5', verifier: '#9333ea', issuer: '#059669',
-  device: '#db2777', person: '#2563eb', driver: '#0891b2', kitchen: '#ea580c', courier: '#0891b2', salon: '#c026d3', rental: '#65a30d', cinema: '#e11d48', workshop: '#b45309', parking: '#0369a1', hotel: '#0d9488', clinic: '#059669', 'health-insurer': '#ca8a04', post: '#0891b2', transport: '#0369a1', station: '#475569',
+  device: '#db2777', person: '#2563eb', driver: '#0891b2', kitchen: '#ea580c', courier: '#0891b2', salon: '#c026d3', rental: '#65a30d', cinema: '#e11d48', workshop: '#b45309', parking: '#0369a1', hotel: '#0d9488', clinic: '#059669', 'health-insurer': '#ca8a04', post: '#0891b2', transport: '#0369a1', station: '#475569', contractor: '#b45309', media: '#7c3aed', utility: '#ca8a04', office: '#475569',
 }

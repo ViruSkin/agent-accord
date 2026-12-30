@@ -6,7 +6,7 @@ const obj = (x: unknown): Body => (x && typeof x === 'object' ? x as Body : {})
 export const SPHERES: Record<string, { icon: string; name: string }> = {
   commerce: { icon: '🛍️', name: 'Shopping' }, parking: { icon: '🅿️', name: 'Parking' }, repair: { icon: '🔧', name: 'Repairs' }, taxi: { icon: '🚕', name: 'Taxi' }, food: { icon: '🍜', name: 'Food' },
   appointment: { icon: '💇', name: 'Appointments' }, clinic: { icon: '🩺', name: 'Clinic' }, rental: { icon: '🛵', name: 'Rental' }, tickets: { icon: '🎬', name: 'Tickets' }, stay: { icon: '🏨', name: 'Hotels' },
-  parcel: { icon: '📮', name: 'Parcels' }, travel: { icon: '✈️', name: 'Trips' }, allowance: { icon: '🔑', name: 'Allowance' },
+  parcel: { icon: '📮', name: 'Parcels' }, travel: { icon: '✈️', name: 'Trips' }, works: { icon: '🛠️', name: 'Repairs at home' }, transit: { icon: '🚌', name: 'City transport' }, media: { icon: '🎧', name: 'Films and music' }, utility: { icon: '⚡', name: 'Electricity' }, allowance: { icon: '🔑', name: 'Allowance' },
 }
 export const sphere = (s: string) => SPHERES[s] ?? { icon: '🤝', name: s ? s[0]!.toUpperCase() + s.slice(1) : 'Deal' }
 
@@ -18,7 +18,8 @@ export const ROLE: Record<string, { icon: string; name: string }> = {
 Object.assign(ROLE, { passenger: { icon: '🧑', name: 'Passenger' }, car: { icon: '🚕', name: 'Car' }, client: { icon: '🧑', name: 'Client' }, salon: { icon: '💇', name: 'Salon' }, renter: { icon: '🧑', name: 'Renter' }, owner: { icon: '🛵', name: 'Rental' },
   organizer: { icon: '🎬', name: 'Cinema' }, kitchen: { icon: '🍳', name: 'Kitchen' }, kitchen_1: { icon: '🍳', name: 'Kitchen' }, kitchen_2: { icon: '🍣', name: 'Second kitchen' },
   guest: { icon: '🧑', name: 'Guest' }, host: { icon: '🏨', name: 'Hotel' }, patient: { icon: '🧑', name: 'Patient' }, clinic: { icon: '🩺', name: 'Clinic' },
-  sender: { icon: '🧑', name: 'Sender' }, leg_1: { icon: '🛵', name: 'Courier' }, leg_2: { icon: '🗄️', name: 'Parcel locker' }, recipient: { icon: '🙋', name: 'Recipient' } })
+  sender: { icon: '🧑', name: 'Sender' }, leg_1: { icon: '🛵', name: 'Courier' }, leg_2: { icon: '🗄️', name: 'Parcel locker' }, recipient: { icon: '🙋', name: 'Recipient' },
+  contractor: { icon: '🛠️', name: 'Crew' }, network: { icon: '🚌', name: 'City transport' }, provider: { icon: '🎧', name: 'Service' }, subscriber: { icon: '🧑', name: 'Household' }, supplier: { icon: '⚡', name: 'Power company' } })
 export const role = (r: string) => ROLE[r] ?? { icon: '👤', name: r ? r[0]!.toUpperCase() + r.slice(1).replaceAll('_', ' ') : 'Somebody' }
 const the = (r: string) => 'the ' + role(r).name.toLowerCase()
 
@@ -31,10 +32,11 @@ const FACT: Record<string, [icon: string, past: string]> = {
 Object.assign(FACT, { met: ['🤝', 'met the passenger: on board'], dropped: ['🏁', 'arrived at the destination'], ok: ['👍', 'confirmed: all is well'], not_here: ['🚨', 'said the car is not there'], served: ['✨', 'finished the work'],
   returned: ['🔑', 'signed the return'], handed: ['🔑', 'signed the handover'], damage: ['🚨', 'claimed damage'], fine: ['🚨', 'presented a fine'], fine_settled: ['👍', 'agreed to pay the fine'], issued: ['🎟️', 'issued the tickets'], return: ['↩️', 'gave the tickets back'], return_accepted: ['👍', 'accepted the return'],
   cancelled: ['✖️', 'cancelled'], picked_n: ['🛍️', 'picked up a bag'], delivered_n: ['📍', 'handed a bag over'], replaced: ['🔁', 'replaced the master'], release: ['🔓', 'released the old booking'],
-  checked_in: ['🔑', 'checked the guest in'], checked_out: ['👋', 'checked the guest out'], walked: ['✖️', 'admitted there are no rooms'], refund: ['↩️', 'gave everything back'], passed: ['🤲', 'handed the parcel on'], boarded: ['🚪', 'let the passenger on board'] })
+  checked_in: ['🔑', 'checked the guest in'], checked_out: ['👋', 'checked the guest out'], walked: ['✖️', 'admitted there are no rooms'], refund: ['↩️', 'gave everything back'], passed: ['🤲', 'handed the parcel on'], boarded: ['🚪', 'let the passenger on board'], done_n: ['🧱', 'finished a stage'], accepted_n: ['👍', 'accepted the stage'], stop: ['✋', 'stopped the work'],
+  connected: ['🔌', 'connected the place'], final: ['📟', 'put the final bill by the meter'], final_ok: ['👍', 'agreed with the final bill'], billed: ['🧾', 'put the bill for the day'] })
 const known = (e: string) => FACT[e] ?? FACT[e.replace(/_\d+$/, '_n')]
 export const factIcon = (e: string) => known(e)?.[0] ?? '📌'
-export const factText = (e: string, by = '') => by === 'salon' && e === 'arrived' ? 'welcomed the client' : by === 'clinic' && e === 'arrived' ? 'met the patient at the desk' : by === 'leg_2' && e === 'ready' ? 'said the parcel is waiting' : known(e)?.[1] ?? 'reported “' + e.replaceAll('_', ' ') + '”'
+export const factText = (e: string, by = '') => by === 'salon' && e === 'arrived' ? 'welcomed the client' : by === 'clinic' && e === 'arrived' ? 'met the patient at the desk' : by === 'leg_2' && e === 'ready' ? 'said the parcel is waiting' : by === 'provider' && e === 'issued' ? 'gave the access' : e === 'accepted' && by === 'passenger' ? 'agreed with the bill' : known(e)?.[1] ?? 'reported “' + e.replaceAll('_', ' ') + '”'
 
 const span = (ms: unknown) => { const s = Math.round(Number(ms) / 1000); return s < 120 ? s + ' seconds' : s < 7200 ? Math.round(s / 60) + ' minutes' : s < 172_800 ? Math.round(s / 3600) + ' hours' : Math.round(s / 86_400) + ' days' }
 /** A condition of the plan in words. */
@@ -72,7 +74,7 @@ export function purpose(d: ChainDeal, l: Pick<MoneyLine, 'payout' | 'funder'>): 
   if (p.from_deposit && p.to === d.plan.payer && p.from_deposit !== 'insurer') return `compensation if ${the(String(p.from_deposit))} fails`
   if (p.from_deposit) return p.to === 'insurer' ? 'insurance premium' : p.from_deposit === 'insurer' ? 'cover if the goods are lost' : 'deposit'
   if (l.funder !== d.plan.payer) return 'guarantee deposit'
-  return p.to === 'seller' ? 'for the goods' : p.to === 'host' ? 'for the stay' : p.to === 'leg_1' ? 'for the delivery' : p.to === 'leg_2' ? 'for keeping the parcel' : ['carrier', 'courier'].includes(String(p.to)) ? 'for the delivery' : (d.plan.payouts as unknown[]).slice(0, l.payout).some(x => obj(x).to === p.to && !obj(x).from_deposit) ? 'fee if nobody comes' : ({ car: 'for the ride', salon: 'for the visit', clinic: 'for the visit', owner: 'for the rent', organizer: 'for the tickets', kitchen_1: 'for the meals', kitchen_2: 'for the meals' } as Record<string, string>)[String(p.to)] ?? 'payment'
+  return p.to === 'seller' ? 'for the goods' : p.to === 'host' ? 'for the stay' : p.to === 'contractor' ? 'for stage ' + (l.payout + 1) : p.to === 'network' ? 'for the rides of the day' : p.to === 'provider' ? 'for the access' : p.to === 'supplier' ? ((d.plan.payouts as unknown[]).length > 1 ? 'deposit against unpaid bills' : 'for the month') : p.to === 'leg_1' ? 'for the delivery' : p.to === 'leg_2' ? 'for keeping the parcel' : ['carrier', 'courier'].includes(String(p.to)) ? 'for the delivery' : (d.plan.payouts as unknown[]).slice(0, l.payout).some(x => obj(x).to === p.to && !obj(x).from_deposit) ? 'fee if nobody comes' : ({ car: 'for the ride', salon: 'for the visit', clinic: 'for the visit', owner: 'for the rent', organizer: 'for the tickets', kitchen_1: 'for the meals', kitchen_2: 'for the meals' } as Record<string, string>)[String(p.to)] ?? 'payment'
 }
 export const payee = (d: ChainDeal, l: Pick<MoneyLine, 'payout'>) => String(obj((d.plan.payouts as unknown[] | undefined)?.[l.payout]).to ?? '')
 

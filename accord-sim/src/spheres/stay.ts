@@ -43,7 +43,7 @@ export const stay: StartSphere = async s => {
     const room = String(t.r.int(101, 512)), act = host.checkinAct(id, { room, photos: photos(t.r) });
     { const [desk, hand] = proximityPair(); must((await Promise.all([host.checkIn(id, act, desk), signCheckin(me, id, act, hand)]))[0], 'check-in'); }
     // the stay is paid when the time to object after the check-in is over
-    await until(phone, id, d => d.lines.some(l => l?.state === 'released'));
+    await until(phone, id, d => d.lines.some(l => l?.state === 'released' || (l?.state === 'claimed' && l.funder === 'guest')));
     await t.pause(5, 15);
     const out = host.checkoutAct(id, { photos: photos(t.r) });
     { const [desk, hand] = proximityPair(); must((await Promise.all([host.checkOut(id, out, desk), signCheckout(me, id, out, hand)]))[0], 'check-out'); }
