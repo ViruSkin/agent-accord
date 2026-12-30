@@ -29,7 +29,7 @@ export interface HubOptions {
   /** How many of the latest events to give a screen on connection. Default: 30,000. */
   snapshotEvents?: number;
   /** Also show everything to anybody, reading only: a second port of this machine for a tunnel to the internet (public.ts). Only for an invented world. */
-  public?: { port: number; /** The built screen (web/dist/client). */ web?: string; maxViewers?: number; snapshotEvents?: number };
+  public?: { port: number; /** Where it listens: this machine by default, or an address of a private network the proxy comes from. */ hostname?: string; /** The built screen (web/dist/client). */ web?: string; maxViewers?: number; snapshotEvents?: number };
 }
 
 const isLoopback = (host: string) => host === 'localhost' || host === '::1' || host === '[::1]' || /^127(\.\d+){3}$/.test(host);
@@ -126,7 +126,7 @@ export function startHub(o: HubOptions) {
     const last = events.slice(-n), from = last[0]?.seq ?? 0;
     return last.map(e => (e.ref && (envSeq.get(e.ref) ?? 0) < from ? { ...e, envelope: bySeq(envSeq.get(e.ref) ?? -1)?.envelope, ref: undefined } : e));
   };
-  const pub: ReturnType<typeof publicView> | null = o.public ? publicView({ ...o.public, hostname, recent, registry: publicRegistry, reveal }) : null;
+  const pub: ReturnType<typeof publicView> | null = o.public ? publicView({ hostname, ...o.public, recent, registry: publicRegistry, reveal }) : null;
 
   const server = Bun.serve<Sock['data'], never>({
     port: o.port, hostname,
