@@ -38,6 +38,9 @@ function DealPage() {
     for (const s of o?.trail?.steps ?? []) if (s.kind !== 'paid') add(store.msgs.get(s.msg), ICON[s.kind] ?? '💬', s.text)
     for (const m of o?.msgs ?? []) if (/^(agreement|arbiter)\./.test(m.env.type)) add(m, m.env.type === 'agreement.accept' ? '✍️' : m.env.type.startsWith('arbiter') ? '⚖️' : '📝', store.name(m.env.from) + (m.env.type === 'agreement.complete' ? ': ' : ' ') + describe(m.env))
     for (const x of d?.txs ?? []) out.push({ key: x.tx.id, t: x.tx.at, icon: explain(x.tx).icon, text: claimText(x.tx) ?? explain(x.tx).title, tx: x })
+    // common facts the deal refers to: a station said it once for everybody
+    const plan = JSON.stringify(d?.plan ?? {})
+    if (plan.includes('"posted"')) for (const b of store.blocks) for (const tx of b.txs) if (tx.type === 'fact.post' && tx.ok && plan.includes(String(tx.body.topic))) { const x = explain(tx); out.push({ key: tx.id, t: tx.at, icon: x.icon, text: x.title.replace('A station', store.name(tx.from)), tx: { height: b.height, tx } }) }
     if (d?.closed) out.push({ key: 'closed', t: d.closed.at, icon: '🏁', text: 'The deal is closed by the network' })
     return out.sort((a, b) => a.t - b.t)
   }, [store, version, o, d, lens])
@@ -50,7 +53,8 @@ function DealPage() {
   const visible = (s: Step) => !s.msg || lens === 'all' || (!!me && s.msg.seenBy.includes(me))
   // steps this pair of eyes cannot see are folded into one line
   const rows: (Step | { hidden: number; key: string })[] = []
-  for (const s of steps) { const last = rows.at(-1); if (visible(s)) rows.push(s); else if (last && 'hidden' in last) last.hidden++; else rows.push({ hidden: 1, key: 'h' + s.key }) }
+  // the same message sent to every side is one step
+  for (const s of steps) { const last = rows.at(-1); if (visible(s)) { if (!(s.msg && last && !('hidden' in last) && last.msg && last.text === s.text)) rows.push(s) } else if (last && 'hidden' in last) last.hidden++; else rows.push({ hidden: 1, key: 'h' + s.key }) }
   const chosen = steps.find(s => s.key === sel && visible(s)) ?? steps.find(s => s.tx && s.tx.tx.body.plan) ?? steps.find(visible)
   const [text, tone] = o ? stage(store, o) : [d!.closed ? 'closed' : 'open', 'bg-amber-100 text-amber-800']
   const sp = o ? sphere(o.sphere) : sphere('allowance')
@@ -123,7 +127,7 @@ function Rule({ head, list }: { head: React.ReactNode; list: string[] }) {
 }
 
 const PART: Record<string, [string, string]> = { goods: ['🛒', 'What is bought and its price'], address: ['🏠', 'Where to bring it'], 'delivery.price': ['📦', 'Price of the delivery'], total_max: ['🧾', 'The whole sum'], total: ['🧾', 'The whole sum'], price: ['🏷️', 'Price'], fare: ['🏷️', 'Price of the ride'], pickup: ['📍', 'Where to pick up'], dropoff: ['🏁', 'Where to go'], drop: ['🏠', 'Where to bring it'],
-  courier_price: ['📦', 'Price of the delivery'], 'prices.kitchen_1': ['🍳', 'Meals and their price'], 'prices.kitchen_2': ['🍣', 'Meals and their price, second kitchen'], renter_credential: ['🪪', 'Driving license of the renter'] }
+  courier_price: ['📦', 'Price of the delivery'], 'prices.kitchen_1': ['🍳', 'Meals and their price'], 'prices.kitchen_2': ['🍣', 'Meals and their price, second kitchen'], guest_credential: ['🪪', 'Passport of the guest'], renter_credential: ['🪪', 'Driving license of the renter'] }
 /** A sealed value for people: goods, money, an address; anything else as it is. */
 function Value({ v }: { v: unknown }) {
   const x = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
@@ -136,6 +140,7 @@ function Value({ v }: { v: unknown }) {
   if (Array.isArray(x.disclosures)) return <>{(x.disclosures as { name: string; value: unknown }[]).filter(d => d.name !== 'anchor').map(d => <div key={d.name}>{d.name.replaceAll('_', ' ')}: {d.value === true ? 'yes' : String(d.value)}</div>)}<div className="text-xs text-slate-500">no name, no number of the document</div></>
   if (Array.isArray(v)) return <>{v.map((y, i) => <div key={i}><Value v={y} /></div>)}</>
   const parts = Object.entries(x)
+  if (typeof x.name === 'string' && x.amount && typeof x.amount === 'object') return <>{x.name}: <Value v={x.amount} /></>
   // a line of an order: what, how many, the price of each
   if (x.code && x.each) return <>{String(x.code).replaceAll('-', ' ')} × {String(x.qty)}, <Value v={x.each} /> each</>
   return <>{parts.map(([k, y]) => <div key={k}>{k === 'lines' ? null : <span className="text-slate-500">{k.replaceAll('_', ' ')}: </span>}<Value v={y} /></div>)}</>

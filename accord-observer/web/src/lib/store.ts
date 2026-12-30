@@ -455,6 +455,10 @@ function titled(offer: Body): string | undefined {
     case 'appointment': return q[0] ? list(q[0].services).map(plain).join(' and ') + ' with ' + String(q[0].master) : undefined
     case 'rental': { const u = obj(q[0]?.unit), m = list(u.disclosures).find(d => d.name === 'model')?.value; return `${String(m ?? t.plate)} for ${String(t.days)} ${Number(t.days) === 1 ? 'day' : 'days'}` }
     case 'tickets': { const n = list(t.seats).length; return `${String(obj(q[0]?.session).title ?? 'Tickets')}, ${n} ${n === 1 ? 'ticket' : 'tickets'}` }
+    case 'stay': { const h = q[0] ?? {}; return `${String(h.room_type ?? 'A room')}, ${String(h.nights)} ${Number(h.nights) === 1 ? 'night' : 'nights'}` }
+    case 'clinic': return String(obj(q[0]?.service).title ?? '') || undefined
+    case 'parcel': return `A parcel of ${Number(obj(t.parcel).weight_g) / 1000} kg`
+    case 'travel': { const p = obj(q[0]?.plan), name = (k: string) => { const code = String(obj(obj(p[k]).call).station); return String(list(obj(obj(q[0]?.stations)[code]).disclosures).find(x => x.name === 'legal_name')?.value ?? code) }; return `${name('departure')} → ${name('arrival')}` }
     default: return undefined
   }
 }

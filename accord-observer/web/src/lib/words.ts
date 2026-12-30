@@ -6,17 +6,19 @@ const obj = (x: unknown): Body => (x && typeof x === 'object' ? x as Body : {})
 export const SPHERES: Record<string, { icon: string; name: string }> = {
   commerce: { icon: '🛍️', name: 'Shopping' }, parking: { icon: '🅿️', name: 'Parking' }, repair: { icon: '🔧', name: 'Repairs' }, taxi: { icon: '🚕', name: 'Taxi' }, food: { icon: '🍜', name: 'Food' },
   appointment: { icon: '💇', name: 'Appointments' }, clinic: { icon: '🩺', name: 'Clinic' }, rental: { icon: '🛵', name: 'Rental' }, tickets: { icon: '🎬', name: 'Tickets' }, stay: { icon: '🏨', name: 'Hotels' },
-  allowance: { icon: '🔑', name: 'Allowance' },
+  parcel: { icon: '📮', name: 'Parcels' }, travel: { icon: '✈️', name: 'Trips' }, allowance: { icon: '🔑', name: 'Allowance' },
 }
 export const sphere = (s: string) => SPHERES[s] ?? { icon: '🤝', name: s ? s[0]!.toUpperCase() + s.slice(1) : 'Deal' }
 
 export const ROLE: Record<string, { icon: string; name: string }> = {
-  buyer: { icon: '🧑', name: 'Buyer' }, seller: { icon: '🏪', name: 'Shop' }, carrier: { icon: '📦', name: 'Courier' }, arbiter: { icon: '⚖️', name: 'Arbiter' }, insurer: { icon: '🛡️', name: 'Insurer' },
+  buyer: { icon: '🧑', name: 'Buyer' }, seller: { icon: '🏪', name: 'Shop' }, carrier: { icon: '🚚', name: 'Carrier' }, arbiter: { icon: '⚖️', name: 'Arbiter' }, insurer: { icon: '🛡️', name: 'Insurer' },
   driver: { icon: '🚗', name: 'Driver' }, parking: { icon: '🅿️', name: 'Parking' }, customer: { icon: '🧑', name: 'Customer' }, workshop: { icon: '🔧', name: 'Workshop' },
   principal: { icon: '🧑', name: 'Owner' }, representative: { icon: '🤖', name: 'Thing' }, passenger: { icon: '🧑', name: 'Passenger' }, restaurant: { icon: '🍜', name: 'Restaurant' }, courier: { icon: '📦', name: 'Courier' },
 }
 Object.assign(ROLE, { passenger: { icon: '🧑', name: 'Passenger' }, car: { icon: '🚕', name: 'Car' }, client: { icon: '🧑', name: 'Client' }, salon: { icon: '💇', name: 'Salon' }, renter: { icon: '🧑', name: 'Renter' }, owner: { icon: '🛵', name: 'Rental' },
-  organizer: { icon: '🎬', name: 'Cinema' }, kitchen: { icon: '🍳', name: 'Kitchen' }, kitchen_1: { icon: '🍳', name: 'Kitchen' }, kitchen_2: { icon: '🍣', name: 'Second kitchen' } })
+  organizer: { icon: '🎬', name: 'Cinema' }, kitchen: { icon: '🍳', name: 'Kitchen' }, kitchen_1: { icon: '🍳', name: 'Kitchen' }, kitchen_2: { icon: '🍣', name: 'Second kitchen' },
+  guest: { icon: '🧑', name: 'Guest' }, host: { icon: '🏨', name: 'Hotel' }, patient: { icon: '🧑', name: 'Patient' }, clinic: { icon: '🩺', name: 'Clinic' },
+  sender: { icon: '🧑', name: 'Sender' }, leg_1: { icon: '🛵', name: 'Courier' }, leg_2: { icon: '🗄️', name: 'Parcel locker' }, recipient: { icon: '🙋', name: 'Recipient' } })
 export const role = (r: string) => ROLE[r] ?? { icon: '👤', name: r ? r[0]!.toUpperCase() + r.slice(1).replaceAll('_', ' ') : 'Somebody' }
 const the = (r: string) => 'the ' + role(r).name.toLowerCase()
 
@@ -28,16 +30,17 @@ const FACT: Record<string, [icon: string, past: string]> = {
 }
 Object.assign(FACT, { met: ['🤝', 'met the passenger: on board'], dropped: ['🏁', 'arrived at the destination'], ok: ['👍', 'confirmed: all is well'], not_here: ['🚨', 'said the car is not there'], served: ['✨', 'finished the work'],
   returned: ['🔑', 'signed the return'], handed: ['🔑', 'signed the handover'], damage: ['🚨', 'claimed damage'], fine: ['🚨', 'presented a fine'], fine_settled: ['👍', 'agreed to pay the fine'], issued: ['🎟️', 'issued the tickets'], return: ['↩️', 'gave the tickets back'], return_accepted: ['👍', 'accepted the return'],
-  cancelled: ['✖️', 'cancelled'], picked_n: ['🛍️', 'picked up a bag'], delivered_n: ['📍', 'handed a bag over'], replaced: ['🔁', 'replaced the master'], release: ['🔓', 'released the old booking'] })
+  cancelled: ['✖️', 'cancelled'], picked_n: ['🛍️', 'picked up a bag'], delivered_n: ['📍', 'handed a bag over'], replaced: ['🔁', 'replaced the master'], release: ['🔓', 'released the old booking'],
+  checked_in: ['🔑', 'checked the guest in'], checked_out: ['👋', 'checked the guest out'], walked: ['✖️', 'admitted there are no rooms'], refund: ['↩️', 'gave everything back'], passed: ['🤲', 'handed the parcel on'], boarded: ['🚪', 'let the passenger on board'] })
 const known = (e: string) => FACT[e] ?? FACT[e.replace(/_\d+$/, '_n')]
 export const factIcon = (e: string) => known(e)?.[0] ?? '📌'
-export const factText = (e: string, by = '') => by === 'salon' && e === 'arrived' ? 'welcomed the client' : known(e)?.[1] ?? 'reported “' + e.replaceAll('_', ' ') + '”'
+export const factText = (e: string, by = '') => by === 'salon' && e === 'arrived' ? 'welcomed the client' : by === 'clinic' && e === 'arrived' ? 'met the patient at the desk' : by === 'leg_2' && e === 'ready' ? 'said the parcel is waiting' : known(e)?.[1] ?? 'reported “' + e.replaceAll('_', ' ') + '”'
 
 const span = (ms: unknown) => { const s = Math.round(Number(ms) / 1000); return s < 120 ? s + ' seconds' : s < 7200 ? Math.round(s / 60) + ' minutes' : s < 172_800 ? Math.round(s / 3600) + ' hours' : Math.round(s / 86_400) + ' days' }
 /** A condition of the plan in words. */
 export function condition(c: unknown): string {
   const x = obj(c)
-  const list = (v: unknown, w: string) => ((v as unknown[] | undefined) ?? []).map(y => { const t = condition(y); return Array.isArray(obj(y).any) && w === ' and ' ? '(' + t + ')' : t }).join(w)
+  const list = (v: unknown, w: string) => ((v as unknown[] | undefined) ?? []).map(y => { const t = condition(y); return Array.isArray(obj(y).any) && w === ' and ' ? '(' + t + ')' : t }).filter((t, i, all) => all.indexOf(t) === i).join(w)
   if (Array.isArray(x.any)) return list(x.any, ', or ')
   if (Array.isArray(x.all)) {
     const no = x.all.filter(y => obj(y).not), yes = x.all.filter(y => !obj(y).not)
@@ -48,6 +51,9 @@ export function condition(c: unknown): string {
   if (x.after) { const y = obj(x.after); return `${span(y.ms)} have passed since ${the(String(y.by))} ${factText(String(y.fact), String(y.by))}` }
   if (x.deadline) return `${span(obj(x.deadline).ms)} have passed since the payment`
   if (x.agree) { const y = obj(x.agree); return `all agree on the same settlement (${((y.by as string[] | undefined) ?? []).map(r => role(r).name.toLowerCase()).join(', ')})` }
+  if (x.time) return `it is later than ${new Date(Number(obj(x.time).at)).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`
+  if (x.deposited) return `${the(String(obj(x.deposited).by))} has put in the deposit it promised`
+  if (x.posted) { const y = obj(x.posted), min = Number(y.min ?? 0); return y.field === 'cancelled' ? 'the station said the trip is cancelled' : y.field === 'late_min' && min ? `the station said it is ${min} minutes late or more` : y.field === 'late_min' ? `${y.ms ? span(y.ms) + ' have passed since ' : ''}the station said the trip has arrived` : 'a common fact is known' }
   if (typeof x.fact === 'string') return `${the(String(x.by))} ${factText(x.fact, String(x.by))}`
   return JSON.stringify(c)
 }
@@ -57,12 +63,16 @@ export const ways = (c: unknown): string[] => (Array.isArray(obj(c).any) ? (obj(
 /** What a line of money in the deal is for. */
 export function purpose(d: ChainDeal, l: Pick<MoneyLine, 'payout' | 'funder'>): string {
   const p = obj((d.plan.payouts as unknown[] | undefined)?.[l.payout])
+  const travel = 'passenger' in d.keys && 'carrier' in d.keys
   if (p.from_deposits || p.to === 'arbiter') return `${l.funder in d.keys ? the(l.funder) + '’s part ' : ''}for the arbiter, if there is a dispute`
   if (p.from_deposit === d.plan.payer) return p.to === 'car' ? 'fee if the passenger does not come' : `${the(String(d.plan.payer))}’s security deposit`
+  if (travel) return p.from_deposit ? 'compensation for a delay or a cancelled trip' : 'for the trip'
+  if (p.from_deposit && 'leg_1' in d.keys) return `the declared value, if ${the(String(p.from_deposit))} loses the parcel`
+  if (p.from_deposit === 'insurer' && p.to === 'clinic') return 'the insurer’s share of the visit'
   if (p.from_deposit && p.to === d.plan.payer && p.from_deposit !== 'insurer') return `compensation if ${the(String(p.from_deposit))} fails`
   if (p.from_deposit) return p.to === 'insurer' ? 'insurance premium' : p.from_deposit === 'insurer' ? 'cover if the goods are lost' : 'deposit'
   if (l.funder !== d.plan.payer) return 'guarantee deposit'
-  return p.to === 'seller' ? 'for the goods' : ['carrier', 'courier'].includes(String(p.to)) ? 'for the delivery' : (d.plan.payouts as unknown[]).slice(0, l.payout).some(x => obj(x).to === p.to && !obj(x).from_deposit) ? 'fee if nobody comes' : ({ car: 'for the ride', salon: 'for the visit', owner: 'for the rent', organizer: 'for the tickets', kitchen_1: 'for the meals', kitchen_2: 'for the meals' } as Record<string, string>)[String(p.to)] ?? 'payment'
+  return p.to === 'seller' ? 'for the goods' : p.to === 'host' ? 'for the stay' : p.to === 'leg_1' ? 'for the delivery' : p.to === 'leg_2' ? 'for keeping the parcel' : ['carrier', 'courier'].includes(String(p.to)) ? 'for the delivery' : (d.plan.payouts as unknown[]).slice(0, l.payout).some(x => obj(x).to === p.to && !obj(x).from_deposit) ? 'fee if nobody comes' : ({ car: 'for the ride', salon: 'for the visit', clinic: 'for the visit', owner: 'for the rent', organizer: 'for the tickets', kitchen_1: 'for the meals', kitchen_2: 'for the meals' } as Record<string, string>)[String(p.to)] ?? 'payment'
 }
 export const payee = (d: ChainDeal, l: Pick<MoneyLine, 'payout'>) => String(obj((d.plan.payouts as unknown[] | undefined)?.[l.payout]).to ?? '')
 
@@ -97,6 +107,9 @@ export function explain(tx: ChainTx): Explained {
       open: [...deal, ['Part of the money', 'number ' + String(b.line)]], hidden: [['Sum', 'hidden by a zero-knowledge proof'], ['Who got it', 'a one-time key'], ['Where it went', 'a new encrypted note among all the others']] } }
     case 'shield.escrow.spend': return { icon: '💳', title: 'A thing pays from its allowance', plain: 'A device spends the money its owner has set aside for it. The network itself does not let it spend more or on something else.', open: [...deal, ['Roles', Object.keys(obj(b.keys)).map(x => role(x).name).join(', ')]], hidden: [['Sum', 'hidden by a zero-knowledge proof'], PERSON] }
     case 'shield.transfer': return { icon: '✉️', title: 'A private transfer', plain: 'Somebody has sent money to somebody. The network has only checked that no money has appeared or disappeared.', open: [], hidden: [['Sum', 'hidden by a zero-knowledge proof'], ['From whom', 'hidden'], ['To whom', 'hidden']] }
+    case 'fact.post': { const v = obj(b.values), late = Number(v.late_min); return { icon: '📢', title: v.cancelled ? 'A station: the trip is cancelled' : 'late_min' in v ? `A station: ${late ? late + ' minutes late' : 'on time'}` : 'A common fact is posted', plain: 'Said once, for everybody. All the deals that depend on it are settled by the network at that moment, and nobody has to ask for a compensation.', open: Object.entries(v).map(([k, x]) => [k.replaceAll('_', ' '), String(x)] as [string, string]), hidden: [['Which deals it concerns', 'nobody sees how many people were on board or who they are']] } }
+    case 'document.revoke': return { icon: '🗝️', title: 'A document is revoked', plain: 'A document is not valid any more, for example the key to a hotel room after the check-out. Every door and every service learns it at once.', open: [], hidden: [['What document it was', 'only a fingerprint is visible'], ['Whose it was', 'hidden']] }
+    case 'passport.bind': return { icon: '🪪', title: 'A passport is attached to a key', plain: 'A verifier has checked who this is, and the network remembers that the check took place.', open: [], hidden: [['Name and documents', 'they never reach the network']] }
     case 'reserve.attest': return { icon: '📜', title: 'An auditor confirms the bank’s reserve', plain: 'An independent auditor states how much real money the bank holds. The network does not let the bank issue more than that.', open: [['Reserve', (Number(b.amount) / 100).toLocaleString('en-US') + ' ' + String(b.currency)]], hidden: [] }
     case 'issue': return { icon: '🏦', title: 'The bank issues money in the open', plain: 'Money for an open account: here it is for the stake of an arbiter, which everybody must be able to see.', open: [['Sum', (Number(b.amount) / 100).toLocaleString('en-US') + ' ' + String(b.currency)], ['To', String(b.to).slice(-8)]], hidden: [] }
     case 'stake.lock': return { icon: '⚖️', title: 'An arbiter locks a stake', plain: 'Those who judge others risk their own money. If an arbiter is proven biased, the stake is taken.', open: [['Sum', (Number(b.amount) / 100).toLocaleString('en-US') + ' ' + String(b.currency)], ['Purpose', String(b.purpose ?? '')]], hidden: [] }
