@@ -27,7 +27,7 @@ Specification: `accord-protocol/spec/09-verification.md`. Shared code — `accor
 - [examples/stocks-registry](examples/stocks-registry/policy.ts) — a registry for the securities sphere (ADR 0093).
 - [examples/telecom-registry](examples/telecom-registry/policy.ts) — a registry for the telecom sphere (ADR 0075).
 - [examples/tours-registry](examples/tours-registry/policy.ts) — a registry for the group tours sphere (ADR 0088).
-- [examples/works-registry](examples/works-registry/policy.ts) — a registry of tradespeople and contractors (ADR 0036).
+- [examples/works-registry](examples/works-registry/policy.ts) — a registry of tradespeople and contractors (ADR 0036); knows the owners of organizations from its own book and puts their hidden marks into the passport (ADR 0168).
 
 ## Privacy
 
