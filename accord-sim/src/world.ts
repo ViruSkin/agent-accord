@@ -2,6 +2,7 @@
 // buyers with passports and money. Participants are the real code of the neighbouring repositories and talk over HTTP.
 import { rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { blocksForScreen } from './blocks.ts';
 import { HttpChannel, TrustFeed, generateKeyPair, tapTo, tap, toB64u, type Did, type Json, type KeyPair, type Envelope } from 'accord-core';
 import { Accreditor, startServer as accServe } from '../../accord-accreditor/src/index.ts';
 import { statePolicy } from '../../accord-accreditor/examples/state/policy.ts';
@@ -140,6 +141,9 @@ export async function startSimWorld(spec: WorldSpec, o: {
     arm();
     bridgeStops.push(() => { on = false; });
   }
+
+  // the blockchain itself: every block as anybody can read it, and next to it what only the sides know
+  if (tapConn) bridgeStops.push(blocksForScreen(chainNode, parties, body => say(chain.did, 'chain.block', body)));
 
   // arbiters (accredited with a stake) and the insurer
   const arbiters: SimWorld['arbiters'] = [];
