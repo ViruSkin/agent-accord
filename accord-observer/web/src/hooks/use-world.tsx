@@ -41,7 +41,7 @@ export function WorldProvider({ url, children }: { url: string; children: React.
       s.onclose = () => { if (stopped) return; setStatus('closed'); pending.current.clear(); cache.current.clear(); timer = setTimeout(connect, attempt ? Math.min(5000, 100 * 2 ** attempt) : 0); attempt++ }
       s.onmessage = m => {
         const msg = JSON.parse(String(m.data)) as ViewerMessage
-        if (msg.type === 'snapshot') { store.reset(); store.setRegistry(msg.registry); setReplay(msg.replay); for (const e of msg.events) store.ingest(e); notify() }
+        if (msg.type === 'snapshot') { store.reset(); store.setRegistry(msg.registry); setReplay(msg.replay); for (const e of msg.events) store.ingest(e); if (msg.tally) store.setTally(msg.tally); notify() }
         else if (msg.type === 'registry') { store.setRegistry(msg.registry); notify() }
         else if (msg.type === 'event') { store.ingest(msg.event); notify() }
         else if (msg.type === 'revealed') {

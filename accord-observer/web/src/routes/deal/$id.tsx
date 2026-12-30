@@ -6,6 +6,8 @@ import { NotFound, Shell } from '#/components/app/shell'
 import { MessageView } from '#/components/app/under-hood'
 import { clock, Stars } from '#/components/app/bits'
 import { at, TxView } from '#/components/world/chain'
+import { BehindDeal } from '#/components/world/backstage'
+import { PurseNote } from '#/components/world/purse'
 import { moneyless, stage } from '#/components/world/deal-card'
 import { didOf, LensBar, Lock, nameThrough, type Lens } from '#/components/world/lens'
 import { MoneyMap } from '#/components/world/money-map'
@@ -67,9 +69,11 @@ function DealPage() {
       subtitle={lens === 'stranger' ? 'This is all that somebody outside can find out, even with the whole blockchain in hand.' : <>{sp.icon} {sp.name}{o ? ' · ' + clock(o.createdAt) : ''}{o?.trail ? ' · the person asked for ' + o.trail.need + ', the agents did the rest' : ''}</>}>
       <div className="space-y-6">
         <LensBar lens={lens} set={setLens} roles={roles} name={r => nameThrough(store, 'all', o, d, r)} />
+        {o && lens !== 'stranger' ? <PurseNote store={store} deal={o.id} /> : null}
         <Block title="Where the money is" hint={d ? 'It never passes through anybody’s hands: from the payer into the network, from the network to the receivers.' : undefined}>
           {d ? <MoneyMap store={store} o={o} d={d} lens={lens} /> : <p className="text-sm text-slate-600">{o && moneyless(o) ? 'This agreement moves no money by itself. Payments under it, if there are any, are separate deals.' : 'Nothing is locked yet: the agents are still talking and signing.'}</p>}
         </Block>
+        {o && lens === 'all' ? <Block title="Who made this deal possible" hint="The sides do not have to know each other. These did the work a marketplace would do. Open any of them."><BehindDeal store={store} o={o} d={d} /></Block> : null}
         <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
           <Block title="Step by step" hint="Click any step to see what is inside.">
             <ol className="relative space-y-0.5 before:absolute before:bottom-3 before:left-[19px] before:top-3 before:w-px before:bg-slate-200">

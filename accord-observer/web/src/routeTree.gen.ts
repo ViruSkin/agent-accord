@@ -10,10 +10,13 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as BackstageRouteImport } from './routes/backstage'
 import { Route as ChainRouteImport } from './routes/chain'
 import { Route as DealsRouteImport } from './routes/deals'
 import { Route as NetworkRouteImport } from './routes/network'
 import { Route as DealIdRouteImport } from './routes/deal/$id'
+import { Route as InfraIdRouteImport } from './routes/infra/$id'
+import { Route as PurseIdRouteImport } from './routes/purse/$id'
 import { Route as WhoIdRouteImport } from './routes/who/$id'
 import { Route as BuyerIdIndexRouteImport } from './routes/buyer/$id/index'
 import { Route as CourierIdIndexRouteImport } from './routes/courier/$id/index'
@@ -26,6 +29,11 @@ import { Route as ShopIdOrdersOrderIdRouteImport } from './routes/shop/$id/order
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BackstageRoute = BackstageRouteImport.update({
+  id: '/backstage',
+  path: '/backstage',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ChainRoute = ChainRouteImport.update({
@@ -46,6 +54,16 @@ const NetworkRoute = NetworkRouteImport.update({
 const DealIdRoute = DealIdRouteImport.update({
   id: '/deal/$id',
   path: '/deal/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InfraIdRoute = InfraIdRouteImport.update({
+  id: '/infra/$id',
+  path: '/infra/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PurseIdRoute = PurseIdRouteImport.update({
+  id: '/purse/$id',
+  path: '/purse/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
 const WhoIdRoute = WhoIdRouteImport.update({
@@ -91,10 +109,13 @@ const ShopIdOrdersOrderIdRoute = ShopIdOrdersOrderIdRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/backstage': typeof BackstageRoute
   '/chain': typeof ChainRoute
   '/deals': typeof DealsRoute
   '/network': typeof NetworkRoute
   '/deal/$id': typeof DealIdRoute
+  '/infra/$id': typeof InfraIdRoute
+  '/purse/$id': typeof PurseIdRoute
   '/who/$id': typeof WhoIdRoute
   '/buyer/$id/': typeof BuyerIdIndexRoute
   '/courier/$id/': typeof CourierIdIndexRoute
@@ -106,10 +127,13 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/backstage': typeof BackstageRoute
   '/chain': typeof ChainRoute
   '/deals': typeof DealsRoute
   '/network': typeof NetworkRoute
   '/deal/$id': typeof DealIdRoute
+  '/infra/$id': typeof InfraIdRoute
+  '/purse/$id': typeof PurseIdRoute
   '/who/$id': typeof WhoIdRoute
   '/buyer/$id': typeof BuyerIdIndexRoute
   '/courier/$id': typeof CourierIdIndexRoute
@@ -122,10 +146,13 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/backstage': typeof BackstageRoute
   '/chain': typeof ChainRoute
   '/deals': typeof DealsRoute
   '/network': typeof NetworkRoute
   '/deal/$id': typeof DealIdRoute
+  '/infra/$id': typeof InfraIdRoute
+  '/purse/$id': typeof PurseIdRoute
   '/who/$id': typeof WhoIdRoute
   '/buyer/$id/': typeof BuyerIdIndexRoute
   '/courier/$id/': typeof CourierIdIndexRoute
@@ -139,10 +166,13 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/backstage'
     | '/chain'
     | '/deals'
     | '/network'
     | '/deal/$id'
+    | '/infra/$id'
+    | '/purse/$id'
     | '/who/$id'
     | '/buyer/$id/'
     | '/courier/$id/'
@@ -154,10 +184,13 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/backstage'
     | '/chain'
     | '/deals'
     | '/network'
     | '/deal/$id'
+    | '/infra/$id'
+    | '/purse/$id'
     | '/who/$id'
     | '/buyer/$id'
     | '/courier/$id'
@@ -169,10 +202,13 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/backstage'
     | '/chain'
     | '/deals'
     | '/network'
     | '/deal/$id'
+    | '/infra/$id'
+    | '/purse/$id'
     | '/who/$id'
     | '/buyer/$id/'
     | '/courier/$id/'
@@ -185,10 +221,13 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  BackstageRoute: typeof BackstageRoute
   ChainRoute: typeof ChainRoute
   DealsRoute: typeof DealsRoute
   NetworkRoute: typeof NetworkRoute
   DealIdRoute: typeof DealIdRoute
+  InfraIdRoute: typeof InfraIdRoute
+  PurseIdRoute: typeof PurseIdRoute
   WhoIdRoute: typeof WhoIdRoute
   BuyerIdIndexRoute: typeof BuyerIdIndexRoute
   CourierIdIndexRoute: typeof CourierIdIndexRoute
@@ -206,6 +245,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/backstage': {
+      id: '/backstage'
+      path: '/backstage'
+      fullPath: '/backstage'
+      preLoaderRoute: typeof BackstageRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/chain': {
@@ -234,6 +280,20 @@ declare module '@tanstack/react-router' {
       path: '/deal/$id'
       fullPath: '/deal/$id'
       preLoaderRoute: typeof DealIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/infra/$id': {
+      id: '/infra/$id'
+      path: '/infra/$id'
+      fullPath: '/infra/$id'
+      preLoaderRoute: typeof InfraIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/purse/$id': {
+      id: '/purse/$id'
+      path: '/purse/$id'
+      fullPath: '/purse/$id'
+      preLoaderRoute: typeof PurseIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/who/$id': {
@@ -297,10 +357,13 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  BackstageRoute: BackstageRoute,
   ChainRoute: ChainRoute,
   DealsRoute: DealsRoute,
   NetworkRoute: NetworkRoute,
   DealIdRoute: DealIdRoute,
+  InfraIdRoute: InfraIdRoute,
+  PurseIdRoute: PurseIdRoute,
   WhoIdRoute: WhoIdRoute,
   BuyerIdIndexRoute: BuyerIdIndexRoute,
   CourierIdIndexRoute: CourierIdIndexRoute,

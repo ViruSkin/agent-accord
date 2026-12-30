@@ -17,12 +17,13 @@ export interface ParticipantInfo {
   id: string; role: string; name: string; did: Did; url: string
   places?: { name: string; geo: Geo; kind: string }[]
   zone?: { center: Geo; radius_m: number }
+  /** Who has checked the documents. */ passport?: Did
   profile?: Record<string, unknown>
 }
 export interface Registry { world?: { name: string; center: Geo; currency: string }; participants: ParticipantInfo[] }
 
 export type ViewerMessage =
-  | { type: 'snapshot'; registry: Registry; events: ObservedEvent[]; replay: boolean }
+  | { type: 'snapshot'; registry: Registry; events: ObservedEvent[]; replay: boolean; /** How much each of those who run the world has done: '<type' received, '>type' sent, '+type' written in its journal. */ tally?: Record<Did, Record<string, number>> }
   | { type: 'event'; event: ObservedEvent }
   | { type: 'registry'; registry: Registry }
   | { type: 'revealed'; seq: number; values: Revealed[] }

@@ -3,6 +3,7 @@
 // Viewers get a light stream: without signatures, proofs and ciphertext. What is sealed is opened by the hub on request, as on the local screen.
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { Backstage } from './backstage.ts';
 import type { ObservedEvent, Registry, ViewerMessage } from './types.ts';
 
 const LONG = 300;
@@ -35,11 +36,13 @@ export function publicView(o: {
     if (r?.type === 'commerce.listing') kept.set(`${r.author} ${(r.body as { product_code?: string }).product_code}`, e);
     else if (env?.type === 'chain.balance' || env?.type === 'chain.bank') { const k = `${env.type} ${env.to}`; kept.delete(k); kept.set(k, e); }
   };
+  const backstage = new Backstage();
   let viewers = 0;
   let snapshot: string | null = null;   // the same for everybody until the next event
   const makeSnapshot = () => {
-    const recent = o.recent(snapshotEvents).map(e => shorten(e, null) as ObservedEvent), from = recent[0]?.seq ?? Infinity;
-    return JSON.stringify({ type: 'snapshot', registry: o.registry(), events: [...[...kept.values()].filter(e => e.seq < from), ...recent], replay: false } satisfies ViewerMessage);
+    const recent = o.recent(snapshotEvents).map(e => shorten(e, null) as ObservedEvent), from = recent[0]?.seq ?? Infinity, registry = o.registry();
+    const old = [...new Map([...kept.values(), ...backstage.recent(registry)].filter(e => e.seq < from).map(e => [e.seq, e])).values()].sort((a, b) => a.seq - b.seq);
+    return JSON.stringify({ type: 'snapshot', registry, events: [...old, ...recent], replay: false, tally: backstage.tally(registry) } satisfies ViewerMessage);
   };
   const server = Bun.serve<{ asked: number }, never>({
     port: o.port, hostname: o.hostname,
@@ -70,7 +73,7 @@ export function publicView(o: {
   const send = (m: ViewerMessage) => { snapshot = null; if (viewers) server.publish('live', JSON.stringify(m), true); };
   return {
     url: `http://${server.hostname}:${server.port}`,
-    event(e: ObservedEvent) { const light = shorten(e, null) as ObservedEvent; keep(light); send({ type: 'event', event: light }); },
+    event(e: ObservedEvent) { const light = shorten(e, null) as ObservedEvent; keep(light); backstage.see(light); send({ type: 'event', event: light }); },
     registry() { send({ type: 'registry', registry: o.registry() }); },
     stop() { server.stop(true); },
   };

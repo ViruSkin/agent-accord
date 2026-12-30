@@ -4,7 +4,9 @@ import { useWorld } from '#/hooks/use-world'
 import { Money, thingIcon } from '#/components/app/bits'
 import { isService, pathOf, Shell } from '#/components/app/shell'
 import { BlockStrip } from '#/components/world/chain'
+import { KindCards } from '#/components/world/backstage'
 import { DealCard } from '#/components/world/deal-card'
+import { PurseCard } from '#/components/world/purse'
 import type { ParticipantInfo } from '#/lib/types'
 
 export const Route = createFileRoute('/')({ component: Home })
@@ -41,9 +43,13 @@ function Home() {
         <dl className="mt-8 grid max-w-2xl grid-cols-2 gap-x-6 gap-y-4 border-t border-white/20 pt-5 md:grid-cols-4">{([['agents', ps.length], ['deals', store.orderList.length], ['paid out', done], ['blocks', block?.height ?? 0]] as const).map(([k, v]) => <div key={k}><dd className="text-2xl font-bold tabular-nums">{v}</dd><dt className="text-sm text-indigo-200">{k}</dt></div>)}</dl>
       </section>
       {!ps.length ? <p className="mt-8 text-center text-sm text-slate-500">The world is waking up: this takes a couple of minutes, the page will fill in by itself.</p> : <>
+        <Part title="Who makes it work" hint="A marketplace does all of this alone. Here every job belongs to somebody separate, and nobody can do more than their part." more={['/backstage', 'Meet them all']}><KindCards store={store} /></Part>
         <Part title="Happening now" hint="Open one and choose whose eyes to look through: the buyer’s, the shop’s or a stranger’s." more={['/deals', 'All deals']}>
           {store.orderList.length ? <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{store.orderList.slice(0, 6).map(o => <DealCard key={o.key} store={store} o={o} />)}</div> : <p className="text-sm text-slate-500">The first purchases are about to begin.</p>}
         </Part>
+        {ps.some(p => p.role === 'purse') ? <Part title="Deciding together" hint="People with a common purse. Who may spend how much, and when the others have to agree, is enforced by the network itself.">
+          <div className="grid gap-4 md:grid-cols-2">{ps.filter(p => p.role === 'purse').map(p => <PurseCard key={p.id} p={p} />)}</div>
+        </Part> : null}
         <Part title="The blockchain, live" hint="Every step with money is written here. Anybody can read the records, and still nobody learns the sums or the names." more={['/chain', 'Open the blockchain']}><BlockStrip blocks={[...store.blocks].slice(-14).reverse()} /></Part>
         <Part title="How a deal goes" hint="Six steps, usually less than a minute here.">
           <ol className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{HOW.map(([icon, h, p], i) => <li key={h} className="rounded-2xl border bg-white p-4 shadow-sm"><div className="flex items-center gap-2"><span className="text-2xl">{icon}</span><span className="text-xs font-semibold text-indigo-500">{i + 1}</span></div><div className="mt-2 font-semibold">{h}</div><p className="mt-1 text-sm leading-relaxed text-slate-600">{p}</p></li>)}</ol>
@@ -63,6 +69,6 @@ function Home() {
   )
 }
 
-function Part({ title, hint, more, children }: { title: string; hint: string; more?: ['/deals' | '/chain', string]; children: React.ReactNode }) {
+function Part({ title, hint, more, children }: { title: string; hint: string; more?: ['/deals' | '/chain' | '/backstage', string]; children: React.ReactNode }) {
   return <section className="mt-10"><div className="mb-4 flex items-end justify-between gap-4"><div><h2 className="text-2xl font-bold tracking-tight">{title}</h2><p className="mt-0.5 text-sm text-slate-500">{hint}</p></div>{more ? <Link to={more[0]} className="shrink-0 text-sm font-medium text-indigo-600 hover:underline">{more[1]} →</Link> : null}</div>{children}</section>
 }

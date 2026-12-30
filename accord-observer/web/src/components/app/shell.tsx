@@ -3,16 +3,17 @@ import { Link } from '@tanstack/react-router'
 import { Badge } from '#/components/ui/badge'
 import { Picker } from '#/components/app/picker'
 import { useWorld } from '#/hooks/use-world'
+import { KINDS } from '#/lib/backstage'
 import type { ParticipantInfo } from '#/lib/types'
 
 /** Those who run the world itself; everybody else has a screen. */
-const INFRA = ['accreditor', 'verifier', 'indexer', 'ledger', 'issuer', 'arbiter', 'insurer']
-const OWN: Record<string, string> = { buyer: '/buyer/', shop: '/shop/', carrier: '/courier/', device: '/device/' }
+const INFRA = KINDS.map(k => k.role)
+const OWN: Record<string, string> = { buyer: '/buyer/', shop: '/shop/', carrier: '/courier/', device: '/device/', purse: '/purse/' }
 /** The services of all the spheres besides shopping: one common screen for everybody. */
 export const isService = (role: string) => !INFRA.includes(role) && !(role in OWN) && role !== 'person'
-export const pathOf = (p: ParticipantInfo) => p.role in OWN ? OWN[p.role] + p.id : INFRA.includes(p.role) ? '/network' : '/who/' + p.id
+export const pathOf = (p: ParticipantInfo) => p.role in OWN ? OWN[p.role] + p.id : INFRA.includes(p.role) ? '/infra/' + p.id : '/who/' + p.id
 
-const GROUPS: [(role: string) => boolean, string][] = [[r => r === 'buyer' || r === 'person', 'People'], [r => r === 'device', 'Things'], [r => r === 'shop', 'Shops'], [r => r === 'carrier', 'Delivery'], [isService, 'Services']]
+const GROUPS: [(role: string) => boolean, string][] = [[r => r === 'buyer' || r === 'person', 'People'], [r => r === 'purse', 'Common purses'], [r => r === 'device', 'Things'], [r => r === 'shop', 'Shops'], [r => r === 'carrier', 'Delivery'], [isService, 'Services'], [r => INFRA.includes(r), 'Who makes it work']]
 
 export function Shell({ me, title, subtitle, children, wide, bare }: { me?: ParticipantInfo; /** The page has a heading of its own. */ bare?: boolean; title?: React.ReactNode; subtitle?: React.ReactNode; children: React.ReactNode; wide?: boolean }) {
   const { store, status, replay } = useWorld()
@@ -24,7 +25,7 @@ export function Shell({ me, title, subtitle, children, wide, bare }: { me?: Part
           <Link to="/" className="font-semibold tracking-tight">Agent Accord <span className="text-muted-foreground">· {store.registry.world?.name ?? 'demo'}</span></Link>
           <Badge variant={status === 'live' ? 'default' : 'secondary'} className="text-[10px]">{replay ? 'replay' : status === 'live' ? '● live' : status}</Badge>
           <nav className="order-last flex w-full gap-1 overflow-x-auto text-sm md:order-none md:ml-3 md:w-auto">
-            {([['/', 'Live'], ['/deals', 'Deals'], ['/chain', 'Blockchain'], ['/network', 'Messages']] as const).map(([to, t]) => <Link key={to} to={to} activeOptions={{ exact: true, includeSearch: false }} activeProps={{ className: 'bg-indigo-50 font-medium text-indigo-700' }} className="rounded-lg px-2.5 py-1 text-slate-600 hover:bg-slate-100">{t}</Link>)}
+            {([['/', 'Live'], ['/deals', 'Deals'], ['/backstage', 'Who makes it work'], ['/chain', 'Blockchain'], ['/network', 'Messages']] as const).map(([to, t]) => <Link key={to} to={to} activeOptions={{ exact: true, includeSearch: false }} activeProps={{ className: 'bg-indigo-50 font-medium text-indigo-700' }} className="rounded-lg px-2.5 py-1 text-slate-600 hover:bg-slate-100">{t}</Link>)}
           </nav>
           <div className="ml-auto flex items-center gap-2">
             <Picker me={me} pathOf={pathOf} groups={GROUPS.map(([ok, label]) => ({ label, list: ps.filter(p => ok(p.role)) }))} />

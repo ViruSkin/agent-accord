@@ -9,6 +9,7 @@ export interface ParticipantInfo {
   /** Points on the map: shops and warehouses, a carrier's zone, a buyer's home. */
   places?: { name: string; geo: Geo; kind: string }[];
   zone?: { center: Geo; radius_m: number };
+  /** Who has checked the documents. */ passport?: Did;
   /** Simulation only: the secret key, so that "god mode" can open sealed content. */
   secret?: string;
   /** The commitment to the next key set: the did is made from it too (simulation only, together with secret). */
@@ -30,9 +31,12 @@ export type SourceMessage =
   | { type: 'tap'; event: TapEvent }
   | { type: 'registry'; registry: Registry };
 
+/** How much each of those who run the world has done since it started: did → '<type' received, '>type' sent, '+type' written in its journal → times. */
+export type Tally = Record<Did, Record<string, number>>;
+
 /** Hub → screen. */
 export type ViewerMessage =
-  | { type: 'snapshot'; registry: Registry; events: ObservedEvent[]; replay: boolean }
+  | { type: 'snapshot'; registry: Registry; events: ObservedEvent[]; replay: boolean; tally?: Tally }
   | { type: 'event'; event: ObservedEvent }
   | { type: 'registry'; registry: Registry }
   | { type: 'revealed'; seq: number; values: { path: string; recipients: Did[]; value: unknown; opened_by: Did | null }[] };

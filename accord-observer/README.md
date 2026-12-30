@@ -30,6 +30,8 @@ every deal event on the Accord network. It is a demonstration and debugging tool
    - serves the screens (`/live`) immediately: recent history on connection (`snapshotEvents`, 30,000),
      then every event;
    - replays a recording with the original intervals, optionally sped up.
+   - the public view also counts what each of those who run the world has done and keeps their latest messages
+     (`src/backstage.ts`): the pages "Who makes it work" are built on it.
 4. **The participant registry:**
    - who is who: role, name, did, address;
    - what a participant shows about itself on the screen (`profile`): a shop's storefront and locations, a carrier card, a buyer's address.
