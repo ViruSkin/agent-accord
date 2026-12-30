@@ -1,20 +1,21 @@
 // Page frame: who we are looking through, a switcher to anyone else, and the live status.
-import { Link, useNavigate } from '@tanstack/react-router'
+import { Link } from '@tanstack/react-router'
 import { Badge } from '#/components/ui/badge'
-import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '#/components/ui/select'
+import { Picker } from '#/components/app/picker'
 import { useWorld } from '#/hooks/use-world'
 import type { ParticipantInfo } from '#/lib/types'
 
-/** Those of the other spheres: one common screen for everybody. */
-export const SERVICES = ['driver', 'kitchen', 'courier', 'salon', 'rental', 'cinema', 'parking', 'workshop']
-const MEMBERS = ['person', ...SERVICES]
-export const pathOf = (p: ParticipantInfo) => p.role === 'buyer' ? '/buyer/' + p.id : p.role === 'shop' ? '/shop/' + p.id : p.role === 'carrier' ? '/courier/' + p.id : p.role === 'device' ? '/device/' + p.id : MEMBERS.includes(p.role) ? '/who/' + p.id : '/network'
+/** Those who run the world itself; everybody else has a screen. */
+const INFRA = ['accreditor', 'verifier', 'indexer', 'ledger', 'issuer', 'arbiter', 'insurer']
+const OWN: Record<string, string> = { buyer: '/buyer/', shop: '/shop/', carrier: '/courier/', device: '/device/' }
+/** The services of all the spheres besides shopping: one common screen for everybody. */
+export const isService = (role: string) => !INFRA.includes(role) && !(role in OWN) && role !== 'person'
+export const pathOf = (p: ParticipantInfo) => p.role in OWN ? OWN[p.role] + p.id : INFRA.includes(p.role) ? '/network' : '/who/' + p.id
 
-const GROUPS: [string[], string][] = [[['buyer', 'person'], 'People'], [['device'], 'Things'], [['shop'], 'Shops'], [['carrier'], 'Delivery'], [SERVICES, 'Services']]
+const GROUPS: [(role: string) => boolean, string][] = [[r => r === 'buyer' || r === 'person', 'People'], [r => r === 'device', 'Things'], [r => r === 'shop', 'Shops'], [r => r === 'carrier', 'Delivery'], [isService, 'Services']]
 
 export function Shell({ me, title, subtitle, children, wide, bare }: { me?: ParticipantInfo; /** The page has a heading of its own. */ bare?: boolean; title?: React.ReactNode; subtitle?: React.ReactNode; children: React.ReactNode; wide?: boolean }) {
   const { store, status, replay } = useWorld()
-  const nav = useNavigate()
   const ps = store.registry.participants
   return (
     <div className="min-h-screen bg-gradient-to-b from-slate-50 to-white text-foreground">
@@ -26,18 +27,7 @@ export function Shell({ me, title, subtitle, children, wide, bare }: { me?: Part
             {([['/', 'Live'], ['/deals', 'Deals'], ['/chain', 'Blockchain'], ['/network', 'Messages']] as const).map(([to, t]) => <Link key={to} to={to} activeOptions={{ exact: true, includeSearch: false }} activeProps={{ className: 'bg-indigo-50 font-medium text-indigo-700' }} className="rounded-lg px-2.5 py-1 text-slate-600 hover:bg-slate-100">{t}</Link>)}
           </nav>
           <div className="ml-auto flex items-center gap-2">
-            <span className="hidden text-xs text-muted-foreground sm:inline">View as</span>
-            <Select value={me?.did ?? ''} onValueChange={v => { if (v === 'network') void nav({ to: '/network' }); else { const p = ps.find(x => x.did === v); if (p) void nav({ to: pathOf(p) }) } }}>
-              <SelectTrigger className="h-8 w-36 sm:w-52"><SelectValue placeholder="Choose…" /></SelectTrigger>
-              <SelectContent>
-                {GROUPS.map(([roles, label]) => (
-                  <SelectGroup key={label}><SelectLabel>{label}</SelectLabel>
-                    {ps.filter(p => roles.includes(p.role)).map(p => <SelectItem key={p.did} value={p.did}>{p.name}</SelectItem>)}
-                  </SelectGroup>
-                ))}
-                <SelectGroup><SelectLabel>Behind the scenes</SelectLabel><SelectItem value="network">Network — all messages</SelectItem></SelectGroup>
-              </SelectContent>
-            </Select>
+            <Picker me={me} pathOf={pathOf} groups={GROUPS.map(([ok, label]) => ({ label, list: ps.filter(p => ok(p.role)) }))} />
           </div>
         </div>
       </header>

@@ -91,7 +91,7 @@ repositories' `examples/`, the end-to-end scenarios in `accord-e2e`. The list is
 - ✅ A subscription comes back by itself after a break, a silent break is noticed; validators dial each other again (ADR 0111)
 - ✅ Common facts: a participant outside the deals posts once, and every deal that refers to it is settled (ADR 0112)
 - ✅ One-time blind tokens: the issuer recognizes its token but not whom it gave it to (ADR 0114)
-- 🟨 Other spheres in the demonstration world: shopping with delivery, parking, repairs, taxi, ready meals, booking a master, rental and tickets are there; the rest are added one by one
+- 🟨 Other spheres in the demonstration world: shopping with delivery, parking, repairs, taxi, ready meals, booking a master, rental, tickets, hotels, a clinic with an insurer, parcels and trips are there; the rest are added one by one
 - ✅ The demonstration world is open to everybody at [demo.agentaccord.org](https://demo.agentaccord.org): every deal through the eyes of each side or of a stranger, the blockchain in plain words
 - 🟨 Independent security review of the cryptography and the network: the [package for reviewers](security-review.md) is ready
 - ✅ Proofs are bound to the transaction, a validator remembers its votes after a restart (ADR 0105); a role names an amount only once (ADR 0106), the signature at a meeting covers the amounts too (ADR 0107)

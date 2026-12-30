@@ -76,5 +76,6 @@ export const taxi: StartSphere = async s => {
     must(await car.dropped(id), 'drop-off');
     if (t.r.chance(0.8)) { await t.pause(2, 5); must(await me.deals.fact(id, 'ok'), 'the ride is confirmed'); }   // otherwise the network pays by itself when the time runs out
     await closed(phone, id);
+    await car.moveTo(areaByName(CARS[cars.indexOf(car)]!.area).geo);   // back to where it waits for the next order
   } };
 };

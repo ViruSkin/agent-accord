@@ -2,7 +2,7 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { useWorld } from '#/hooks/use-world'
 import { Money, thingIcon } from '#/components/app/bits'
-import { pathOf, SERVICES, Shell } from '#/components/app/shell'
+import { isService, pathOf, Shell } from '#/components/app/shell'
 import { BlockStrip } from '#/components/world/chain'
 import { DealCard } from '#/components/world/deal-card'
 import type { ParticipantInfo } from '#/lib/types'
@@ -28,7 +28,7 @@ function Home() {
       {p.role === 'device' ? null : <Money v={(store.balances.get(p.did)?.[cur] ?? 0) + (store.bank.get(p.did)?.[cur] ?? 0)} cur={cur} className="shrink-0 text-xs text-slate-500" />}
     </Link>
   )
-  const of = (role: string) => ps.filter(p => (role === 'buyer' ? ['buyer', 'person'] : role === 'service' ? SERVICES : [role]).includes(p.role))
+  const of = (role: string) => ps.filter(p => role === 'service' ? isService(p.role) : role === 'buyer' ? ['buyer', 'person'].includes(p.role) : p.role === role)
   const group = (title: string, hint: string, role: string, sub: (p: ParticipantInfo) => string) => <div className="min-w-0"><h3 className="font-semibold">{title}</h3><p className="mb-3 text-xs text-slate-500">{hint}</p><div className="grid gap-2">{of(role).slice(0, 8).map(p => tile(p, sub(p)))}</div>{of(role).length > 8 ? <details className="mt-2"><summary className="cursor-pointer text-sm text-indigo-600">{of(role).length - 8} more</summary><div className="mt-2 grid gap-2">{of(role).slice(8).map(p => tile(p, sub(p)))}</div></details> : null}</div>
   const prof = (p: ParticipantInfo) => (p.profile ?? {}) as Record<string, unknown>
   return (
@@ -53,7 +53,7 @@ function Home() {
             {group('People', 'Their agents shop for them', 'buyer', p => String(prof(p).area ?? ''))}
             {group('Shops', 'Orders, payouts, catalog', 'shop', p => String(prof(p).description ?? ''))}
             {group('Delivery', 'Pick-ups and drop-offs', 'carrier', p => 'up to ' + Number(prof(p).max_weight_g ?? 0) / 1000 + ' kg')}
-            {group('Services', 'Taxi, meals, salon, rental, cinema', 'service', p => String(prof(p).description ?? ''))}
+            {group('Services', 'Taxi, meals, hotels, a clinic, trips and more', 'service', p => String(prof(p).description ?? ''))}
             {group('Things', 'They buy by themselves within their owner’s rules', 'device', p => 'belongs to ' + store.name(String(prof(p).owner ?? '')))}
           </div>
         </Part>

@@ -4,13 +4,12 @@ import { rentalRegistryPolicy } from '../../../accord-verifier/examples/rental-r
 import { publishFleet, RentalOwner, type Unit } from '../../../accord-node/examples/rental/owner-service.ts';
 import { bookRental, quoteRental, signHandover, signReturn } from '../../../accord-agent/examples/rental/rent.ts';
 import { areaByName } from '../phuket.ts';
-import { closed, DAY, deposited, MINUTE, must, type StartSphere } from './site.ts';
+import { closed, DAY, deposited, MINUTE, must, photos, until, type StartSphere } from './site.ts';
 
 const FLEET: { id: string; name: string; units: Pick<Unit, 'plate' | 'kind' | 'category' | 'model'>[]; day: number[]; deposit: number[]; area: string }[] = [
   { id: 'rent-wheels', name: 'Andaman Wheels', area: 'Patong', day: [350, 1500], deposit: [4000, 10000], units: [{ plate: 'ภก 2001', kind: 'scooter', category: 'A', model: 'Yamaha NMAX 155' }, { plate: 'ภก 3001', kind: 'car', category: 'B', model: 'Toyota Yaris' }] },
   { id: 'rent-kata', name: 'Kata Scooters', area: 'Kata', day: [300, 250], deposit: [3000, 3000], units: [{ plate: 'ภก 4001', kind: 'scooter', category: 'A', model: 'Honda PCX 160' }, { plate: 'ภก 4002', kind: 'scooter', category: 'A', model: 'Honda Click 125' }] },
 ];
-const photos = (r: { int(a: number, b: number): number }) => Array.from({ length: 4 }, () => 'sha256:' + Array.from({ length: 64 }, () => r.int(0, 15).toString(16)).join(''));
 
 export const rental: StartSphere = async s => {
   const registry = await s.registry('vehicle-registry', 'Registry of Vehicles and Drivers', rentalRegistryPolicy(), ['person', 'organization', 'vehicle']);
@@ -43,6 +42,9 @@ export const rental: StartSphere = async s => {
     const id: HashId = await bookRental(me, q, { chain: s.chain });
     t.log(`rental: ${String(q.unit.model)} for ${days} days`);
     await deposited(owner.node.party!, id, 'owner');
+    // the renter's security deposit is a payment of its own
+    await until(owner.node.party!, id, d => d.lines.some(l => l?.funder === 'renter' && !!(d.plan.payouts[l.payout] as { from_deposit?: string }).from_deposit));
+    await t.pause(2, 4);
     const km = t.r.int(3_000, 30_000), out = owner.handoverAct(id, { photos: photos(t.r), odometer_km: km, fuel_pct: 100 });
     const meet = async (take: boolean, act: typeof out) => {
       const [desk, hand] = proximityPair();
