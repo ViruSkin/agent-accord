@@ -56,8 +56,15 @@ export function Progress({ o }: { o: Order }) {
 export const clock = (iso: string) => (iso ? new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '')
 export const Stars = ({ n }: { n: number }) => <span className="text-amber-500" title={n + ' of 5'}>{'★'.repeat(n)}<span className="text-muted">{'★'.repeat(Math.max(0, 5 - n))}</span></span>
 
-/** Paid to a role out of the buyer's payment (payouts from someone's deposit — e.g. the insurer's indemnity — excluded). */
-export const paidTo = (o: Order, role: string) => (o.escrow?.payouts ?? []).reduce((s, p, i) => s + (p.role === role && !o.plan[i]?.from_deposit ? p.paid ?? 0 : 0), 0)
+/**
+ * Paid to a role out of the buyer's payment. Amounts are hidden on the network: a deal that has gone as agreed pays what the order says,
+ * after a dispute or a settlement the sum is known only to the sides (undefined).
+ */
+export const paidTo = (o: Order, role: string): number | undefined => {
+  if (o.escrow?.payouts.length) return o.escrow.payouts.reduce((s, p, i) => s + (p.role === role && !o.plan[i]?.from_deposit ? p.paid ?? 0 : 0), 0)
+  if (o.status === 'completed') return role === 'seller' ? o.goods : role === 'carrier' ? o.delivery?.price ?? 0 : 0
+  return o.status === 'resolved' || o.status === 'settled' ? undefined : 0
+}
 /** Paid to a role from another party's deposit (e.g. insurer → seller), with the payer role. */
 export const compensation = (o: Order, role: string) => (o.escrow?.payouts ?? []).reduce((s, p, i) => s + (p.role === role && o.plan[i]?.from_deposit ? p.paid ?? 0 : 0), 0)
 export const depositOf = (o: Order, role: string) => (o.escrow?.deposits ?? []).filter(d => d.role === role).reduce((s, d) => s + d.amount, 0)

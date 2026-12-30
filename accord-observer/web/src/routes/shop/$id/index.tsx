@@ -28,7 +28,7 @@ function ShopHome() {
   const cur = store.currency()
   const orders = store.ordersOf(me.did).filter(o => o.roles.seller === me.did)
   const shown = stage === 'all' ? orders : orders.filter(o => STAGES.find(s => s.key === stage)!.has(o.status))
-  const revenue = orders.reduce((s, o) => s + paidTo(o, 'seller'), 0)
+  const revenue = orders.reduce((s, o) => s + (paidTo(o, 'seller') ?? 0), 0)
   const held = orders.filter(o => o.escrow?.state === 'locked').reduce((s, o) => s + o.goods, 0)
   const reviews = orders.flatMap(o => o.reviews.filter(r => r.role === 'seller').map(r => ({ ...r, o })))
   const avg = reviews.length ? reviews.reduce((s, r) => s + r.rating, 0) / reviews.length : 0

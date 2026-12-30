@@ -39,7 +39,7 @@ function CourierHome() {
   const jobs = store.ordersOf(me.did).filter(o => o.roles.carrier === me.did)
   const shown = jobs.filter(o => TABS.find(t => t.key === tab)!.has(o.status))
   const pr = me.profile ?? {}
-  const earned = jobs.reduce((s, o) => s + paidTo(o, 'carrier'), 0)
+  const earned = jobs.reduce((s, o) => s + (paidTo(o, 'carrier') ?? 0), 0)
   const locName = (o: Order) => {
     const shop = store.byDid.get(o.roles.seller ?? '')
     const loc = ((shop?.profile?.locations as { code: string; name: string; address: string }[] | undefined) ?? []).find(l => l.code === o.from?.code)
