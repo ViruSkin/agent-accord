@@ -13,11 +13,16 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
                                            no limit): one fee for the whole bracket, so it does not reveal the deal amount;
                                            each limit is at least twice the previous one; the loser pays
                                            --answer-hours 72 — how long the sides may answer before a ruling
+                                           --appeal-hours 72 — how long a ruling waits for an appeal to another arbiter (0 — rulings are final at once);
+                                           --judge-hours 336 — how long you take at most to judge an appeal
   list --indexer <did>=<url> [--profile <profile> …] [--language en …] [--country TH] [--about <text>]
                                            our listing at an indexer that takes arbiters: people find us there
   apply-accreditation --accreditor <did>=<url> --stake <amount> [--currency THB] --name <name>   (the stake is in the Accord Network from the node settings)
                                            a stake in the ledger in favor of the accreditor and an application for accreditation
   accreditation-wait                       wait for the accreditor's decision (it arrives by itself)
+  stakes                                   our stake and those we judge, with the open accusations
+  stake-answer <stake> --text <text>       answer an accusation against us (public)
+  stake-vote <stake> --guilty yes|no       our vote as a judge of this stake
   address <url>                            a new address: takes effect when the service is started again (the accreditor is told)
   serve [--port 7800] [--host 127.0.0.1]
                                            quotes, receiving statements and evidence
@@ -29,17 +34,17 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
                                            issue a ruling: amounts in minor units (unspecified ones — 0);
                                            --forfeit — whose deposit to withhold (the loser pays the arbiter);
                                            --unpaid — rule although nobody has deposited the fee;
-                                           the rest is returned. The ledger pays out at once.
+                                           the rest is returned. The network pays out at once, or when the time for an appeal is over.
 `;
 const { values: o, positionals: [cmd, arg] } = parseArgs({ allowPositionals: true, options: {
-  data: { type: 'string' }, indexer: { type: 'string' }, profile: { type: 'string', multiple: true }, language: { type: 'string', multiple: true }, country: { type: 'string' }, about: { type: 'string' }, 'answer-hours': { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, name: { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' }, 
-  pay: { type: 'string' }, accreditor: { type: 'string' }, ledger: { type: 'string' }, stake: { type: 'string' }, reason: { type: 'string' }, unpaid: { type: 'boolean' }, forfeit: { type: 'string' }, bracket: { type: 'string', multiple: true }, currency: { type: 'string' } } });
+  data: { type: 'string' }, indexer: { type: 'string' }, profile: { type: 'string', multiple: true }, language: { type: 'string', multiple: true }, country: { type: 'string' }, about: { type: 'string' }, 'answer-hours': { type: 'string' }, 'appeal-hours': { type: 'string' }, 'judge-hours': { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, name: { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' }, 
+  text: { type: 'string' }, guilty: { type: 'string' }, pay: { type: 'string' }, accreditor: { type: 'string' }, ledger: { type: 'string' }, stake: { type: 'string' }, reason: { type: 'string' }, unpaid: { type: 'boolean' }, forfeit: { type: 'string' }, bracket: { type: 'string', multiple: true }, currency: { type: 'string' } } });
 /** --bracket 100000:2000 → { upto: 100000, fee: 2000 }; --bracket :80000 → { upto: null, fee: 80000 }. */
 const bracket = (s: string) => { const [u, f] = s.split(':'); if (f === undefined || !/^\d+$/.test(f) || (u !== '' && !/^\d+$/.test(u!))) throw new Error(`--bracket <up to amount>:<fee>, got "${s}"`); return { upto: u === '' ? null : Number(u), fee: Number(f) }; };
 const dir = o.data ?? process.env.ACCORD_DATA ?? 'data';
 try {
   switch (cmd) {
-    case 'init': console.log(`arbiter created: ${(await Arbiter.init(dir, { public_url: o['public-url'] ?? null, ...(o['answer-hours'] ? { answer_ms: Number(o['answer-hours']) * 3_600_000, dispute_answer_ms: Number(o['answer-hours']) * 3_600_000 } : {}), ...(o.name ? { name: o.name } : {}), ...(o.bracket?.length ? { tariff: { currency: o.currency ?? 'RUB', brackets: o.bracket.map(bracket) } } : {}) })).did}`); break;
+    case 'init': console.log(`arbiter created: ${(await Arbiter.init(dir, { public_url: o['public-url'] ?? null, ...(o['answer-hours'] ? { answer_ms: Number(o['answer-hours']) * 3_600_000, dispute_answer_ms: Number(o['answer-hours']) * 3_600_000 } : {}), ...(o['appeal-hours'] === '0' ? {} : { appeal: { ms: Number(o['appeal-hours'] ?? 72) * 3_600_000, judge_ms: Number(o['judge-hours'] ?? 336) * 3_600_000 } }), ...(o.name ? { name: o.name } : {}), ...(o.bracket?.length ? { tariff: { currency: o.currency ?? 'RUB', brackets: o.bracket.map(bracket) } } : {}) })).did}`); break;
     case 'apply-accreditation': {
       const pair = (s: string | undefined, what: string) => { if (!s?.includes('=')) throw new Error(what); return { did: s.slice(0, s.indexOf('=')) as never, url: s.slice(s.indexOf('=') + 1) }; };
       const acc = pair(o.accreditor, '--accreditor <did>=<url>');
@@ -83,6 +88,16 @@ try {
       if (ch) await n.connectChain(ch);
       const r = await n.rotateKeys({ ...(o.next ? { nextPath: o.next } : {}), ...(o.after ? { afterPath: o.after } : {}), ...(o.leaked ? { leaked: true } : {}) });
       console.log(`keys rotated: set ${r.rotation.n}, same did (${n.did}). New next-key secret — move it off this machine.`);
+      process.exit(0);
+    }
+    case 'stakes': case 'stake-answer': case 'stake-vote': {
+      const a = await Arbiter.open(dir), c = a.node.config().chain;
+      if (!c) throw new Error('the arbiter is not connected to the network: accord-node chain --url … --id …');
+      await a.node.connectChain(c);
+      if (cmd === 'stake-answer') { if (!arg || !o.text) throw new Error('stake-answer <stake> --text <text>'); await a.answerAccusation(arg, o.text); console.log('answered'); }
+      else if (cmd === 'stake-vote') { if (!arg || !/^(yes|no)$/.test(o.guilty ?? '')) throw new Error('stake-vote <stake> --guilty yes|no'); await a.judgeStake(arg, o.guilty === 'yes'); console.log('voted'); }
+      else console.log(JSON.stringify(a.stakes(), null, 2));
+      a.node.stopWatching();
       process.exit(0);
     }
     case 'cases': for (const c of (await Arbiter.open(dir)).cases()) console.log(`${c.agreement}  ${c.status}  ${c.statement ?? '(no statement)'}  evidence: ${c.evidence.length}`); break;

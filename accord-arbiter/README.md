@@ -42,9 +42,14 @@ The bracket is visible to all parties: it tells the range of the deal amount. Th
    The parties send explanations (`arbiter.evidence`); outsiders are not admitted to the case.
    The arbiter receives all signed facts of the deal from the network by subscription.
 3. **The ruling** is a fact `ruling` from the role `arbiter`: how much to pay each role. The amounts in
-   the network are hashes, and their openings are encrypted for the parties. The network applies the ruling at once, and the parties
-   claim their lines themselves. The ruling is final.
+   the network are hashes, and their openings are encrypted for the parties. The network applies the ruling, and the parties
+   claim their lines themselves. If the deal has an appeal (`init --appeal-hours`, ADR 0164), the money waits for that time; another arbiter
+   drawn by the network may then replace the ruling. We may be that arbiter ourselves: the case has `appeal` with the first ruling and the deadline.
 4. The parties follow the case through the stream `arbiter.watch` and learn of the ruling and payouts from the network.
+
+## Our stake
+If the accreditor's stakes have judges (ADR 0165), nobody else can take ours. `cli stakes` shows our stake and those we judge, with the open accusations;
+`cli stake-answer <stake> --text …` answers an accusation against us, `cli stake-vote <stake> --guilty yes|no` is our vote as a judge.
 
 ## Insured event
 If the deal has an insurer, the ruling can state `indemnity` — an indemnity to the
