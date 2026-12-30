@@ -1,4 +1,4 @@
-# ADR 0080. Selling a pledged item: the debt to the bank comes out of the price, the pledge is lifted by registration
+# 0080. Selling a pledged item: the debt to the bank comes out of the price, the pledge is lifted by registration
 
 **Status:** accepted
 **Date:** 2026-12-15

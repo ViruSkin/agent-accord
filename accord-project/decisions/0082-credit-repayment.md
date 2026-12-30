@@ -1,4 +1,4 @@
-# ADR 0082. Purchase credit repayment on schedule, lifting the pledge
+# 0082. Purchase credit repayment on schedule, lifting the pledge
 
 **Status:** accepted
 **Date:** 2026-12-15

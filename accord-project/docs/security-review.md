@@ -8,7 +8,7 @@ replace one.
 - The stage is a concept: there is no public network and no real money, and formats may change incompatibly.
 - The specification is `accord-protocol/spec/`; any mismatch between it and the code is itself a finding.
 - The main scope: **money** (the Noir circuits and state transitions) and **signatures** (hybrid keys, their rotation).
-- We found and closed four holes ourselves, see "Found and closed". We know of no open ones.
+- We found and closed holes ourselves: four are in "Found and closed", the later changes are in ADR 0115–0122.
 
 ## Found and closed during preparation (ADR 0105)
 All four holes are closed, and each has a test. We ask you to review the fixes in particular.

@@ -1,4 +1,4 @@
-# ADR 0084. Auctions: sealed bids, a participation deposit, a signed result
+# 0084. Auctions: sealed bids, a participation deposit, a signed result
 
 **Status:** accepted
 **Date:** 2026-12-15
