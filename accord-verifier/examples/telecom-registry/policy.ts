@@ -21,7 +21,7 @@ export function telecomRegistryPolicy(): VerifierPolicy {
     async derive(kind, c, _now, ctx): Promise<Record<string, Json>> {
       if (kind === 'organization') return { legal_name: c.legal_name!, ...(c.telecom_license === true ? { telecom_license: true } : {}), ...(c.agency === 'emergency' ? { agency: 'emergency' } : {}) };
       const d = c.document as Doc;
-      return { anchor: await ctx.anchor('telecom', d.country, d.number) };
+      return { anchor: await ctx.anchor('telecom', d.country, d.number), anchor_network: await ctx.anchor('network', d.country, d.number) };
     },
   };
 }

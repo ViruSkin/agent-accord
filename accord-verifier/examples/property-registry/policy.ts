@@ -21,7 +21,7 @@ export function propertyRegistryPolicy(): VerifierPolicy {
     async derive(kind, c, _now, ctx): Promise<Record<string, Json>> {
       if (kind === 'organization') return { legal_name: c.legal_name!, ...(c.title_registry === true ? { title_registry: true } : {}) };
       const d = c.document as Doc;
-      return { anchor: await ctx.anchor('property', d.country, d.number) };
+      return { anchor: await ctx.anchor('property', d.country, d.number), anchor_network: await ctx.anchor('network', d.country, d.number) };
     },
   };
 }

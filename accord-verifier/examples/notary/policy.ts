@@ -19,5 +19,10 @@ export const notaryPolicy: VerifierPolicy = {
   name: 'Verification center (operator)',
   kinds: ['person', 'organization'],
   check: () => 'manual',
-  derive: ageClaims,
+  // the number of the document does not go into the passport, only the anchor by which the network knows that two passports are one person (ADR 0163)
+  async derive(kind, claims, now, ctx) {
+    const { document, ...rest } = claims, d = document as { country?: unknown; number?: unknown } | undefined, out = ageClaims(kind, rest, now);
+    if (kind !== 'person' || typeof d?.country !== 'string' || typeof d.number !== 'string') return document === undefined ? out : { ...out, document };
+    return { ...out, anchor_network: await ctx.anchor('network', d.country, d.number) };
+  },
 };
