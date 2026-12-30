@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { generateKeyPair, keyPairFromSeed, signBytes, verifyBytes, isDid, didOf, keySetErrors, isRootKeySet, kemEncap, kemDecap, toHex, utf8 } from '../src/index.ts';
+import { generateKeyPair, keyPairFromSeed, signBytes, verifyBytes, isDid, didOf, keySetErrors, isRootKeySet, kemEncap, kemDecap, kemOpen, viewDecap, viewEncap, viewOpen, viewPair, toHex, utf8 } from '../src/index.ts';
 
 describe('identity', () => {
   test('the did is the hash of the key set; the set has classical and post-quantum keys', () => {
@@ -53,6 +53,16 @@ describe('identity', () => {
     const { capsule, key } = kemEncap(k.did, 't');
     expect(toHex(kemDecap(k, capsule, 't'))).toBe(toHex(key));
     expect(toHex(kemDecap(generateKeyPair(), capsule, 't'))).not.toBe(toHex(key));
+  });
+
+  test('the platform\'s own cryptography opens the same as JavaScript, a foreign capsule included', async () => {
+    const k = generateKeyPair(), other = generateKeyPair(), v = viewPair(new Uint8Array(32).fill(7));
+    const a = kemEncap(k.did, 't'), b = viewEncap(v.pub, 't');
+    expect(toHex(await kemOpen(k, a.capsule, 't'))).toBe(toHex(a.key));
+    expect(toHex(await kemOpen(other, a.capsule, 't'))).toBe(toHex(kemDecap(other, a.capsule, 't')));
+    expect(toHex(await viewOpen(v, b.capsule, 't'))).toBe(toHex(b.key));
+    expect(toHex(await viewOpen(v, a.capsule, 't'))).toBe(toHex(viewDecap(v, a.capsule, 't')));
+    await expect(kemOpen(k, { ...a.capsule, epk: 'A'.repeat(43) }, 't')).rejects.toThrow();
   });
 
   test('invalid dids are rejected', () => {
