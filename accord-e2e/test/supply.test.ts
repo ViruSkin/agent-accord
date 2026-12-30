@@ -2,25 +2,30 @@
 // sample, batches with a meeting, lateness, refusals and the award open to everybody, a buyer who does not conclude the contract.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(75_000);
-import { proximityPair, utf8, type AuctionLot, type BidOutcome, type HashId } from '../../accord-core/src/index.ts';
+import { AccordError, proximityPair, utf8, type AuctionLot, type BidOutcome, type HashId } from '../../accord-core/src/index.ts';
 import { shutdownZk, type Party } from '../../accord-chain/src/index.ts';
 import type { Node } from '../../accord-node/src/index.ts';
 import type { FoundTender, Supplier } from '../../accord-node/examples/supply/supplier.ts';
 import type { Procurement, TenderPlan } from '../../accord-agent/examples/supply/buyer.ts';
 import type { Agent } from '../../accord-agent/src/index.ts';
 import { awardErrors, contractPlan, batchPlan, contractPrice, shareOf, tenderErrors, type Award, type TenderAbout } from '../../accord-node/examples/supply/profile.ts';
+import { nodeSender } from '../../accord-node/examples/parcel/sender.ts';
+import { acceptParcel, handParcel, quoteWay, receiveParcel, secured, sendParcel } from '../../accord-agent/examples/parcel/parcel.ts';
 import { startSupplyWorld, type SupplyWorld } from '../src/supply-world.ts';
 import { CUR } from '../src/works-world.ts';
 
-let W: SupplyWorld, company: Node, me: Agent, p: Procurement, quick: Supplier, cheap: Supplier, plain: Supplier;
+let W: SupplyWorld, gateUrl: string, company: Node, me: Agent, p: Procurement, quick: Supplier, cheap: Supplier, plain: Supplier;
 const bal = (x: Party) => x.wallet.balance(CUR);
 const is = async (x: Party, v: number) => { await Promise.race([x.wallet.waitUntil(() => bal(x) === v), Bun.sleep(60_000)]); expect(bal(x)).toBe(v); };
 const closed = (x: Party, id: string) => new Promise<void>(r => { const look = () => { if (x.deal(id)?.closed) { off(); r(); } }, off = x.on(look); look(); });
+/** By any event of our deals (openings of lines come a moment after the event itself). */
+const seen = (x: Party, ok: () => boolean) => new Promise<void>(r => { if (ok()) return r(); const off = x.on(() => { setTimeout(() => { if (ok()) { off(); r(); } }, 50); }); });
+const step = (s: string) => { if (process.env.LOG) console.log('  ·', s); };
 const url = (s: Supplier) => s.node.config().public_url!;
 const outcome = (s: Supplier) => new Promise<BidOutcome>(r => s.bidder.onOutcome(r));
 const base = (): TenderPlan => ({ title: 'Boxes for cookies', description: 'Cardboard with a window, food grade, 200 g', category: 'packaging', unit: 'pcs', quantity: 100_000, per: 1_000,
   batches: { count: 2, every_ms: 60_000, lead_ms: 60_000 }, late: { tiers: [{ after_ms: 0, bp: 1_000 }], drop_ms: 60_000 }, accept_ms: 30_000, guarantee: { supplier_bp: 1_000, buyer_bp: 500 },
-  require: [{ claim: 'cert_food_packaging', title: 'a certificate for food packaging' }], place: 'Phuket', currency: CUR, max_price: 10_000, min_price: 1_000, deposit: 20_000, close_ms: 12_000, reveal_ms: 5_000, pay_ms: 90_000 });
+  require: [{ claim: 'cert_food_packaging', title: 'a certificate for food packaging' }], delivery: 'supplier', place: 'Phuket', currency: CUR, max_price: 10_000, min_price: 1_000, deposit: 20_000, close_ms: 12_000, reveal_ms: 5_000, pay_ms: 90_000 });
 const found = (s: Supplier, lot: () => AuctionLot | null) => new Promise<FoundTender>(r => { const w = s.watchTenders(W.board, [{ path: 'category', op: 'eq', value: 'packaging' }], t => { if (!lot() || t.lot.lot === lot()!.lot) { w.close(); r(t); } }); });
 const how = () => ({ chain: W.w.chain, arbiters: W.w.arbiters });
 const bring = async (s: Supplier, batch: HashId, files?: { name: string; data: Uint8Array }[]) => { const [gate, dock] = proximityPair(); const [r, t] = await Promise.all([s.deliver(batch, { summary: 'on pallets', link: gate, ...(files ? { files } : {}) }), p.receive(batch, dock)]); expect(t).not.toBeNull(); expect(r.error ?? null).toBe(null); };
@@ -34,7 +39,7 @@ const rule = async (deal: HashId, reason: string) => {
 beforeAll(async () => {
   W = await startSupplyWorld(new URL(`../.test-data/supply${process.env.PART ?? ''}/`, import.meta.url).pathname);
   company = await W.company('Andaman Cookies');
-  ({ agent: me, p } = await W.buyer('Anan', 5_000_000));
+  ({ agent: me, p, url: gateUrl } = await W.buyer('Anan', 5_000_000));
   quick = await W.supplier('Quick Pack', ['food_packaging']); cheap = await W.supplier('Cheap Pack', ['food_packaging']); plain = await W.supplier('Plain Boxes');
 });
 afterAll(async () => { W?.stop(); await shutdownZk(); });
@@ -128,7 +133,7 @@ test('lateness costs the part known in advance, the rest is paid; a batch that d
   await closed(me.party!, id);
   await is(quick.node.party!, q0 + 225_000);
   await is(me.party!, m0 - 225_000);
-});
+}, 110_000);
 
 test('public procurement: a refusal is in the signed result with its reason; the award is open to everybody; no contract while the refusal is disputed, and none if it was wrong', async () => {
   const lot = await p.open(W.board, { ...base(), public: true, pay_ms: 60_000, standstill_ms: 25_000 });
@@ -162,3 +167,68 @@ test('a buyer that does not conclude the contract with the winner does not get t
   await rule(deal, 'the winner was ready');
   await closed(quick.node.party!, deal);
 });
+
+test('a delivery service brings a batch: the buyer signs for the parcel, and that delivers the batch; a buyer that takes the parcel and denies the batch gets a dispute', async () => {
+  const courier = await W.courier('Flash'), from = nodeSender(quick.node), q0 = bal(quick.node.party!), c0 = bal(courier.node.party!);
+  const lot = await p.open(W.board, base()), t = await found(quick, () => lot), o = outcome(quick);
+  await quick.bid(t, { price: 5_000, ...how() });
+  expect(await o).toMatchObject({ ok: true, won: true });
+  await p.whenDecided(lot.lot);
+  const id = await p.sign(lot.lot, 0, { url: url(quick) });
+  await quick.until(() => quick.contracts()[id]);
+  const send = async (k: number) => {
+    const batch = await p.order(id, k);
+    await quick.until(() => quick.batch(id, k) === batch);
+    const way = await quoteWay(from, { legs: [{ did: courier.did, url: courier.node.config().public_url!, from: 'factory', to: 'gate' }], recipient: { did: me.did, url: gateUrl }, weight_g: 9_000, value: 250_000, max: 20_000, pickup_ms: 60_000 }, { arbiters: W.w.arbiters });
+    const parcel = await sendParcel(from, way, W.w.chain), now = { seal: `Q-${k}`, weight_g: 9_000, defects: [] };
+    quick.ship(batch, parcel, { summary: '50 cartons' });
+    step('sent'); await seen(quick.node.party!, () => secured(from, parcel)); step('secured');
+    const [a, b] = proximityPair(), taken = handParcel(from, parcel, now, a);
+    await Bun.sleep(700);
+    await Promise.all([taken, courier.take(parcel, b)]);
+    await seen(courier.node.party!, () => courier.node.hasFact(parcel, 'passed', 'sender'));
+    expect(me.party!.deal(batch)!.facts).toEqual([]);                                        // on the way: not delivered yet
+    const [g, d] = proximityPair(), given = courier.give(parcel, now, g);
+    await Bun.sleep(700);
+    await Promise.all([given, receiveParcel(me, parcel, d, () => [])]); step('received');
+    return batch;
+  };
+  const one = await send(0);
+  await seen(me.party!, () => !!me.party!.deal(one)?.facts.some(f => f.event === 'delivered'));
+  await p.accept(one);
+  await is(quick.node.party!, q0 - 9_000 + 250_000 - 50_000 - quick.node.arbiterSeat(id)!.fee.amount);      // the fare is paid, the guarantees are still in the contract
+  await is(courier.node.party!, c0 + 9_000);
+  (p as unknown as { received: () => Promise<never> }).received = async () => { throw new AccordError('forbidden', 'nothing came'); };
+  const two = await send(1);
+  await seen(me.party!, () => !!me.party!.deal(two)?.facts.some(f => f.event === 'disputed' && f.role === 'supplier'));
+}, 110_000);
+
+test('the buyer collects: its own delivery service takes the batch at the supplier\'s, and that delivers it; the way is paid by the buyer', async () => {
+  const courier = await W.courier('Kerry'), giver = nodeSender(quick.node), q0 = bal(quick.node.party!), c0 = bal(courier.node.party!);
+  const lot = await p.open(W.board, { ...base(), delivery: 'buyer', batches: { count: 1, every_ms: 60_000, lead_ms: 60_000 } }), t = await found(quick, () => lot), o = outcome(quick);
+  await quick.bid(t, { price: 5_000, ...how() });
+  expect(await o).toMatchObject({ ok: true, won: true });
+  await p.whenDecided(lot.lot);
+  const id = await p.sign(lot.lot, 0, { url: url(quick) }), batch = await p.order(id, 0);
+  await quick.until(() => quick.batch(id, 0) === batch);
+  expect((await quick.ready(batch)).error ?? null).toBe(null);
+  const way = await quoteWay(me, { sender: { did: quick.did, url: url(quick) }, legs: [{ did: courier.did, url: courier.node.config().public_url!, from: 'factory', to: 'gate' }], recipient: { did: me.did, url: gateUrl }, weight_g: 9_000, value: 450_000, max: 20_000, pickup_ms: 60_000 }, { arbiters: W.w.arbiters });
+  const m0 = bal(me.party!), parcel = await sendParcel(me, way, W.w.chain), now = { seal: 'Q-9', weight_g: 9_000, defects: [] };
+  step('sent'); await seen(me.party!, () => secured(me, parcel)); step('secured');
+  await seen(quick.node.party!, () => !!quick.node.party!.deal(parcel));
+  quick.ship(batch, parcel, { summary: '100 cartons' });
+  const [a, b] = proximityPair(), taken = handParcel(giver, parcel, now, a);
+  await Bun.sleep(700);
+  await Promise.all([taken, courier.take(parcel, b)]);
+  await seen(me.party!, () => !!me.party!.deal(batch)?.facts.some(f => f.event === 'delivered'));      // at the supplier's gate, not at ours
+  await seen(courier.node.party!, () => courier.node.hasFact(parcel, 'passed', 'sender'));
+  const [g, d] = proximityPair(), given = courier.give(parcel, now, g);
+  await Bun.sleep(700);
+  await Promise.all([given, receiveParcel(me, parcel, d, () => [])]);
+  await Promise.all([p.accept(batch), acceptParcel(me, parcel)]);
+  await closed(me.party!, batch);
+  await Promise.all([p.finish(id), quick.finish(id)]);
+  await is(quick.node.party!, q0 + 500_000);
+  await is(courier.node.party!, c0 + 9_000);
+  await is(me.party!, m0 - 9_000 + 25_000);                                                  // the fare; the guarantee is back
+}, 110_000);
