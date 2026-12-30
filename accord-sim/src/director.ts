@@ -117,13 +117,17 @@ export class Director {
 
   // ---------- arbiters: examine the case and rule ----------
   private wireArbiters() {
+    // a case is told about at every change of it: it is ruled on once, some time after the last one
+    const turns = new Map<HashId, number>();
     for (const { a } of this.w.arbiters) this.stops.push(a.onCase(c => {
       if (c.status !== 'open' || !c.opened_by) return;
       const id = c.agreement as HashId, p = this.plan(id);
       const plan = ((a.node.deals().deal(id)?.agreement.offer.terms as { payment?: { plan?: PlanPublic } } | null)?.payment?.plan);
       if (!p || !plan) return;
       const insured = plan.payouts.some(x => x.from_deposit === 'insurer');
-      void this.pause(5, 10).then(() => p.story === 'lost'
+      const turn = (turns.get(id) ?? 0) + 1;
+      turns.set(id, turn);
+      void this.pause(5, 10).then((): Promise<unknown> | void => turns.get(id) !== turn || a.case(id)?.status === 'ruled' ? undefined : p.story === 'lost'
         ? a.rule(id, { amounts: { seller: 0, carrier: 0, ...(insured ? { indemnity: p.goods } : {}) }, forfeit: ['carrier'], reason: 'Parcel lost in transit: buyer refunded, carrier at fault' + (insured ? ', seller compensated by the insurer' : '') })
         : a.rule(id, { amounts: { seller: 0, carrier: p.delivery }, forfeit: ['seller'], reason: 'Wrong item delivered: buyer refunded for the goods, delivery paid' })).catch(e => this.log(`arbiter: ${(e as Error).message}`));
     }));
