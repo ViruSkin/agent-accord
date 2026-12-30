@@ -18,7 +18,7 @@ function Home() {
       <Link key={p.did} to={pathOf(p)} className="block min-w-0 rounded-lg border bg-background p-3 transition hover:border-foreground/30 hover:shadow-sm">
         <div className="font-medium">{thingIcon(p)} {p.name}</div>
         <div className="mt-0.5 truncate text-xs text-muted-foreground">of {store.name(String(p.profile?.owner ?? ''))}</div>
-        <div className="mt-1 text-xs">{done} orders by itself{asks ? <span className="text-amber-700"> · waiting for an answer</span> : null}</div>
+        <div className="mt-1 text-xs">{done} {done === 1 ? 'order' : 'orders'} by itself{asks ? <span className="text-amber-700"> · waiting for an answer</span> : null}</div>
       </Link>
     )
   }
@@ -32,7 +32,7 @@ function Home() {
           <Money v={store.balances.has(p.did) || store.bank.has(p.did) ? (store.balances.get(p.did)?.[cur] ?? 0) + (store.bank.get(p.did)?.[cur] ?? 0) : undefined} cur={cur} className="text-xs text-muted-foreground" />
         </div>
         <div className="mt-0.5 truncate text-xs text-muted-foreground">{extra}</div>
-        <div className="mt-1 text-xs">{orders.length} orders{open ? <span className="text-amber-700"> · {open} in progress</span> : null}</div>
+        <div className="mt-1 text-xs">{orders.length} {orders.length === 1 ? 'order' : 'orders'}{open ? <span className="text-amber-700"> · {open} in progress</span> : null}</div>
       </Link>
     )
   }

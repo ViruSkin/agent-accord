@@ -2,7 +2,7 @@
 // buyers with passports and money. Participants are the real code of the neighbouring repositories and talk over HTTP.
 import { rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { HttpChannel, TrustFeed, generateKeyPair, tapTo, tap, toB64u, type Did, type HashId, type Json, type KeyPair, type Envelope } from 'accord-core';
+import { HttpChannel, TrustFeed, generateKeyPair, tapTo, tap, toB64u, type Did, type Json, type KeyPair, type Envelope } from 'accord-core';
 import { Accreditor, startServer as accServe } from '../../accord-accreditor/src/index.ts';
 import { statePolicy } from '../../accord-accreditor/examples/state/policy.ts';
 import { Verifier, startServer as verServe } from '../../accord-verifier/src/index.ts';
@@ -130,9 +130,11 @@ export async function startSimWorld(spec: WorldSpec, o: {
     envelope: { v: 0, id: envId(), from: chain.did, to: did, type, created_at: new Date().toISOString(), body } as unknown as Envelope });
   // the bank account is the bank's own books, outside the network; the screen gets the balance at the moment of change
   if (tapConn) bridgeStops.push(accounts.listen((holder, c, balance) => { if (parties.has(holder)) say(holder, 'chain.bank', { did: holder, balances: { [c]: balance } }); }));
+  /** Whether the participant is a side of this deal: one of its role keys is theirs. */
+  const isSide = (p: Party, id: string) => { const d = p.deal(id); try { const k = d && p.keyFor(id).did; return !!k && (d.drawn === k || Object.values(d.keys).includes(k)); } catch { return false; } };
   function bridge(did: Did, p: Party) {
     // the network tells everybody about every deal; the screen shows a participant only its own
-    bridgeStops.push(p.on(e => { if (p.deal(e.escrow as HashId)) say(did, 'chain.deal', { escrow: e.escrow, kind: e.kind, change: e.change, ...(e.line ? { line: e.line as unknown as Json } : {}) } as Json); }));
+    bridgeStops.push(p.on(e => { if (isSide(p, e.escrow)) say(did, 'chain.deal', { escrow: e.escrow, kind: e.kind, change: e.change, ...(e.line ? { line: e.line as unknown as Json } : {}) } as Json); }));
     let last = -1, on = true;
     const arm = () => { if (on) void p.wallet.waitUntil(() => p.wallet.balance(cur) !== last).then(() => { last = p.wallet.balance(cur); say(did, 'chain.balance', { did, balances: { [cur]: last } }); arm(); }); };
     arm();
