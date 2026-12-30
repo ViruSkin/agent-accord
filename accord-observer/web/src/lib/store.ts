@@ -473,6 +473,9 @@ function titled(offer: Body): string | undefined {
     case 'stocks': return `Shares of ${COMPANY[String(q[0]?.asset)] ?? String(q[0]?.asset ?? 'a company')}, a sealed order`
     case 'payroll': return t.period === undefined ? `Work: ${String(q[0]?.position ?? '')}` : `The salary for month ${Number(t.period) + 1}`
     case 'benefits': return String(obj(q[0]?.program).title ?? '') || undefined
+    case 'supply': return String(obj(t.about).title ?? obj(q[0]?.about).title ?? t.title ?? '') || (t.batch === undefined ? 'A supply contract' : `A batch, number ${Number(t.batch) + 1}`)
+    case 'auction': return 'A sealed bid'
+    case 'hire': return String(obj(q[0]?.vacancy).title ?? q[0]?.title ?? q[0]?.position ?? '') || undefined
     case 'works': return list(q[0]?.stages).map(x => String(x.title)).join(', ') || undefined
     case 'transit': return 'A day in the city'
     case 'media': return String(obj(q[0]?.what).title ?? '') || undefined

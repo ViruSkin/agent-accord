@@ -30,7 +30,7 @@ if (first.done) { rmSync(PIDS, { force: true }); throw new Error(`the observer h
 log(`observer hub: http://127.0.0.1:${port}${o['public-port'] ? `, public view on port ${o['public-port']}` : ` (recording: ${record})`}`);
 log('bringing up the Phuket world…');
 const world = await startSimWorld(generateWorld({ seed: Number(o.seed ?? 42) }), {
-  dir: join(ROOT, 'accord-sim', 'data', 'sim'), observer: `ws://127.0.0.1:${port}/tap`,
+  dir: join(ROOT, 'accord-sim', 'data', 'sim'), gradually: true, observer: `ws://127.0.0.1:${port}/tap`,
   // shortened deadlines: confirm receipt — a minute, hand over for delivery — five minutes
   policy: { confirm_ms: 60_000, handover_ms: 300_000 },
 });

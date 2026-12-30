@@ -55,6 +55,8 @@ export interface SimWorld {
   household: Household;
   /** The other spheres: taxi, food, booking a master, … — each with its own registry, services and people. */
   spheres: Sphere[];
+  /** The first sphere is here. */
+  peopled: Promise<void>;
   arbiters: { a: Arbiter; url: string }[];
   insurer: { i: Insurer; url: string };
   /** All participants: who, in what role, did and address — for the observer and the stories. */
@@ -75,6 +77,8 @@ export async function startSimWorld(spec: WorldSpec, o: {
   reveal?: boolean;
   /** Which spheres live here besides shopping and the household (all by default). */
   spheres?: string[];
+  /** Do not wait for the spheres: the world begins to live at once, and they join it one by one (a small server needs minutes for all of them). */
+  gradually?: boolean;
 }): Promise<SimWorld> {
   // the tap is switched on before the participants start: the observer also sees passports and accreditations being issued
   const tapConn = o.observer ? tapTo(o.observer, 'accord-sim') : null;
@@ -296,6 +300,10 @@ export async function startSimWorld(spec: WorldSpec, o: {
       add({ id, role: 'verifier', name, did: v.did, url: url(s) }, v.keys);
       return { v, url: url(s) };
     },
+    async known(r) {
+      const c = await ChainClient.connect(chain.url, chainAccreditor, chain.chain);
+      try { await c.must('accredit', { subject: r.v.did, roles: ['verifier', 'people'], until: Date.now() + YEAR }); } finally { c.close(); }
+    },
     async indexer(id, name, example, config, extra) {
       const ix = await Indexer.init(d(id), [readJson('accord-indexer', `examples/${example}/schema.json`)], { accreditors: { [accreditor.did]: url(as) }, required_claims: [], chains: trustedChains, ...config } as typeof ixCfg);
       let handlers = {};
@@ -310,7 +318,9 @@ export async function startSimWorld(spec: WorldSpec, o: {
       return { ix, did: ix.did, url: url(s) };
     },
     async member(m) {
-      const node = await Node.init(d(m.id), { name: m.name }), s = nodeServe(node, 0, '127.0.0.1', m.serve(node)); stops.push(s);
+      const node = await Node.init(d(m.id), { name: m.name });
+      if (m.connected) await node.connectChain(chain);
+      const s = nodeServe(node, 0, '127.0.0.1', m.serve(node)); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       await passport(node, m.from, m.claims, m.kind ?? 'organization');
       await fund(joined(node.did, await node.connectChain(chain)), m.funds ?? 5_000_000);
@@ -339,19 +349,30 @@ export async function startSimWorld(spec: WorldSpec, o: {
     if (r.v === verifier) await verifier.approve(verifier.applications().filter(a => a.subject === who.did).at(-1)!.id);
     await dec;
   }
-  // the spheres do not depend on each other: they are set up at the same time
-  const spheres: Sphere[] = await Promise.all((o.spheres ?? Object.keys(SPHERES)).map(async name => { const x = await SPHERES[name]!(site); log(`sphere: ${name}`); return x; }));
-
   // for the observer: who is who and where (keys only if opening sealed content is allowed)
-  tapConn?.send({ type: 'registry', registry: { world: { name: spec.city.name, center: spec.city.center, currency: spec.currency },
+  const introduce = () => tapConn?.send({ type: 'registry', registry: { world: { name: spec.city.name, center: spec.city.center, currency: spec.currency },
     participants: participants.map(p => ({ ...p, ...(o.reveal !== false && secrets.has(p.did) ? { secret: toB64u(secrets.get(p.did)!.secretKey), next: secrets.get(p.did)!.keyset.next } : {}) })) } });
+  // the spheres do not depend on each other: they are set up at the same time, or one by one in a world that already lives
+  const spheres: Sphere[] = [], names = o.spheres ?? Object.keys(SPHERES);
+  let stopped = false, first = () => {};
+  const peopled = new Promise<void>(r => { first = r; });
+  const settle = async (name: string) => { spheres.push(await SPHERES[name]!(site)); log(`sphere: ${name}`); first(); };
+  if (o.gradually) void (async () => {
+    for (const name of names) {
+      if (stopped) return;
+      await settle(name).catch(e => { if (!stopped) console.error(`sphere ${name} has not started: ${(e as Error).message}`); });
+      if (!stopped) introduce();
+    }
+  })();
+  else await Promise.all(names.map(settle));
+  introduce();
 
   return {
-    spec, accreditor, chain, chainNode, mint, indexers, shops, carriers, buyers, household, spheres, arbiters, insurer: { i: insurer, url: url(insS) }, participants, policy,
+    spec, accreditor, chain, chainNode, mint, indexers, shops, carriers, buyers, household, spheres, peopled, arbiters, insurer: { i: insurer, url: url(insS) }, participants, policy,
     bank: { issuer: bankIssuer, accounts, ref: bankRef },
     balance: did => (parties.get(did)?.wallet.balance(cur) ?? 0) + (accounts.balance(did, cur) ?? 0),
     topUp: async (did, amount) => { if (!parties.has(did)) throw new Error('the participant is not on the network'); accounts.open(did, cur, amount); },
-    stop: () => { for (const u of bridgeStops) u(); household.stop(); for (const f of siteStops) f(); for (const b of buyers) b.agent.close(); for (const f of feeds) f.stop(); for (const s of stops) s.stop(true);
+    stop: () => { stopped = true; for (const u of bridgeStops) u(); household.stop(); for (const f of siteStops) f(); for (const b of buyers) b.agent.close(); for (const f of feeds) f.stop(); for (const s of stops) s.stop(true);
       for (const p of [issuer, depository, ...parties.values()]) { try { p.close(); } catch { /* */ } } accreditor.disconnectChain(); chainNode.stop(); tapConn?.close(); },
   };
 }

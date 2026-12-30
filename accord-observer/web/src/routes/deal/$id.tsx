@@ -6,7 +6,7 @@ import { NotFound, Shell } from '#/components/app/shell'
 import { MessageView } from '#/components/app/under-hood'
 import { clock, Stars } from '#/components/app/bits'
 import { at, TxView } from '#/components/world/chain'
-import { stage } from '#/components/world/deal-card'
+import { moneyless, stage } from '#/components/world/deal-card'
 import { didOf, LensBar, Lock, nameThrough, type Lens } from '#/components/world/lens'
 import { MoneyMap } from '#/components/world/money-map'
 import { describe } from '#/lib/labels'
@@ -68,7 +68,7 @@ function DealPage() {
       <div className="space-y-6">
         <LensBar lens={lens} set={setLens} roles={roles} name={r => nameThrough(store, 'all', o, d, r)} />
         <Block title="Where the money is" hint={d ? 'It never passes through anybody’s hands: from the payer into the network, from the network to the receivers.' : undefined}>
-          {d ? <MoneyMap store={store} o={o} d={d} lens={lens} /> : <p className="text-sm text-slate-600">Nothing is locked yet: the agents are still talking and signing.</p>}
+          {d ? <MoneyMap store={store} o={o} d={d} lens={lens} /> : <p className="text-sm text-slate-600">{o && moneyless(o) ? 'This agreement moves no money by itself. Payments under it, if there are any, are separate deals.' : 'Nothing is locked yet: the agents are still talking and signing.'}</p>}
         </Block>
         <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
           <Block title="Step by step" hint="Click any step to see what is inside.">

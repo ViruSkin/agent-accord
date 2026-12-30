@@ -31,12 +31,14 @@ export interface Site {
   notary: Registry;
   /** A registry of the sphere, accredited by the state. */
   registry(id: string, name: string, policy: VerifierPolicy, kinds: ('person' | 'organization' | 'vehicle')[]): Promise<Registry>;
+  /** The network trusts the passports of this registry: its people can act without showing which of them it is (common purses need it). */
+  known(r: Registry): Promise<void>;
   /** An indexer of the sphere by its schema from accord-indexer/examples. */
   indexer(id: string, name: string, example: string, config?: { required_claims?: string[]; require_credential?: string[] },
     /** An indexer that also makes deals (a deposit for a listing): its wallet, and the messages it answers besides the usual ones. */
     extra?: (ix: Indexer, wallet: Party) => Promise<Record<string, MessageHandler>>): Promise<{ ix: Indexer; did: Did; url: string }>;
   /** A service: a node with a passport, on the network, with money for deposits, shown on the screen. */
-  member(o: { id: string; role: string; name: string; from: Registry; kind?: 'person' | 'organization' | 'vehicle'; claims: Record<string, Json>; funds?: number; cash?: Cash; serve(n: Node): Serve; where?: Pick<Participant, 'places' | 'zone' | 'profile'> }): Promise<Member>;
+  member(o: { id: string; role: string; name: string; from: Registry; kind?: 'person' | 'organization' | 'vehicle'; claims: Record<string, Json>; funds?: number; cash?: Cash; /** The service needs the network from its very beginning. */ connected?: true; serve(n: Node): Serve; where?: Pick<Participant, 'places' | 'zone' | 'profile'> }): Promise<Member>;
   /** A person with an agent, a passport of the sphere and money in the bank. */
   person(o: { id: string; name: string; from: Registry; claims?: Record<string, Json>; area: string; funds?: number; cash?: Cash; indexers?: { did: Did; url: string }[] }): Promise<Agent>;
   add(p: Participant, keys?: KeyPair): Participant;
