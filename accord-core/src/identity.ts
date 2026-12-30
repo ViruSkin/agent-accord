@@ -7,6 +7,7 @@ import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import { slh_dsa_sha2_256f } from '@noble/post-quantum/slh-dsa.js';
 import { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
+import { nativeDsa, nativeKem, nativeX25519 } from './native.ts';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { base58 } from '@scure/base';
@@ -67,17 +68,19 @@ export interface KeyPair {
   origin: Uint8Array;
 }
 
-interface Secrets { ed: Uint8Array; dsa: Uint8Array; slh?: Uint8Array; x: Uint8Array; kem: Uint8Array }
+interface Secrets { ed: Uint8Array; dsa: Uint8Array; slh?: Uint8Array; x: Uint8Array; kem: Uint8Array;
+  /** What the platform's own cryptography makes its keys from. */ dsaSeed: Uint8Array; kemSeed: Uint8Array; sign?: ((m: Uint8Array) => Uint8Array) | null }
 const secrets = new WeakMap<KeyPair, Secrets>();
 
 const derive = (seed: Uint8Array, label: string, n: number) => hkdf(sha256, seed, undefined, utf8('accord/key/v1 ' + label), n);
 
 function material(seed: Uint8Array, root: boolean) {
   const edSk = derive(seed, 'ed25519', 32);
-  const dsa = ml_dsa87.keygen(derive(seed, 'ml-dsa-87', 32));
+  const dsaSeed = derive(seed, 'ml-dsa-87', 32), kemSeed = derive(seed, 'ml-kem-1024', 64);
+  const dsa = ml_dsa87.keygen(dsaSeed.slice());
   const slh = root ? slh_dsa_sha2_256f.keygen(derive(seed, 'slh-dsa-sha2-256f', 96)) : null;
   const xSk = derive(seed, 'x25519', 32);
-  const kem = ml_kem1024.keygen(derive(seed, 'ml-kem-1024', 64));
+  const kem = ml_kem1024.keygen(kemSeed.slice());
   const pub = {
     sign: [
       { alg: 'ed25519' as const, pk: toB64u(ed25519.getPublicKey(edSk)) },
@@ -89,7 +92,7 @@ function material(seed: Uint8Array, root: boolean) {
       { alg: 'ml-kem-1024' as const, pk: toB64u(kem.publicKey) },
     ],
   };
-  return { pub, sec: { ed: edSk, dsa: dsa.secretKey, ...(slh ? { slh: slh.secretKey } : {}), x: xSk, kem: kem.secretKey } as Secrets };
+  return { pub, sec: { ed: edSk, dsa: dsa.secretKey, ...(slh ? { slh: slh.secretKey } : {}), x: xSk, kem: kem.secretKey, dsaSeed, kemSeed } as Secrets };
 }
 
 /** Hash of the set's keys. */
@@ -330,7 +333,7 @@ function partsBytes(ks: KeySet, s: Secrets, m: Uint8Array): Uint8Array {
   const parts = ks.sign.map(k => {
     switch (k.alg) {
       case 'ed25519': return ed25519.sign(m, s.ed);
-      case 'ml-dsa-87': return ml_dsa87.sign(m, s.dsa);
+      case 'ml-dsa-87': return (s.sign === undefined ? s.sign = nativeDsa(s.dsaSeed) : s.sign)?.(m) ?? ml_dsa87.sign(m, s.dsa);
       case 'slh-dsa-sha2-256f': return slh_dsa_sha2_256f.sign(m, s.slh!);
     }
   });
@@ -472,6 +475,29 @@ export function kemDecapAll(keys: KeyPair, c: KemCapsule, info: string): Uint8Ar
     try { const epk = fromB64u(c.epk), kct = fromB64u(c.kct); out.push(kemKey(x25519.getSharedSecret(s.x, epk), ml_kem1024.decapsulate(kct, s.kem), epk, kct, keys.did, info)); } catch { /* not this set */ }
   }
   return out;
+}
+
+/** The parts of an agreement at the recipient by the platform's own cryptography, prepared once per key; null — it has none. */
+type Opener = { x: (p: Uint8Array) => Uint8Array; kem: (c: Uint8Array) => Promise<Uint8Array> } | null;
+const openers = new WeakMap<object, Promise<Opener>>();
+const openerOf = (of: object, x: Uint8Array, kemSeed: Uint8Array): Promise<Opener> => {
+  let o = openers.get(of);
+  if (!o) openers.set(of, o = nativeKem(kemSeed).then(kem => { const dh = kem && nativeX25519(x); return kem && dh ? { x: dh, kem } : null; }));
+  return o;
+};
+/** kemDecap for whoever tries many capsules, most of them not theirs (a wallet): the same result, faster where the platform can. */
+export async function kemOpen(keys: KeyPair, c: KemCapsule, info: string): Promise<Uint8Array> {
+  const s = secretsOf(keys), o = await openerOf(s, s.x, s.kemSeed);
+  if (!o) return kemDecap(keys, c, info);
+  const epk = fromB64u(c.epk), kct = fromB64u(c.kct);
+  return kemKey(o.x(epk), await o.kem(kct), epk, kct, keys.did, info);
+}
+/** The same for a view key. */
+export async function viewOpen(v: ViewPair, c: KemCapsule, info: string): Promise<Uint8Array> {
+  const o = await openerOf(v, v.x, derive(v.seed, 'ml-kem-1024', 64));
+  if (!o) return viewDecap(v, c, info);
+  const epk = fromB64u(c.epk), kct = fromB64u(c.kct);
+  return kemKey(o.x(epk), await o.kem(kct), epk, kct, viewName(fromB64u(v.pub)), info);
 }
 
 /** The same secret at the recipient. */
