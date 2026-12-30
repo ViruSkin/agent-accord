@@ -257,7 +257,7 @@ one price. A period `market` (a string of the venue, distinct for each period) c
 
 ## Auction (v0, ADR 0084)
 The `auction/v0` profile is common to all spheres. The organizer's lot: `{ lot, currency, min_price, deposit, closes_at,
-reveal_ms, pay_ms, about?, reverse?, max_price?, reserve?, score?, winners?, open? }` (quote `{ auction: lot }` →
+reveal_ms, pay_ms, about?, reverse?, max_price?, reserve?, score?, winners?, open?, one_per_group?, parts?, judges? }` (quote `{ auction: lot }` →
 `{ lot, arbiters, deal_key, pay_to }`). `about` is what is being auctioned (the organizer's description). Reverse
 auction (`reverse: true`): a bid is the price at which the participant will do the work;
 `min_price ≤ amount ≤ max_price` is allowed, the lowest wins (among equals, the smaller `commit`); `reverse` and
@@ -303,6 +303,13 @@ participant MAY each be either a person's agent or a node.
 - **Admission**: a bid MAY have `evidence` in its terms, sealed for the organizer: what the lot requires. Without `open` the organizer refuses such a bid at once. With `open: true` it MUST accept it and mark it: `refused: <reason>` in the bid of the signed result; such a bid does not take part, and its fact is
   `refused { result }` instead of `lost`. The bid deposit goes back at the purchase deadline, until then the refusal can be disputed; the arbiter compares the lot, the reason and `evidence`. `refused` without `open` makes the result invalid.
 - `score`, `winners` and `open` are part of the signed result; a participant MUST compare them with the lot it has seen.
+- **One owner — one competitor** (`one_per_group: true`, ADR 0168): a bid in the result may have `group`, the same mark for bids the organizer has found to be of one owner. In the result order only the first bid
+  of a group takes part; the others are `lost` and their deposits return. How the organizer knows is up to the sphere; a bidder who disagrees disputes.
+- **Parts of the price** (`parts: [{ name, count }]`, only with `reverse`): `values` of a bid has the price of each part, a positive integer; a bid whose `amount` is not Σ `count` · `values[name]` does not take part.
+- **Judges** (`judges: { dids, ms }`, ADR 0168) give the values of the criteria marked `judged: true`; such criteria are not in `values`. They work between `closes_at` and `closes_at` + `ms`, and the reveal starts after that.
+  A judgement is `{ judge, values, sig }`, signed over `accord/bid-judgement/v1\n` ‖ JCS `{ organizer, lot, commit, judge, values }`. The organizer MUST submit the fact `judged { judged: [...] }` in the deal of each bid
+  before the reveal, and put the same judgements in the result (`judged` of a bid). Only judges who have judged every bid that was not refused count; the value of a criterion is their average rounded down. If there are none, nobody wins.
+  A bidder MUST check that its `judged` came before its `reveal` and is the one in the result; otherwise it is a violation for the arbiter. The organizer MUST NOT tell the judges who has made a bid.
 - Restart: after connecting, the organizer and the participant MUST re-read the snapshot of their open auction deals and
   set the one-shot triggers again (result, purchase deadline, reveal). A repeated event MUST NOT change the outcome.
   This is a general rule for any party to a deal that acts on events: after connecting, take a snapshot of open deals

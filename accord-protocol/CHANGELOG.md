@@ -1,6 +1,8 @@
 # Specification changes
 
 ## [Unreleased]
+- Rules of tenders (ADR 0168): the auction has `one_per_group` with `group` in the result, `parts`, `judges` and judged criteria, the fact `judged` (spec 05 §Auction). **Breaking** in `supply/v0`: quantities are lists by items, `per_prices` in the
+  price of a contract, `evidence` is `{ passport, deals?, proposal? }`; new `items`, `stages`, `experience`, `low`, `ask_ms`, `extra_bp`, `index`, `subcontract`, `buyers`, `owners`.
 - **Breaking:** identity and key rotation (spec 01, ADR 0115): the did is the hash of the head of the first set, signatures `AXS3`, a rotation is
   signed by a one-time hash key (LM-OTS), `next` commits to it too, `leaked`; the rules for signatures by a former set.
 - **Breaking:** the author signs the header of a record (spec 02, ADR 0116): `salt`, a new record id, a redacted record is the signed header, `removed`
