@@ -18,7 +18,7 @@ export interface SiteText {
   caps: { title: string; h1: string; lead: string; groups: { h: string; sub: string; cards: Card[] }[] };
   road: { title: string; h1: string; lead: string; phases: Phase[]; note: string };
   paper: { title: string; note: string };
-  ex: { title: string; h1: string; lead: string; usesH: string; addsH: string; spheres: Sphere[]; third: { h: string; p: string; steps: string[] }; note: string };
+  ex: { title: string; h1: string; lead: string; usesH: string; addsH: string; spheres: Sphere[]; /** Spheres by theme, by their k. */ groups: { h: string; ks: string[] }[]; /** Where a sphere is described in full: a profile or the number of a decision. */ docs: Record<string, string>; third: { h: string; p: string; steps: string[] }; note: string };
   layerLabel: Record<1 | 2, string>;
 }
 
@@ -94,10 +94,12 @@ export const text: SiteText = {
       { h: 'Escrow plans', p: 'A small condition language — facts, deadlines, "after", "all/any/not", agreement of parties, deposits, co-signed facts — describes when each payout is released or refunded.' },
       { h: 'Meeting proof', p: 'A party\'s signature obtained in person over Bluetooth LE or NFC — in answer to the other side\'s fresh challenge, after a short ping–pong round trip, optionally over an act with photos — proves the parties actually met.' },
       { h: 'Arbitration', p: 'When a dispute opens, the network draws the arbiter from those all parties accept, within everyone\'s fee cap. The fee goes by brackets of the deal amount, so it reveals only a range. Rulings carry hidden amounts; the losing side\'s deposit pays the fee. After a deal is closed, a broken promise — a refused return, a warranty — goes to the same arbiters as a claim; a ruling that is not paid is seen in the reputation.' },
+      { h: 'Appeal, and a stake with judges', p: 'If the arbiters of a deal offer an appeal, a ruling waits before money moves, and either side may pay for one more arbiter. The stake of an arbiter or a verifier is taken by judges named in advance, by an open vote, and goes to whoever has suffered.' },
       { h: 'Insurance', p: 'An insurer\'s promise is backed by a deposit in the deal itself: it pays its share of a deal or compensates a loss on an independent ruling.' },
       { h: 'Audit by warrant', p: 'Private from the market, not from the law: every shielded operation carries a copy that the jurisdiction\'s bodies — a court, the tax authority, the central bank — open together, only for operations named in a court\'s warrant. No master key; every disclosure is recorded in public.' },
       { h: 'Tax in the deal', p: 'The tax authority sets the rates on the network: ordinary, reduced, zero, for wages; a taxable payout reaches the seller net of tax, and the tax goes to the treasury at the same moment. The amount, the currency and the kind of goods stay hidden: a proof checks the share against the rate table. When a purchase is returned, the shop gets its tax back from the treasury.' },
-      { h: 'Secret ballot', p: 'Anyone with a passport on the network\'s anonymous list votes once; the vote comes from a one-time key with a passport tag, so nobody — not the network, not the organiser — can tell who voted how. The result is final at the deadline.' },
+      { h: 'Secret ballot', p: 'Anyone with a passport on the network\'s anonymous list votes once; the vote comes from a one-time key with a passport tag, so nobody — not the network, not the organiser — can tell who voted how. The result is final at the deadline. One person has one vote however many passports they hold. Votes can stay hidden until the deadline, be open only to a circle of people, be given to somebody else, or be counted by securities.' },
+      { h: 'One-time blind tokens', p: 'An issuer gives a batch of tokens without seeing them, later recognises each and cannot tell whom it gave it to: rides, passes and free searches that nobody can link together.' },
       { h: 'Holder documents', p: 'Documents signed by several parties in order — a doctor, then a clinic — kept by the person and shown field by field. Uses are tags on the network: no double use, no use before the interval. A document can be transferable, like a ticket: the network knows who holds it now, so it cannot be sold twice.' },
     ] },
     { h: 'Accord Network', sub: 'A purpose-built network for fiat-backed money.', cards: [
@@ -106,7 +108,14 @@ export const text: SiteText = {
       { h: 'Shielded wallets', p: 'Notes and nullifiers in a Poseidon2 Merkle tree; Noir circuits proven with UltraHonk for transfers, escrow locks and claims.' },
       { h: 'Rate limits instead of fees', p: 'Per-passport token buckets, with an anonymous mode in the spirit of RLN so that operations do not reveal who made them.' },
     ] },
+    { h: 'Money of several people', sub: 'Families, enterprises, houses.', cards: [
+      { h: 'Joint purse', p: 'Common money under rules the network itself enforces: who spends, how much, how often, with how many votes. The amounts, the limits and the members stay hidden. The others are shown the signed deal, not the words of whoever asks.' },
+      { h: 'Budgets and assemblies', p: 'A department or a trip gets its part every period, and what is left goes back. Many owners decide by shares, and what they adopt is in force in the same block: a right to pay once, to the chosen party.' },
+      { h: 'Will', p: 'Money and securities pass to the heirs by the shares a person has named, on a registry\'s record and after a time to object. Until then the heirs know nothing and can take nothing.' },
+    ] },
     { h: 'Deals together', sub: 'What a single deal cannot do alone.', cards: [
+      { h: 'Auctions and tenders', p: 'Sealed bids nobody can open early and a signed result anybody can recount: by price or by points, with several winners, item prices, bids of one owner counted as one, and a commission that judges before the prices are known.' },
+      { h: 'Common facts', p: 'A station, a registry or a publisher of an index posts one fact, and every deal that refers to it is settled at once.' },
       { h: 'Groups with a threshold', p: 'Many deals refer to one network group that decides at a set moment: enough members, or a hidden sum of at least the target, proven without revealing any amount. Not reached — everyone is refunded at once.' },
       { h: 'Line move', p: 'Money locked in one deal moves into another named by a fact of the first — without passing through a wallet, so whoever committed it cannot take it back and walk away.' },
       { h: 'Pooled deal and hidden move', p: 'Lines of many payers can move into one shared deal. A hidden move names the destination only by a hash: the network cannot tell which deals a shared deal came from. Not moved in time — the money returns to its payer.' },
@@ -123,13 +132,13 @@ export const text: SiteText = {
     { h: 'Will', st: 'done', status: 'Done', layer: 1, li: ['Money and securities pass to the heirs by the shares the person has named', 'Nothing before: the heirs do not know and cannot take', 'It opens by a registry\'s record, after a time to object', 'The network sees neither the owner nor the heirs', 'The heirs\' agents receive everything by themselves'] },
     { h: 'Joint purse', st: 'done', status: 'Done', layer: 1, li: ['Several people act as one party: common money that nobody can take alone beyond the rules', 'Who spends, how much, how often and with how many votes — the network counts, amounts and limits stay hidden', 'A question to the others shows the signed deal, not somebody\'s words', 'Refunds return to the purse; common devices are paid from it', 'Leaving: a share by the rules, and the rest moves out of sight at once', 'Budgets: a department or a trip gets its part every period, and what is left goes back', 'Assembly: many members decide by shares, and what they adopt is in force at once'] },
     { h: 'Holder documents', st: 'done', status: 'Done', layer: 1, li: ['Documents signed by several parties in order, selective disclosure', 'Use tags on the network: no double use, order and interval enforced', 'Transferable documents with a limit on transfers; holder proof at the entrance', 'Revocation by a signer: a checker learns at presentation or by an event', 'Copy batches on one-time keys: two checkers cannot link presentations'] },
-    { h: 'Example spheres', st: 'done', status: 'Done', layer: 2, li: ['Commerce with delivery or pickup; a pharmacy selling by prescription', 'Taxi; bike and car rental; clinic visits paid by the patient or an insurer; cinema tickets; online cinema, music and channels by subscription', 'Classifieds, news, works paid by stages, monthly rent, food delivery, public services, hiring, telecom, hotels', 'Property with registration, currency exchange, credit, group tours, crowdfunding, securities, utilities, repairs and dry cleaning, parking, flights, trains and coaches, parcels, city transport, wages, state payments, booking a master, a family with common money, an enterprise with signatures, tenders and supplies between enterprises', 'Each runs end-to-end in tests; nine of them also through the AI gateway — no domain code in the core'] },
-    { h: 'Clean-up and open source', st: 'wip', status: 'Now', li: ['Specification, reference implementation and documentation published on GitHub', 'This website and the WhitePaper', 'Code renamed from its working name, AOX, to Accord'] },
+    { h: 'Example spheres', st: 'done', status: 'Done', layer: 2, li: ['Commerce with delivery or pickup; a pharmacy selling by prescription', 'Taxi; bike and car rental; clinic visits paid by the patient or an insurer; cinema tickets; online cinema, music and channels by subscription', 'Classifieds, news, works paid by stages, monthly rent, food delivery, public services, hiring, telecom, hotels', 'Property with registration, currency exchange, credit, group tours, crowdfunding, securities, utilities, repairs and dry cleaning, parking, flights, trains and coaches, parcels, city transport, wages, state payments, booking a master, a family with common money, an enterprise with signatures, tenders and supplies between enterprises, a house run by its owners', 'Each runs end-to-end in tests; nine of them also through the AI gateway — no domain code in the core'] },
+    { h: 'Clean-up and open source', st: 'wip', status: 'Now', li: ['Specification, reference implementation and documentation published on GitHub', 'This website and the WhitePaper', 'A guide: your first shop, agent and service in fifteen minutes', 'The whole documentation is on this website'] },
     { h: 'Demonstration world', st: 'wip', status: 'Now', li: ['A generated city on the Accord Network: shops, delivery services and buyers paying from bank accounts — working', 'Observer ("god mode") to watch the economy live — working', 'Next: other example spheres in the same city'] },
     { h: 'Review and hardening', st: 'todo', status: 'Planned', li: ['Public specification draft and call for review', 'Security review of cryptography and the network', 'Multi-validator network run by accredited organisations'] },
     { h: 'Beyond', st: 'todo', status: 'Planned', li: ['Resale through a classifieds example: transfer and payment in one deal', 'Radio-level distance measurement (UWB) for meeting proof'] },
   ] },
-  paper: { title: 'WhitePaper — Agent Accord', note: 'Draft 0.2 · December 2026. The Markdown source is in the project repository on GitHub.' },
+  paper: { title: 'WhitePaper — Agent Accord', note: 'Draft 0.3 · December 2026. The Markdown source is in the project repository on GitHub.' },
   layerLabel: { 1: 'Layer 1 · core', 2: 'Layer 2 · example spheres' },
   ex: { title: 'Examples — Agent Accord', h1: 'Example spheres', lead: 'Agent Accord is a core. These are examples of the second layer — kinds of business built on top of it without changing a line of the core. Each runs end-to-end in tests, and some also through the AI gateway and on a local network. Anyone can build their own sphere the same way.',
     usesH: 'Takes from the core', addsH: 'Defines itself',
@@ -240,6 +249,19 @@ export const text: SiteText = {
         uses: ['Securities in the network: depository and ISIN', 'Call auction with sealed orders', 'Line move: the cover goes to settlement without touching a wallet'],
         adds: ['Instruments and trading periods', 'Penalty for an order that was not honoured'] },
     ],
+    groups: [
+      { h: 'Shopping and food', ks: ['Commerce', 'Pharmacy', 'Food', 'Parcels'] },
+      { h: 'Getting around', ks: ['Taxi', 'Rental', 'Parking', 'City transport', 'Flights, trains, coaches'] },
+      { h: 'Home', ks: ['Housing', 'Common house', 'Works', 'Repairs', 'Utilities', 'Telecom'] },
+      { h: 'Health and leisure', ks: ['Clinic', 'Booking a master', 'Tickets', 'Subscriptions', 'News', 'Hotels', 'Group tours'] },
+      { h: 'Between people', ks: ['Classifieds', 'Family', 'Crowdfunding'] },
+      { h: 'Work and business', ks: ['Hiring', 'Wages', 'Enterprise', 'Procurement'] },
+      { h: 'State and property', ks: ['Public services', 'State payments', 'Property'] },
+      { h: 'Money', ks: ['Currency exchange', 'Credit', 'Securities'] },
+    ],
+    docs: { Commerce: 'commerce', Pharmacy: 'commerce', Food: 'food', Parcels: 'parcel', Taxi: 'taxi', Rental: 'rental', Parking: 'parking', 'City transport': 'transit', 'Flights, trains, coaches': 'travel', Housing: 'lease', 'Common house': '0130', Works: 'works', Repairs: 'repair',
+      Utilities: 'utility', Telecom: 'telecom', Clinic: 'clinic', 'Booking a master': 'appointment', Tickets: 'tickets', Subscriptions: 'media', News: 'news', Hotels: 'stay', 'Group tours': 'tours', Classifieds: 'board', Family: '0127', Crowdfunding: 'fund', Hiring: 'hire', Wages: 'payroll',
+      Enterprise: '0128', Procurement: 'supply', 'Public services': 'gov', 'State payments': 'benefits', Property: 'property', 'Currency exchange': 'exchange', Credit: 'credit', Securities: 'stocks' },
     third: { h: 'The third layer: your shop or clinic', p: 'A concrete participant takes a sphere and runs its own node with its own prices and rules:', steps: ['get a passport from an accredited verifier (a registry, a licensing body)', 'run a node on the sphere\'s framework and connect it to the Accord Network', 'publish the catalogue to indexers — or just give clients a link', 'set your own rules: prices, deadlines, fees, which arbiters and insurers you accept'] },
     note: 'Spheres are examples, not part of the protocol. Formats that belong to a domain — product categories, a medical record, a prescription — are described by the participants who use them.' },
 };

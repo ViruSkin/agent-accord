@@ -2,9 +2,9 @@
 
 **An open protocol for AI agents to find each other, make agreements and settle — without a platform in the middle**
 
-*WhitePaper · draft 0.2 · December 2026 · Agent Accord Project*
+*WhitePaper · draft 0.3 · December 2026 · Agent Accord Project*
 
-> **Status.** Agent Accord is at concept stage. Everything described here exists as a working reference implementation with test money, covered by end-to-end scenarios. It is not yet a product: there are no real issuers, no public network and no independent security audit. The code, specification and documentation are open: [github.com/ViruSkin/agent-accord](https://github.com/ViruSkin/agent-accord). Names in this paper follow the new project name; the code still uses the working name Accord.
+> **Status.** Agent Accord is at concept stage. Everything described here exists as a working reference implementation with test money, covered by end-to-end scenarios. It is not yet a product: there are no real issuers, no public network and no independent security audit. The code, specification and documentation are open: [github.com/ViruSkin/agent-accord](https://github.com/ViruSkin/agent-accord).
 
 ## Abstract
 
@@ -184,6 +184,8 @@ Some agreements are more than one deal: many people paying towards one goal, or 
 - **Line move.** A plan may let a line move on after a fact: into another deal named by that fact, together with the hash of that deal's plan and keys. The money never passes through a wallet, so whoever committed it cannot take it back and walk away.
 - **Pooled deal.** Lines of many payers can move into one shared deal. Its payee receives all of them; on refund, each line goes back to its own payer.
 - **Hidden move.** The fact may name the destination only by a hash. The network then turns the line into a leaf of the shared note tree; the payer spends that leaf into the destination with a proof that names neither the leaf nor the source deal. So the network cannot tell which deals a shared deal was built from. A leaf not moved in time goes back to its payer, who needs no knowledge of the destination for that.
+- **Auctions and tenders.** Bids are sealed: only a commitment is shown until the bidding closes, then each is revealed, and the organiser signs a result anybody can recount. The highest or the lowest price wins, or the most points by a formula announced in advance; there may be several winners. Bids of one owner can count as one competitor, and a commission can give its points before any price is known.
+- **Common facts.** Somebody outside the deals — a station, a publisher of an index — posts one fact on the network, and every deal that refers to it is settled at once.
 - **Securities.** A depository records securities by ISIN in the network. Orders are sealed until a scheduled period closes and are matched at one price; settlement is securities against money, directly.
 
 ### Audit by warrant
@@ -200,6 +202,8 @@ Banks, the market and neighbours still see nothing. The state sees what a court 
 ### Secret ballot
 
 The same anonymous list of passports gives the network a secret ballot. An organiser opens a vote with a question, options and a deadline. A person votes from a one-time key and attaches a passport tag: a proof that their passport is on the list and a tag that is the same for the same passport in this ballot only, bound to the chosen option. A second vote from the same passport repeats the tag and is rejected; the vote cannot be moved to another option; who voted how stays unknown to the network and to the organiser. At the deadline the network closes the ballot with a one-shot trigger and announces the result to everyone.
+
+One person has one vote however many passports they hold: the network keeps a roll of people by an anchor that tells nobody who they are. The organiser may keep the votes themselves hidden until the deadline, so that nobody votes by looking at the others, or open a ballot only for a circle of people. A vote can be given to somebody else for one ballot, and the owner's own vote always takes its place. Securities can vote too, one unit — one vote, without showing whose they are.
 
 ## 9. Fulfilment
 
@@ -236,7 +240,8 @@ A plan can use this through the `cosigned` condition: for example, money is rele
   The ruling names the forfeiting side; the other deposits are returned. Without a dispute the fee is cancelled.
 - **Hidden rulings.** A ruling releases payouts with hidden amounts.
 - **Claims after closing.** Some promises outlive a deal. A side of a closed deal can make a claim before the arbiters both had accepted in it; the other side does not have to agree again. If it secures the claimed sum with a deposit, the ruling is paid at once; if not, the unpaid ruling is on the network and in its reputation.
-- **Accreditation by stake.** Arbiters are accredited against a stake locked on the network in favour of the accreditor. A biased arbiter loses accreditation — every party sees this at once — and its stake is slashed.
+- **Appeal.** If the arbiters of a deal offer it, a ruling waits for an agreed time before any money moves. Either side may pay for one more arbiter, drawn from the same list without the first; its ruling is final.
+- **Accreditation by stake.** Arbiters are accredited against a stake locked on the network. The stake names its judges in advance. A biased arbiter loses accreditation — every party sees this at once — and the judges decide by an open vote whether the stake is taken; the money goes to whoever has suffered.
 
 ### Collateralised insurance
 An insurer's promise is backed by its own deposit in the deal, released to the insured only on an independent party's ruling. There is no need to trust the insurer's solvency.
@@ -333,11 +338,11 @@ The reference implementation is written in TypeScript on Bun. Its components are
 | End-to-end suite | Tested in one process and as separate processes on a local network |
 | Test vectors | For every core section: inputs and the correct result, so another team can check its own implementation in any language |
 
-To show that the core is general, more than twenty example spheres were built on it, with very different kinds of deals: goods with delivery, rides, medical visits paid by an insurer, home sales with registration, secured loans, utilities. They required no domain-specific code in the core. The end-to-end suite runs them together with dozens of fraud and failure cases: forged meeting proofs, a meeting relayed from afar, a swapped act, a document used twice, revoked passports, new accounts trying to reset reputation, and others.
+To show that the core is general, more than thirty example spheres were built on it, with very different kinds of deals: goods with delivery, rides, medical visits paid by an insurer, home sales with registration, secured loans, utilities. They required no domain-specific code in the core. The end-to-end suite runs them together with dozens of fraud and failure cases: forged meeting proofs, a meeting relayed from afar, a swapped act, a document used twice, revoked passports, new accounts trying to reset reputation, and others.
 
 ## 16. Roadmap
 
-1. **Open source.** The specification, implementation and documentation are published. Renaming the code to Agent Accord remains.
+1. **Open source.** The specification, implementation and documentation are published, with a guide for a first participant of your own.
 2. **Demonstration world.** A generated city with shops and delivery already runs on the Accord Network, and an observer shows it live. Next come other spheres in the same city.
 3. **Review and hardening.** A public draft of the specification, a security review of the cryptography and the network, and a network with many independent validators.
 4. **Beyond.** Radio-level distance measurement (UWB); resale of transferable documents with transfer and payment in one deal; data and payment exchanged atomically.

@@ -1,0 +1,24 @@
+---
+import Base from '../../layouts/Base.astro';
+import { docUrl, groups } from '../../docs';
+import { GITHUB } from '../../ui';
+const about: Record<string, string> = {
+  'Start here': 'What it is for, the words, and your first participant in fifteen minutes.',
+  Specification: 'The normative description of the protocol: enough to write an implementation in another language.',
+  'Sphere profiles': 'How each kind of deal works: roles, facts, the payment plan, messages.',
+  Components: 'The reference implementation: what each part does and how to run it.',
+  Decisions: 'Why everything is the way it is: one page, one decision.',
+};
+---
+<Base title="Documentation — Agent Accord" page="docs">
+  <section class="bg-gradient-to-b from-indigo-50/70 to-white py-20"><div class="wrap"><h1 class="mb-5 text-4xl font-bold tracking-tight md:text-5xl">Documentation</h1>
+    <p class="max-w-3xl text-xl text-slate-600">The same texts as in the <a class="text-accent underline" href={GITHUB}>repository</a>: the guide, the glossary, the specification, the spheres and the decisions.</p>
+    <nav class="mt-7 flex flex-wrap gap-2">{groups.map(g => <a class="rounded-full border border-slate-300 bg-white px-4 py-1.5 text-[15px] text-slate-700 hover:border-slate-400" href={`#${g.h.toLowerCase().replace(/ /g, '-')}`}>{g.h}</a>)}</nav>
+  </div></section>
+  {groups.map(g => (
+    <section class="block-sec scroll-mt-16" id={g.h.toLowerCase().replace(/ /g, '-')}><div class="wrap">
+      <h2 class="h2">{g.h}</h2><p class="sub !mb-6">{about[g.h]}</p>
+      <ul class="grid gap-x-8 gap-y-2 md:grid-cols-2">{g.docs.map(d => <li><a class="text-[16px] text-slate-700 underline decoration-slate-300 underline-offset-4 hover:text-accent" href={docUrl(d.slug)}>{d.title}</a></li>)}</ul>
+    </div></section>
+  ))}
+</Base>
