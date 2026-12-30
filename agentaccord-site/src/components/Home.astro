@@ -1,7 +1,7 @@
 ---
 import Base from '../layouts/Base.astro';
 import { text } from '../content/site';
-import { GITHUB, START } from '../ui';
+import { DEMO, GITHUB, START } from '../ui';
 const h = text.home;
 ---
 <Base title={h.title} page="">
@@ -10,7 +10,7 @@ const h = text.home;
     <h1 class="mb-5 max-w-4xl text-4xl font-bold leading-[1.08] tracking-tight md:text-6xl">{h.h1a} <span class="grad">{h.h1b}</span></h1>
     <p class="mb-8 max-w-3xl text-xl text-slate-600">{h.lead}</p>
     <div class="flex flex-wrap gap-3">
-      <a class="btn btn-primary" href="/whitepaper">{h.ctaPaper}</a>
+      <a class="btn btn-primary" href={DEMO}>See it live</a><a class="btn btn-ghost" href="/whitepaper">{h.ctaPaper}</a>
       <a class="btn btn-ghost" href="/capabilities">{h.ctaCaps}</a>
       <a class="btn btn-ghost" href={START}>Get started</a><a class="btn btn-ghost" href={GITHUB}>GitHub</a>
     </div>
