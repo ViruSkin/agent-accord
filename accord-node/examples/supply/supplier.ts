@@ -257,9 +257,18 @@ export class Supplier {
   async deliver(batch: HashId, o: { summary: string; link: ProximityLink; quantity?: number; files?: { name: string; data: Uint8Array }[] }) {
     const b = this.s.batchOf[batch];
     if (!b) throw new Error('this batch is not paid');
+    if (!this.lotOf(this.s.contracts[b.contract]!).about.delivery) throw new Error('nothing is delivered here: hand the result in');
     const about = actHash(this.act(b.contract, this.s.contracts[b.contract]!, { kind: 'batch', batch: b.batch, quantity: o.quantity ?? b.quantity, summary: o.summary, ...(b.sample ? { sample: b.sample } : {}) }, o.files ?? []));
     const cosign = await this.node.meet(batch, o.link, { with: 'buyer', role: 'supplier', about });
     return this.node.fact(batch, 'delivered', { about, cosign: cosign as unknown as Json }, 'supplier');
+  }
+  /** A service: the result is done — what it is, files, a link. From now on the buyer has its time to check. */
+  async handIn(batch: HashId, o: { summary: string; files?: { name: string; data: Uint8Array }[] }) {
+    const b = this.s.batchOf[batch], c = b && this.s.contracts[b.contract];
+    if (!b || !c) throw new Error('this batch is not paid');
+    if (this.lotOf(c).about.delivery) throw new Error('goods are handed over by a meeting or by a parcel');
+    const about = actHash(this.act(b.contract, c, { kind: 'batch', batch: b.batch, quantity: b.quantity, summary: o.summary, ...(b.sample ? { sample: b.sample } : {}) }, o.files ?? []));
+    return this.node.fact(batch, 'delivered', { about }, 'supplier');
   }
   /** The buyer collects the goods and they are waiting: from now on we are not late. */
   ready(batch: HashId) { return this.node.fact(batch, 'ready', {}, 'supplier'); }
@@ -271,6 +280,7 @@ export class Supplier {
   ship(batch: HashId, parcel: HashId, o: { summary: string; files?: { name: string; data: Uint8Array }[] }): string {
     const b = this.s.batchOf[batch], c = b && this.s.contracts[b.contract]!, p = (this.node.client().agreement(parcel) ?? this.node.deals().deal(parcel)?.agreement)?.offer;
     if (!b || !c) throw new Error('this batch is not paid');
+    if (!this.lotOf(c).about.delivery) throw new Error('nothing is delivered here: hand the result in');
     if (p?.profile !== 'parcel/v0' || p.roles.sender !== this.did || p.roles.recipient !== c.buyer) throw new Error('this is not our parcel to the buyer');
     const collected = (p.terms as { plan?: { paid_by?: string } }).plan?.paid_by === 'recipient';
     if (collected !== (this.lotOf(c).about.delivery === 'buyer')) throw new Error(collected ? 'by the tender we bring the goods ourselves' : 'by the tender the buyer collects the goods');
