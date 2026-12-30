@@ -2,14 +2,14 @@
 // the claims a tender asks for, concludes the contract it has won, shows a sample, brings the batches.
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, blobId, createEnvelope, HttpChannel, MT_INDEXER_QUERY_MATCH, MT_INDEXER_QUERY_WATCH, MT_INDEXER_RESULTS, MT_INDEXER_SEARCH, readJson, replyTo, request, seal, selectDisclosures, subscribeStream, toB64u, unseal, verifyQueryMatch, verifySearchResults, writeJson,
+import { AccordError, blobId, createEnvelope, dealKeyBinding, HttpChannel, MT_INDEXER_QUERY_MATCH, MT_INDEXER_QUERY_WATCH, MT_INDEXER_RESULTS, MT_INDEXER_SEARCH, readJson, replyTo, request, seal, selectDisclosures, subscribeStream, toB64u, unseal, verifyQueryMatch, verifySearchResults, writeJson,
   type ArbiterFeeCap, type AuctionLot, type Bidder, type BidValues, type Did, type Filter, type HashId, type Json, type MessageHandler, type Offer, type ProximityLink, type SearchQuery, type TrustFeed } from 'accord-core';
 import { checkLot, seatOf, type ArbiterRules, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { nodeBidder } from '../../src/auction.ts';
-import { PROFILE, SCHEMA, RT_TENDER, RT_SUPPLIER, MT_ACT, MT_RECEIVED, CONTRACT, DEFAULT_FEE_CAP, LEAD, aboutHash, actHash, batchArbiter, batchLines, batchPlan, contractPlan, contractPrice, dueAt, handedOver, leadOf, planIs, requirementError, same, shareOf, tenderErrors,
-  type BatchQuoteTerms, type ContractPrice, type ContractQuoteTerms, type SupplyAct, type SupplyPayment, type TenderAbout } from './profile.ts';
+import { PROFILE, SCHEMA, RT_TENDER, RT_SUPPLIER, RT_ANSWER, MT_ACT, MT_ASK, MT_CONSENT, MT_RECEIVED, MT_SUBCONTRACT, OWNERS, CONTRACT, DEFAULT_FEE_CAP, LEAD, aboutHash, actHash, batchArbiter, batchLines, batchPlan, contractPlan, contractPrice, commonOwner, dueAt, extraErrors, handedOver, indexed, isLow, leadOf, planIs, priceOf, readIndex, requirementError, same, shareOf, signedNote, tenderErrors,
+  type BatchQuoteTerms, type ContractPrice, type ContractQuoteTerms, type Evidence, type PastDeal, type SupplyAct, type SupplyPayment, type TenderAbout } from './profile.ts';
 
 export interface SupplierOptions {
   chains: Did[];
@@ -18,6 +18,8 @@ export interface SupplierOptions {
   arbiter_fee_cap?: ArbiterFeeCap;
   /** Whom we trust to issue passports: without it a contract in the name of an enterprise cannot be checked and is refused. */
   trust?: TrustFeed;
+  /** Another supplier asks us to be its subcontractor in this tender; without it — never. */
+  joins?: (from: Did, about: TenderAbout, part: string) => boolean | Promise<boolean>;
   /** We have won and the buyer is silent: we dispute before the bid deposit is lost. false — only a line in the log. */
   dispute_silence?: boolean;
   /** The giver's side of parcels a buyer has collected (recipientBehavior of parcel/v0 with nodeSender): gives — whether we have something for this buyer. */
@@ -25,9 +27,9 @@ export interface SupplierOptions {
   log?: (s: string) => void;
 }
 export interface FoundTender { organizer: Did; url: string; lot: AuctionLot; about: TenderAbout }
-interface MyTender { lot: AuctionLot; deal: HashId; /** the result came and we have won: until when we wait for the contract */ wait?: number; contract?: HashId }
-interface Contract { lot: string; slot: number; lead: number; price: ContractPrice; buyer: Did; acts: SupplyAct[]; files: Record<string, string>; batches: Record<number, HashId[]> }
-interface Saved { tenders: Record<string, MyTender>; contracts: Record<string, Contract>; batchOf: Record<string, { contract: HashId; batch: number; quantity: number; sample?: string; /** a delivery service brings it: the parcel and the act the buyer signs for */ shipped?: { parcel: HashId; about: string } }> }
+interface MyTender { lot: AuctionLot; deal: HashId; /** the result came and we have won: until when we wait for the contract */ wait?: number; /** buyer → contract */ contracts?: Record<string, HashId> }
+interface Contract { lot: string; slot: number; lead: number; price: ContractPrice; buyer: Did; url: string; acts: SupplyAct[]; files: Record<string, string>; batches: Record<number, HashId[]>; /** Subcontractors the buyer has agreed to: who → what part. */ subs?: Record<string, string> }
+interface Saved { tenders: Record<string, MyTender>; contracts: Record<string, Contract>; batchOf: Record<string, { contract: HashId; batch: number; quantity: number[]; sample?: string; /** a delivery service brings it: the parcel and the act the buyer signs for */ shipped?: { parcel: HashId; about: string } }> }
 
 export class Supplier {
   readonly bidder: Bidder;
@@ -44,7 +46,7 @@ export class Supplier {
       if (!e || !o.ok || !o.won) return;
       e.wait = Date.now() + Math.floor(e.lot.pay_ms * 3 / 4); this.save(); this.arm(e);
     });
-    for (const t of Object.values(this.s.tenders)) if (t.wait && !t.contract) this.arm(t);
+    for (const t of Object.values(this.s.tenders)) if (t.wait && !this.concluded(t)) this.arm(t);
     this.bidder.resume();
   }
   get did(): Did { return this.node.did; }
@@ -60,12 +62,14 @@ export class Supplier {
   /** Deals of a batch: more than one if an earlier one has fallen through. */
   batch(contract: HashId, k: number): HashId | undefined { return this.s.contracts[contract]?.batches[k]?.at(-1); }
 
+  /** The organizer has concluded its contract (in a joint tender the others follow it). */
+  private concluded(t: MyTender): boolean { const b = this.bidder.bid(t.deal); return !!b && !!t.contracts?.[b.organizer]; }
   /** Won, and the buyer does not come for the contract: at the end of the time the deposit would go to them as if we had backed out. */
   private arm(t: MyTender) {
     clearTimeout(this.timers.get(t.lot.lot));
     this.timers.set(t.lot.lot, setTimeout(() => {
       this.timers.delete(t.lot.lot);
-      if (t.contract) return;
+      if (this.concluded(t)) return;
       this.opts.log?.(`tender ${t.lot.lot}: we have won, but the buyer does not conclude the contract`);
       if (this.opts.dispute_silence === false) return;
       void this.bidder.dispute(t.deal, 'the bid has won, we are ready, the organizer does not conclude the contract').catch(e => this.opts.log?.(`tender ${t.lot.lot}: dispute: ${(e as Error).message}`));
@@ -77,44 +81,70 @@ export class Supplier {
   /** Our card at a tender board. */
   publish(indexer: Did, card: { name: string; categories: string[]; description?: string }) { return this.node.publish(indexer, SCHEMA, RT_SUPPLIER, card as unknown as Json); }
 
-  /** Tenders of an indexer: those open now and every new one at the moment it is published. */
-  watchTenders(indexer: Did, filters: Filter[], fn: (t: FoundTender) => void): { close(): void; ready: Promise<void> } {
+  /** Records of a tender board by a query: those there now and every new one at the moment it is published. */
+  private stream(indexer: Did, type: string, filters: Filter[], take: (h: { id: string; author: Did; url: string | null; body: Json }) => void): { close(): void; ready: Promise<void> } {
     const ix = this.node.indexer(indexer), schema = this.node.schema(indexer, SCHEMA), seen = new Set<string>();
-    const query = { v: 0, schema: schema.id, type: RT_TENDER, filters } as SearchQuery;
-    const take = (h: { id: string; author: Did; url: string | null; record: { body: Json } }) => {
-      const lot = readLot(h.record.body);
-      if (seen.has(h.id) || !h.url || !lot || tenderErrors(lot).length || Date.parse(lot.closes_at) <= Date.now()) return;
-      seen.add(h.id); fn({ organizer: h.author, url: h.url, lot, about: lot.about as unknown as TenderAbout });
-    };
+    const query = { v: 0, schema: schema.id, type, filters } as SearchQuery;
+    const one = (h: { id: string; author: Did; url: string | null; record: { body: Json } }) => { if (seen.has(h.id)) return; seen.add(h.id); take({ ...h, body: h.record.body }); };
     const sub = subscribeStream(ix.url, this.node.keys, indexer, MT_INDEXER_QUERY_WATCH, query as unknown as Json, { keep: true, onEvent: env => {
       if (env.type !== MT_INDEXER_QUERY_MATCH) return;
       const v = verifyQueryMatch(env.body, { query, schema: schema.body });
-      if (v.ok) take(v.hit as never);
+      if (v.ok) one(v.hit as never);
     } });
     const ready = sub.ready.then(async () => {
       const r = await request(new HttpChannel(ix.url), this.node.keys, createEnvelope(this.node.keys, { to: indexer, type: MT_INDEXER_SEARCH, body: query as unknown as Json }), MT_INDEXER_RESULTS);
       const v = verifySearchResults(r.body, { indexer, query, schema: schema.body });
-      if (v.ok) for (const h of v.hits) take(h as never);
+      if (v.ok) for (const h of v.hits) one(h as never);
     });
     return { close: () => sub.close(), ready };
   }
+  /** Tenders of an indexer: those open now and every new one at the moment it is published. */
+  watchTenders(indexer: Did, filters: Filter[], fn: (t: FoundTender) => void) {
+    return this.stream(indexer, RT_TENDER, filters, h => {
+      const lot = readLot(h.body);
+      if (!h.url || !lot || tenderErrors(lot).length || Date.parse(lot.closes_at) <= Date.now()) return;
+      fn({ organizer: h.author, url: h.url, lot, about: lot.about as unknown as TenderAbout });
+    });
+  }
+  /** Ask the buyer about a tender: the answer comes to everybody, without our name. */
+  async ask(t: FoundTender, text: string): Promise<void> { await request(new HttpChannel(t.url), this.node.keys, createEnvelope(this.node.keys, { to: t.organizer, type: MT_ASK, body: { lot: t.lot.lot, text } }), MT_ASK); }
+  /** Answers of the buyer to all questions about a tender. */
+  watchAnswers(indexer: Did, t: FoundTender, fn: (a: { question: string; answer: string }) => void) {
+    return this.stream(indexer, RT_ANSWER, [{ path: 'tender', op: 'eq', value: t.lot.lot }], h => { const b = h.body as unknown as { question: string; answer: string }; if (h.author === t.organizer) fn({ question: b.question, answer: b.answer }); });
+  }
+  private claims(): Record<string, Json> { return Object.fromEntries((this.node.credentialState()?.disclosures ?? []).map(d => [d.name, d.value])); }
+  /** Our closed deals without a refund and a lost dispute, with the proof that they are ours. The other sides are not named. */
+  async pastDeals(n: number, since = 0): Promise<PastDeal[]> {
+    const out: PastDeal[] = [];
+    for (const d of this.node.deals().deals()) {
+      if (out.length >= n) break;
+      const q = d.agreement.offer.quotes.find(x => x.issuer === this.did), link = q && dealKeyBinding(q), role = Object.entries(d.agreement.offer.roles).find(([, x]) => x === this.did)?.[0];
+      const c = this.node.closure(d.id) as unknown as { refunded?: boolean; forfeit?: string[]; closed_at: number } | null;
+      if (!link || !role || !c || c.refunded || c.forfeit?.includes(role) || c.closed_at < since) continue;
+      out.push({ cert: await this.node.party!.closureCert(d.id), link });
+    }
+    return out;
+  }
   /** The claims a tender asks for and our name, sealed for the buyer. */
-  private async evidence(a: TenderAbout, organizer: Did): Promise<Json> {
+  private async evidence(a: Pick<TenderAbout, 'require' | 'experience'>, organizer: Did, proposal?: Evidence['proposal']): Promise<Json> {
     const c = this.node.credentialState();
     if (!c?.credential || !c.disclosures) throw new Error('the supplier has no passport');
-    return await seal({ credential: c.credential, disclosures: selectDisclosures(c.disclosures, ['organization', 'legal_name', ...a.require.map(r => r.claim)]) } as unknown as Json, [organizer, this.did]) as unknown as Json;
+    const e: Evidence = { passport: { credential: c.credential, disclosures: selectDisclosures(c.disclosures, ['organization', 'legal_name', OWNERS, ...a.require.map(r => r.claim)]) },
+      ...(a.experience ? { deals: await this.pastDeals(a.experience.deals, a.experience.within_ms ? Date.now() - a.experience.within_ms : 0) } : {}), ...(proposal ? { proposal } : {}) };
+    return await seal(e as unknown as Json, [organizer, this.did]) as unknown as Json;
   }
   /**
    * A bid: the price of `per` units and the promises by the criteria. Before that — the lot is the one published, and our passport has what is required (force — bid
    * anyway: a public buyer must then refuse with a reason).
    */
-  async bid(t: FoundTender, o: { price: number; values?: BidValues; chain: { did: Did; url: string }; arbiters: { trusted: { did: Did; url: string }[] }; force?: boolean }): Promise<HashId> {
+  async bid(t: FoundTender, o: { price: number; values?: BidValues; chain: { did: Did; url: string }; arbiters: { trusted: { did: Did; url: string }[] }; /** What the commission judges: it must not name us. */ proposal?: { text: string; files?: { name: string; data: Uint8Array }[] }; force?: boolean }): Promise<HashId> {
     const c = await this.bidder.quoteLot({ organizer: t.organizer, url: t.url, lot: t.lot.lot }), bad = tenderErrors(c.terms.lot);
     if (bad.length) throw new Error(`the tender: ${bad.join('; ')}`);
     if (!same(c.terms.lot, t.lot)) throw new Error('the terms of the tender are not the ones published');
-    const claims = Object.fromEntries((this.node.credentialState()?.disclosures ?? []).map(d => [d.name, d.value])), no = requirementError(t.about.require, claims);
+    const claims = this.claims(), no = t.about.owners && commonOwner(t.about.owners, claims[OWNERS]) ? 'a common owner with the buyer' : requirementError(t.about.require, claims);
+    if (t.lot.judges && !o.proposal) throw new Error('a proposal for the commission is required');
     if (no && !o.force) throw new Error(`we do not meet the requirements: ${no}`);
-    const deal = await this.bidder.place(c, { amount: o.price, chain: o.chain, arbiters: o.arbiters, ...(o.values ? { values: o.values } : {}), evidence: await this.evidence(t.about, t.organizer) });
+    const deal = await this.bidder.place(c, { amount: o.price, chain: o.chain, arbiters: o.arbiters, ...(o.values ? { values: o.values } : {}), evidence: await this.evidence(t.about, t.organizer, o.proposal && { text: o.proposal.text, files: (o.proposal.files ?? []).map(x => ({ name: x.name, data: toB64u(x.data) })) }) });
     this.s.tenders[t.lot.lot] = { lot: t.lot, deal }; this.save();
     return deal;
   }
@@ -145,33 +175,40 @@ export class Supplier {
   }
   private approved(id: HashId): string | undefined { return (this.facts(id).find(f => f.event === 'approved' && f.role === 'buyer')?.data as { about?: string } | undefined)?.about; }
 
+  /** A deal of a batch that has not fallen through. */
+  private live(id: HashId | undefined): boolean { const d = id && this.node.party?.deal(id); return !!id && !(d && d.closed && (d.closure as { refunded?: boolean } | null)?.refunded); }
+  /** Quantities ordered above the contract so far. */
+  private extras(c: Contract, a: TenderAbout): number[][] { return Object.entries(c.batches).filter(([k, l]) => Number(k) >= a.batches.count && this.live(l.at(-1))).map(([, l]) => this.s.batchOf[l.at(-1)!]!.quantity); }
+
   behavior(): DealBehavior {
     const parcels = this.opts.parcels?.(buyer => Object.entries(this.s.contracts).some(([id, c]) => c.buyer === buyer && this.lotOf(c).about.delivery === 'buyer' && this.node.party?.deal(id)?.closed === false));
     return {
       ...(this.opts.trust ? { powers: this.node.powerCheck(() => this.opts.trust!.view) } : {}),
       quote: async (req, ...x) => {
         if (parcels && (req.body as { weight_g?: unknown } | null)?.weight_g !== undefined) return parcels.quote!(req, ...x);
-        const b = (req.body ?? {}) as { tender?: unknown; contract?: unknown; batch?: unknown };
+        const b = (req.body ?? {}) as { tender?: unknown; contract?: unknown; batch?: unknown; extra?: unknown };
         if (typeof b.tender === 'string') {
           const w = this.bidder.won(b.tender), t = this.s.tenders[b.tender];
-          if (!w || !t || w.bid.organizer !== req.from) throw new AccordError('forbidden', 'we did not win this tender of yours');
-          if (t.contract) throw new AccordError('conflict', 'the contract is already concluded');
-          const a = t.lot.about as unknown as TenderAbout, slot = w.bid.slot ?? 0;
-          const terms: ContractQuoteTerms = { kind: 'contract', tender: t.lot.lot, about: aboutHash(t.lot), slot, lead_ms: leadOf(a, w.bid.values), ...(w.bid.values ? { values: w.bid.values } : {}),
-            ...await this.base(req.id, req.from, a.require.map(r => r.claim), contractPrice(a, slot, t.lot.currency, w.bid.amount) as unknown as Json) };
+          const a = t?.lot.about as unknown as TenderAbout, slot = w?.bid.slot ?? 0;
+          if (!w || !t || (a.buyers ? !a.buyers.some(x => x.did === req.from) : w.bid.organizer !== req.from)) throw new AccordError('forbidden', 'we did not win this tender of yours');
+          if (t.contracts?.[req.from]) throw new AccordError('conflict', 'the contract is already concluded');
+          const terms: ContractQuoteTerms = { kind: 'contract', tender: t.lot.lot, about: aboutHash(t.lot), bid: w.deal as HashId, slot, lead_ms: leadOf(a, w.bid.values), ...(w.bid.values ? { values: w.bid.values } : {}),
+            ...await this.base(req.id, req.from, a.require.map(r => r.claim), contractPrice(a, slot, t.lot.currency, w.bid, isLow(a, w.bid.result!, w.deal), req.from) as unknown as Json) };
           return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
         }
-        const c = typeof b.contract === 'string' ? this.s.contracts[b.contract] : undefined, id = b.contract as HashId, k = Number(b.batch);
+        const c = typeof b.contract === 'string' ? this.s.contracts[b.contract] : undefined, id = b.contract as HashId, more = b.extra as number[] | undefined;
         if (!c || c.buyer !== req.from) throw new AccordError('forbidden', 'we have no such contract with you');
-        const { about: a } = this.lotOf(c), q = shareOf(a, c.slot)[k], start = this.start(id, a), sample = this.approved(id);
+        const { about: a } = this.lotOf(c), extras = this.extras(c, a), k = more === undefined ? Number(b.batch) : a.batches.count + extras.length, start = this.start(id, a), sample = this.approved(id);
+        const bad = more === undefined ? [] : extraErrors(a, c.slot, c.buyer, extras, more), q = more ?? shareOf(a, c.slot, c.buyer)[k];
+        if (bad.length) throw new AccordError('forbidden', bad[0]!);
         if (!Number.isSafeInteger(k) || q === undefined) throw new AccordError('bad_request', 'there is no such batch in the contract');
         if (this.node.party?.deal(id)?.closed !== false) throw new AccordError('forbidden', 'the contract is over');
         if (start === null) throw new AccordError('conflict', 'first the sample is approved');
-        if (k > 0 && !this.batch(id, k - 1)) throw new AccordError('conflict', 'the batches are ordered one after another');
-        const last = this.batch(id, k), ld = last && this.node.party?.deal(last);
-        if (last && !(ld?.closed && (ld.closure as { refunded?: boolean } | null)?.refunded)) throw new AccordError('conflict', 'this batch is already ordered');
-        const terms: BatchQuoteTerms = { kind: 'batch', contract: id, batch: k, quantity: q, due_at: dueAt(a, c.lead, start, k, Date.now()), ...(sample ? { sample } : {}),
-          ...await this.base(req.id, req.from, a.require.map(r => r.claim), { currency: c.price.currency, total: q / a.per * c.price.per_price }) };
+        if (more === undefined && k > 0 && !this.batch(id, k - 1)) throw new AccordError('conflict', 'the batches are ordered one after another');
+        if (this.live(this.batch(id, k))) throw new AccordError('conflict', 'this batch is already ordered');
+        const index = a.index ? await readIndex(this.node.party!.client as never, a) : undefined, sum = priceOf(a, c.price.per_prices, q);
+        const terms: BatchQuoteTerms = { kind: 'batch', contract: id, batch: k, quantity: q, due_at: more === undefined ? dueAt(a, c.lead, start, k, Date.now()) : Date.now() + c.lead, ...(more ? { extra: true } : {}), ...(index ? { index } : {}), ...(sample ? { sample } : {}),
+          ...await this.base(req.id, req.from, a.require.map(r => r.claim), { currency: c.price.currency, total: index ? indexed(a, sum, index.value) : sum }) };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
@@ -190,7 +227,8 @@ export class Supplier {
         const plan = qt.kind === 'batch' ? batchPlan(a, qt.due_at) : contractPlan(a, await unseal(qt.price as never, this.node.keys) as unknown as ContractPrice, qt.lead_ms);
         if (!planIs(p, plan)) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.supplier !== qt.deal_key || !same(p.pay_to?.supplier, qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
-        if (qt.kind === 'contract' && this.s.tenders[qt.tender]!.contract) throw new AccordError('conflict', 'the contract is already concluded');
+        if (qt.kind === 'batch' && this.live(this.batch(qt.contract, qt.batch))) throw new AccordError('conflict', 'this batch is already ordered');
+        if (qt.kind === 'contract' && this.s.tenders[qt.tender]!.contracts?.[offer.roles.buyer!]) throw new AccordError('conflict', 'the contract is already concluded');
       },
       replay: true,
       escrow: e => this.event(e),
@@ -217,8 +255,9 @@ export class Supplier {
         if (!r.ok) return void this.opts.log?.(`contract ${id}: our guarantee was not put in: ${r.error}`);
       }
       if (this.s.contracts[id]) return;
-      t.contract = id; clearTimeout(this.timers.get(t.lot.lot));
-      this.s.contracts[id] = { lot: qt.tender, slot: qt.slot, lead: qt.lead_ms, price, buyer: offer.roles.buyer!, acts: [], files: {}, batches: {} }; this.save();
+      (t.contracts ??= {})[offer.roles.buyer!] = id;
+      if (this.concluded(t)) clearTimeout(this.timers.get(t.lot.lot));
+      this.s.contracts[id] = { lot: qt.tender, slot: qt.slot, lead: qt.lead_ms, price, buyer: offer.roles.buyer!, url: String((offer.terms as { buyer_url?: unknown }).buyer_url), acts: [], files: {}, batches: {} }; this.save();
       this.opts.log?.(`contract ${id}: ${a.title}, ${a.batches.count} batches`);
       return;
     }
@@ -233,7 +272,27 @@ export class Supplier {
     }
     this.s.batchOf[id] = { contract: qt.contract, batch: qt.batch, quantity: qt.quantity, ...(qt.sample ? { sample: qt.sample } : {}) };
     (c.batches[qt.batch] ??= []).push(id); this.save();
-    this.opts.log?.(`batch ${qt.batch + 1} of ${qt.contract}: ${qt.quantity} ${a.unit}, due ${new Date(qt.due_at).toISOString()}`);
+    this.opts.log?.(`batch ${qt.batch + 1} of ${qt.contract}: ${qt.quantity.join(' + ')} ${a.items ? 'by items' : a.unit}, due ${new Date(qt.due_at).toISOString()}`);
+  }
+
+  // ---------- subcontractors ----------
+
+  /**
+   * A part of the work is done by somebody else: they agree and show what the tender requires — to the buyer only; the buyer's agent checks it by the same requirements.
+   * We answer for them as for ourselves.
+   */
+  async subcontract(contract: HashId, who: { did: Did; url: string }, part: string): Promise<void> {
+    const c = this.s.contracts[contract];
+    if (!c || !this.lotOf(c).about.subcontract) throw new Error('by the tender the supplier does everything itself');
+    const r = await request(new HttpChannel(who.url), this.node.keys, createEnvelope(this.node.keys, { to: who.did, type: MT_CONSENT, body: { lot: this.lotOf(c).lot, buyer: c.buyer, contract, part } as unknown as Json }), MT_CONSENT);
+    const url = await this.node.at(c.buyer, c.url, contract);
+    await request(new HttpChannel(url), this.node.keys, createEnvelope(this.node.keys, { to: c.buyer, type: MT_SUBCONTRACT, body: { contract, consent: (r.body as { consent: Json }).consent } }), MT_SUBCONTRACT);
+    (c.subs ??= {})[who.did] = part; this.save();
+  }
+  private by(contract: HashId, who: Did | undefined): { by?: Did } {
+    if (who === undefined || who === this.did) return {};
+    if (!this.s.contracts[contract]!.subs?.[who]) throw new Error('the buyer has not agreed to this subcontractor');
+    return { by: who };
   }
 
   // ---------- fulfilment ----------
@@ -248,26 +307,26 @@ export class Supplier {
   async showSample(contract: HashId, o: { summary: string; files?: { name: string; data: Uint8Array }[] }) {
     const c = this.s.contracts[contract];
     if (!c || !this.lotOf(c).about.sample_ms) throw new Error('no sample is expected');
-    const about = actHash(this.act(contract, c, { kind: 'sample', quantity: 1, summary: o.summary }, o.files ?? []));
+    const about = actHash(this.act(contract, c, { kind: 'sample', quantity: [], summary: o.summary }, o.files ?? []));
     const r = await this.node.fact(contract, 'sample', { about }, 'supplier');
     if (!r.ok) throw new Error(r.error ?? 'the network did not accept it');
     return about;
   }
   /** A batch is at the buyer's gate: the act, then the meeting under it. The time of the meeting is the time of delivery. */
-  async deliver(batch: HashId, o: { summary: string; link: ProximityLink; quantity?: number; files?: { name: string; data: Uint8Array }[] }) {
+  async deliver(batch: HashId, o: { summary: string; link: ProximityLink; quantity?: number[]; /** a subcontractor */ by?: Did; files?: { name: string; data: Uint8Array }[] }) {
     const b = this.s.batchOf[batch];
     if (!b) throw new Error('this batch is not paid');
     if (!this.lotOf(this.s.contracts[b.contract]!).about.delivery) throw new Error('nothing is delivered here: hand the result in');
-    const about = actHash(this.act(b.contract, this.s.contracts[b.contract]!, { kind: 'batch', batch: b.batch, quantity: o.quantity ?? b.quantity, summary: o.summary, ...(b.sample ? { sample: b.sample } : {}) }, o.files ?? []));
+    const about = actHash(this.act(b.contract, this.s.contracts[b.contract]!, { kind: 'batch', batch: b.batch, quantity: o.quantity ?? b.quantity, summary: o.summary, ...(b.sample ? { sample: b.sample } : {}), ...this.by(b.contract, o.by) }, o.files ?? []));
     const cosign = await this.node.meet(batch, o.link, { with: 'buyer', role: 'supplier', about });
     return this.node.fact(batch, 'delivered', { about, cosign: cosign as unknown as Json }, 'supplier');
   }
   /** A service: the result is done — what it is, files, a link. From now on the buyer has its time to check. */
-  async handIn(batch: HashId, o: { summary: string; files?: { name: string; data: Uint8Array }[] }) {
+  async handIn(batch: HashId, o: { summary: string; by?: Did; files?: { name: string; data: Uint8Array }[] }) {
     const b = this.s.batchOf[batch], c = b && this.s.contracts[b.contract];
     if (!b || !c) throw new Error('this batch is not paid');
     if (this.lotOf(c).about.delivery) throw new Error('goods are handed over by a meeting or by a parcel');
-    const about = actHash(this.act(b.contract, c, { kind: 'batch', batch: b.batch, quantity: b.quantity, summary: o.summary, ...(b.sample ? { sample: b.sample } : {}) }, o.files ?? []));
+    const about = actHash(this.act(b.contract, c, { kind: 'batch', batch: b.batch, quantity: b.quantity, summary: o.summary, ...(b.sample ? { sample: b.sample } : {}), ...this.by(b.contract, o.by) }, o.files ?? []));
     return this.node.fact(batch, 'delivered', { about }, 'supplier');
   }
   /** The buyer collects the goods and they are waiting: from now on we are not late. */
@@ -277,14 +336,14 @@ export class Supplier {
    * recipient. When the buyer has signed for the parcel — or its delivery service has taken it from us — the buyer's agent signs for the batch too, and the batch is
    * delivered. Call it before the parcel is handed over.
    */
-  ship(batch: HashId, parcel: HashId, o: { summary: string; files?: { name: string; data: Uint8Array }[] }): string {
+  ship(batch: HashId, parcel: HashId, o: { summary: string; by?: Did; files?: { name: string; data: Uint8Array }[] }): string {
     const b = this.s.batchOf[batch], c = b && this.s.contracts[b.contract]!, p = (this.node.client().agreement(parcel) ?? this.node.deals().deal(parcel)?.agreement)?.offer;
     if (!b || !c) throw new Error('this batch is not paid');
     if (!this.lotOf(c).about.delivery) throw new Error('nothing is delivered here: hand the result in');
     if (p?.profile !== 'parcel/v0' || p.roles.sender !== this.did || p.roles.recipient !== c.buyer) throw new Error('this is not our parcel to the buyer');
     const collected = (p.terms as { plan?: { paid_by?: string } }).plan?.paid_by === 'recipient';
     if (collected !== (this.lotOf(c).about.delivery === 'buyer')) throw new Error(collected ? 'by the tender we bring the goods ourselves' : 'by the tender the buyer collects the goods');
-    const about = actHash(this.act(b.contract, c, { kind: 'batch', batch: b.batch, quantity: b.quantity, summary: o.summary, ...(b.sample ? { sample: b.sample } : {}), parcel }, o.files ?? []));
+    const about = actHash(this.act(b.contract, c, { kind: 'batch', batch: b.batch, quantity: b.quantity, summary: o.summary, ...(b.sample ? { sample: b.sample } : {}), ...this.by(b.contract, o.by), parcel }, o.files ?? []));
     b.shipped = { parcel, about }; this.save();
     return about;
   }
@@ -296,7 +355,7 @@ export class Supplier {
     if (this.busy.has(key) || !handedOver(this.lotOf(this.s.contracts[b.contract]!).about, this.facts(parcel))) return;
     this.busy.add(key); this.opts.log?.(`batch ${batch}: the parcel is handed over, asking the buyer to sign for the batch`);
     try {
-      const c = this.s.contracts[b.contract]!, url = await this.node.at(c.buyer, this.node.client().urlOf(this.s.tenders[c.lot]!.deal, c.buyer)!, b.contract);
+      const c = this.s.contracts[b.contract]!, url = await this.node.at(c.buyer, c.url, b.contract);
       const r = await request(new HttpChannel(url), this.node.keys, createEnvelope(this.node.keys, { to: c.buyer, type: MT_RECEIVED, body: { batch, about } }), MT_RECEIVED);
       const f = await this.node.fact(batch, 'delivered', { about, cosign: (r.body as { cosign: Json }).cosign }, 'supplier');
       if (!f.ok) throw new Error(f.error ?? 'the network did not accept it');
@@ -329,6 +388,13 @@ export class Supplier {
       const c = this.s.contracts[String((env.body as { contract?: unknown } | null)?.contract ?? '')];
       if (!c || c.buyer !== env.from) throw new AccordError('forbidden', 'this is not your contract');
       return replyTo(this.node.keys, env, { type: MT_ACT, body: { acts: c.acts, files: c.files } as unknown as Json });
+    },
+    // we are asked to be a subcontractor: our consent is for this contract only, and what we show is for the buyer only
+    [MT_CONSENT]: async env => {
+      const b = env.body as unknown as { lot: AuctionLot; buyer: Did; contract: HashId; part: string }, a = b?.lot?.about as unknown as TenderAbout;
+      if (!a || tenderErrors(b.lot).length || typeof b.part !== 'string' || !b.part || !await this.opts.joins?.(env.from, a, b.part)) throw new AccordError('forbidden', 'we do not take part');
+      const consent = await signedNote(this.node.keys, { contract: b.contract, supplier: env.from, part: b.part, evidence: await this.evidence({ require: a.require }, b.buyer) });
+      return replyTo(this.node.keys, env, { type: MT_CONSENT, body: { consent } as unknown as Json });
     } };
   }
 }
