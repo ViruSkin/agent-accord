@@ -15,8 +15,11 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
   approve <id> [--days 365] [--kinds person,organization]   approve: an accreditation record goes into the journal
   reject <id> --reason <text>      reject an application
   revoke <did> --reason <text> [--since <RFC 3339>] [--slash]   revoke an accreditation (of a verifier or an arbiter) from a date;
-                                    --slash — slash the arbiter's stake
+                                    --slash — slash the stake (only one without judges)
+  accuse <did> --amount <amount> --to <did of whoever has suffered> --reason <text>   accuse an arbiter or a verifier before the judges of its stake
   arbiters --chain <did of the network>=<node url> --chain-id <name> --min-stake <amount> [--currency THB]   accept applications from arbiters with a stake in the Accord Network
+                                    [--verifier-stake <amount>] verifiers need a stake too;
+                                    [--judge <did> … --need <votes> --answer-days 14 --decide-days 30 --hold-days 90] whose votes take a stake: without judges you decide alone
   log                               show the journal
   keys rotate [--next <file>] [--after <file>] [--leaked]   rotate the keys (same did): the rotation record goes into the journal
 `;
@@ -25,7 +28,7 @@ const { values: o, positionals: [cmd, arg] } = parseArgs({
   allowPositionals: true,
   options: {
     data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, all: { type: 'boolean' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' }, 
-    days: { type: 'string' }, slash: { type: 'boolean' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, 'min-stake': { type: 'string' }, currency: { type: 'string' }, kinds: { type: 'string' }, reason: { type: 'string' }, since: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+    days: { type: 'string' }, slash: { type: 'boolean' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, 'min-stake': { type: 'string' }, currency: { type: 'string' }, kinds: { type: 'string' }, reason: { type: 'string' }, amount: { type: 'string' }, to: { type: 'string' }, 'verifier-stake': { type: 'string' }, judge: { type: 'string', multiple: true }, need: { type: 'string' }, 'answer-days': { type: 'string' }, 'decide-days': { type: 'string' }, 'hold-days': { type: 'string' }, since: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
 });
 const dir = o.data ?? process.env.ACCORD_DATA ?? 'data';
@@ -62,9 +65,17 @@ try {
       console.log(`accreditations revoked: ${ids.length}`);
       break;
     }
+    case 'accuse': {
+      const a = await Accreditor.open(dir), id = await a.accuse(need(arg, 'did') as Did, { amount: Number(need(o.amount, '--amount')), to: need(o.to, '--to') as Did, reason: need(o.reason, '--reason') });
+      a.disconnectChain();
+      console.log(`accusation ${id}: the accused answers, then the judges vote`);
+      break;
+    }
     case 'arbiters': {
       const l = need(o.chain, '--chain <did of the network>=<node url>');
-      (await Accreditor.open(dir)).setConfig({ chain: { did: l.slice(0, l.indexOf('=')) as Did, url: l.slice(l.indexOf('=') + 1), chain: need(o['chain-id'], '--chain-id') }, arbiter_min_stake: { amount: Number(need(o['min-stake'], '--min-stake')), currency: o.currency ?? 'THB' } });
+      const days = (v: string | undefined, d: number) => Number(v ?? d) * 86_400_000;
+      (await Accreditor.open(dir)).setConfig({ ...(o['verifier-stake'] ? { verifier_min_stake: { amount: Number(o['verifier-stake']), currency: o.currency ?? 'THB' } } : {}),
+        stake_terms: o.judge?.length ? { judges: o.judge as Did[], need: Number(o.need ?? Math.floor(o.judge.length / 2) + 1), answer_ms: days(o['answer-days'], 14), decide_ms: days(o['decide-days'], 30), hold_ms: days(o['hold-days'], 90) } : null, chain: { did: l.slice(0, l.indexOf('=')) as Did, url: l.slice(l.indexOf('=') + 1), chain: need(o['chain-id'], '--chain-id') }, arbiter_min_stake: { amount: Number(need(o['min-stake'], '--min-stake')), currency: o.currency ?? 'THB' } });
       console.log('saved');
       break;
     }

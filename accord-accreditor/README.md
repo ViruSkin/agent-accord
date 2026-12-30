@@ -18,7 +18,8 @@ Specification: `accord-protocol/spec/09-verification.md`. Shared code — `accor
 accept applications from arbiters with a stake. The stake is an open network transaction `stake.lock` in favor of
 the accreditor. The accreditor is subscribed to the network and sees the stake at the moment of the block: the amount, the currency, whose
 it is. An arbiter's accreditation is a record `accord.accreditation.arbiter` with its address (a new address is a record `accord.accreditation.arbiter.address`, ADR 0146);
-`revoke <did> --reason … --slash` revokes it and slashes the stake (`stake.resolve`).
+`revoke <did> --reason … --slash` revokes it and slashes the stake (`stake.resolve`). With `--judge <did> …` the stake is taken only by the votes of these judges
+(ADR 0165): `accuse <did> --amount … --to <who has suffered> --reason …`; the accreditation without a stake is revoked by itself.
 
 ## How it works
 
@@ -31,7 +32,7 @@ it is. An arbiter's accreditation is a record `accord.accreditation.arbiter` wit
 5. On a violation the operator revokes the accreditation **from a date** (`accord.accreditation.revoke`):
    passports issued from that date on are invalid.
 
-For now a verifier's stake is only a field in the record (`deposit: null`). An arbiter's stake is in
+A verifier's stake is required with `cli arbiters … --verifier-stake <amount>`; without it `deposit` in the record is `null`. An arbiter's stake is in
 the Accord Network (see "Arbiters").
 
 ## Messages

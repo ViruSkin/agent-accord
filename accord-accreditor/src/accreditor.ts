@@ -2,9 +2,9 @@
 // how to decide is set by the rules of a particular accreditor (AccreditorPolicy, examples in examples/). spec: 09, 06
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { ChainClient } from '../../accord-chain/src/index.ts';
+import { ChainClient, stakeTermsError, type StakeTerms } from '../../accord-chain/src/index.ts';
 import {
-  MT_ACCREDITOR_ADDRESS, Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AccordError, RT, MT_LOG_GET, isDid, recordId, toB64u, fromB64u, evaluateAnchor, type AnchorValue, anchorKey, ANCHOR_SPHERE_RE,
+  MT_ACCREDITOR_ADDRESS, canonicalString, Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AccordError, RT, MT_LOG_GET, isDid, recordId, toB64u, fromB64u, evaluateAnchor, type AnchorValue, anchorKey, ANCHOR_SPHERE_RE,
   TrustView, CREDENTIAL_KINDS, readJson, writeJson, withFileLock, MT_ANCHOR_REQUEST, MT_ANCHOR,
   type StreamHandler, type KeyPair, type Envelope, type MessageHandler, type CredentialKind, type Did, type RecordId, type Json,
 } from 'accord-core';
@@ -47,7 +47,11 @@ const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catc
 const KINDS: readonly CredentialKind[] = CREDENTIAL_KINDS;
 
 /** A stake in the Accord Network: in which network and by which transaction it is locked. The accreditor sees the amount itself over its subscription. */
-export interface StakeRef { chain: Did; id: string; amount: number; currency: string }
+export interface StakeRef { chain: Did; id: string; amount: number; currency: string; /** Whose votes take it (spec 12 §Judged stake, ADR 0165). */ judges?: Did[] }
+/** What stake is required and on what terms: an applicant asks for this before locking it. */
+export const MT_STAKE_TERMS = 'accreditor.stake';
+export interface StakeRules { chain: { did: Did; chain: string } | null; arbiter_min_stake: { amount: number; currency: string }; verifier_min_stake: { amount: number; currency: string } | null; stake_terms: StakeTerms | null }
+type Config = Omit<StakeRules, 'chain'> & { chain: { did: Did; url: string; chain: string } | null };
 
 /** Decision on an application: accredit at once (for days days), refuse or leave to the operator. */
 export type Decision = 'manual' | { approve: true; days?: number } | { reject: string };
@@ -61,6 +65,9 @@ export interface AccreditorPolicy {
   check?(a: Application): Decision | Promise<Decision>;
 }
 const DAY = 86_400_000;
+/** Who is accredited by a record of ours, and by what stake. */
+const holderOf = (r: { type: string; body: unknown }): Did | null => r.type === RT.accreditation ? (r.body as { verifier: Did }).verifier : r.type === RT.arbiterAccreditation ? (r.body as { arbiter: Did }).arbiter : null;
+const stakeOf = (body: unknown): StakeRef | null => { const b = body as { stake?: StakeRef; deposit?: StakeRef } | null, s = b?.stake ?? b?.deposit; return typeof s?.id === 'string' ? s : null; };
 
 export class Accreditor {
   private appListeners = new Set<(a: Application) => void>();
@@ -88,11 +95,11 @@ export class Accreditor {
 
   get did(): Did { return this.keys.did; }
 
-  /** Settings: the Accord Network where arbiters hold their stake, and its minimum size. */
-  config(): { chain: { did: Did; url: string; chain: string } | null; arbiter_min_stake: { amount: number; currency: string } } {
+  /** Settings: the Accord Network where arbiters and verifiers hold their stakes, the minimum sizes (verifiers: null — no stake), and the judges of a stake (null — we decide alone). */
+  config(): Config {
     const p = Accreditor.paths(this.dir).config;
-    const c = readJson<Partial<ReturnType<Accreditor['config']>>>(p, {});
-    return { chain: null, arbiter_min_stake: { amount: 0, currency: 'THB' }, ...c };
+    const c = readJson<Partial<Config>>(p, {});
+    return { chain: null, arbiter_min_stake: { amount: 0, currency: 'THB' }, verifier_min_stake: null, stake_terms: null, ...c };
   }
 
   /** Subscription to our own account in the network: arbiters' stakes in our favor are visible at once. */
@@ -116,7 +123,7 @@ export class Accreditor {
       const off = c.on(() => { const s = find(); if (s) { clearTimeout(t); off(); res(s); } });
     });
   }
-  setConfig(c: Partial<ReturnType<Accreditor['config']>>) { const p = Accreditor.paths(this.dir).config; withFileLock(p, () => writeJson(p, { ...this.config(), ...c })); }
+  setConfig(c: Partial<Config>) { const wrong = c.stake_terms ? stakeTermsError(c.stake_terms, this.did, this.did) : null; if (wrong) throw new Error(wrong); const p = Accreditor.paths(this.dir).config; withFileLock(p, () => writeJson(p, { ...this.config(), ...c })); }
 
   // ---------- applications ----------
 
@@ -175,21 +182,24 @@ export class Accreditor {
     const before = pendingOf();
     if (before) return before;
     let stake: StakeRef | null = null;
-    if (role === 'arbiter') {
-      // arbiter: an address is required, the stake is in the Accord Network in our favor (we see it ourselves over the subscription), not below the minimum
-      if (typeof b.url !== 'string') throw new AccordError('bad_request', 'url: the arbiter\'s address is required');
-      const cfg = this.config();
-      if (!cfg.chain) throw new AccordError('forbidden', 'the accreditor does not accept arbiters: no network is set for stakes');
+    // an arbiter needs an address
+    if (role === 'arbiter' && typeof b.url !== 'string') throw new AccordError('bad_request', 'url: the arbiter\'s address is required');
+    const cfg = this.config(), min = role === 'arbiter' ? cfg.arbiter_min_stake : cfg.verifier_min_stake;
+    if (min) {
+      // the stake is in the Accord Network in our favor (we see it ourselves over the subscription), not below the minimum, on our terms
+      if (!cfg.chain) throw new AccordError('forbidden', `the accreditor does not accept ${role}s: no network is set for stakes`);
       const id = (b.stake as { id?: unknown } | null)?.id;
       if (typeof id !== 'string') throw new AccordError('bad_request', 'stake: { id of the transaction stake.lock }');
       const s = await this.stakeSeen(id);
       if (!s) throw new AccordError('bad_request', 'there is no stake with this id in our favor');
       if (s.party !== verifier || s.beneficiary !== this.did || s.state !== 'locked') throw new AccordError('bad_request', 'the stake must be locked by the applicant in favor of the accreditor');
-      if (s.currency !== cfg.arbiter_min_stake.currency || s.amount < cfg.arbiter_min_stake.amount) throw new AccordError('bad_request', `the stake must be at least ${cfg.arbiter_min_stake.amount} ${cfg.arbiter_min_stake.currency}`);
+      if (s.currency !== min.currency || s.amount < min.amount) throw new AccordError('bad_request', `the stake must be at least ${min.amount} ${min.currency}`);
+      if (canonicalString((s.terms ?? null) as unknown as Json) !== canonicalString(cfg.stake_terms as unknown as Json)) throw new AccordError('bad_request', 'the stake must be locked on our terms: ask for them with accreditor.stake');
+      if (s.leaving !== undefined || s.accused) throw new AccordError('conflict', 'the stake is leaving or is being judged');
       // one stake answers for one accreditation: otherwise refusing a second application would release the stake of the first one, and
       // a revoked arbiter would come back with the stake it had
       if (this.applications(true).some(a => a.stake?.id === s.id)) throw new AccordError('conflict', 'this stake has already been used in another application');
-      stake = { chain: cfg.chain.did, id: s.id, amount: s.amount, currency: s.currency };
+      stake = { chain: cfg.chain.did, id: s.id, amount: s.amount, currency: s.currency, ...(s.terms ? { judges: s.terms.judges } : {}) };
     }
     const kinds = role === 'arbiter' ? ['organization'] : Array.isArray(b.kinds) && b.kinds.length ? b.kinds : null;
     if (!kinds || !kinds.every(k => KINDS.includes(k as CredentialKind))) throw new AccordError('bad_request', 'kinds: list of person | organization | vehicle');
@@ -247,14 +257,14 @@ export class Accreditor {
             arbiter: a.verifier, valid_from: now.toISOString(), valid_until: until, url: a.url!, name: a.name, stake: a.stake as unknown as Json } })
         : await this.log.append({ type: RT.accreditation, created_at: now.toISOString(), body: {
             verifier: a.verifier, kinds, valid_from: now.toISOString(), valid_until: until,
-            deposit: null, name: a.name, ...(a.url ? { url: a.url } : {}) } });
+            deposit: (a.stake ?? null) as unknown as Json, name: a.name, ...(a.url ? { url: a.url } : {}) } });
       return { ...a, status: 'approved', decided_at: now.toISOString(), accreditation: recordId(rec) };
     });
   }
 
   async reject(id: string, reason: string, now = new Date()): Promise<Application> {
     const done = await this.decide(id, async a => {
-      // an arbiter was refused — the stake is returned
+      // refused — the stake is returned (a judged one after its time)
       if (a.stake) await this.resolve(a.stake.id, 'release');
       return { ...a, status: 'rejected', decided_at: now.toISOString(), reason };
     });
@@ -267,14 +277,15 @@ export class Accreditor {
   private async resolve(stakeId: string, action: 'release' | 'slash') {
     const c = await this.connectChain();
     // the previous attempt was interrupted after the network had already carried it out
-    if (c.account?.stakes.find(s => s.id === stakeId)?.state === (action === 'release' ? 'released' : 'slashed')) return;
+    const s = c.account?.stakes.find(s => s.id === stakeId);
+    if (s?.state === (action === 'release' ? 'released' : 'slashed') || (action === 'release' && s?.leaving !== undefined)) return;
     const r = await c.send('stake.resolve', { id: stakeId, action });
     if (!r.ok) throw new Error(`stake: ${r.error}`);
   }
 
   /**
    * Revoke all active accreditations of a participant (verifier or arbiter) from the date since.
-   * slash — take the arbiter's stake (for bias or a violation).
+   * slash — take the stake (for bias or a violation). A stake with judges is taken only by them: see accuse.
    */
   async revoke(verifier: Did, reason: string, since?: Date, opts: { slash?: boolean } = {}): Promise<RecordId[]> {
     if (!isDid(verifier)) throw new Error('not a did');
@@ -284,10 +295,44 @@ export class Accreditor {
     const targetRecs = records.filter(r => mine(r) && !revoked.has(recordId(r)));
     const targets = targetRecs.map(r => recordId(r));
     if (!targets.length) throw new Error(`no active accreditations for ${verifier}`);
+    if (opts.slash && targetRecs.some(r => stakeOf(r.body)?.judges)) throw new Error('the stake is taken only by its judges: accuse');
     const at = (since ?? new Date()).toISOString();
     for (const id of targets) await this.log.append({ type: RT.accreditationRevoke, body: { accreditation: id, since: at, reason } });
-    if (opts.slash) for (const r of targetRecs) { const s = (r.body as { stake?: { id: string } }).stake; if (s?.id) await this.resolve(s.id, 'slash'); }
+    if (opts.slash) for (const r of targetRecs) { const s = stakeOf(r.body); if (s) await this.resolve(s.id, 'slash'); }
     return targets;
+  }
+
+  /**
+   * Accuse an arbiter or a verifier before the judges of its stake (spec 06 §Judging a stake, ADR 0165): to — whoever has suffered, the money goes to them. The accreditation is revoked
+   * separately, if it cannot wait; when the judges take the stake, it is revoked by itself (watchStakes).
+   */
+  async accuse(who: Did, o: { amount: number; to: Did; reason: string }): Promise<string> {
+    const s = (await this.log.list()).filter(r => holderOf(r) === who).map(r => stakeOf(r.body)).filter(x => x !== null).at(-1);
+    if (!s) throw new Error(`${who} has no stake with us`);
+    const r = await (await this.connectChain()).send('stake.accuse', { id: s.id, ...o });
+    if (!r.ok) throw new Error(`the network did not accept the accusation: ${r.error}`);
+    return r.id;
+  }
+  /** Whoever has lost a stake or has asked for it back is no longer accredited: at the moment the network says so. Returns a stop function. */
+  async watchStakes(): Promise<() => void> {
+    const c = await this.connectChain();
+    let run: Promise<unknown> = Promise.resolve();
+    const look = async () => {
+      const records = await this.log.list(), cfg = this.config();
+      const revoked = new Set(records.filter(r => r.type === RT.accreditationRevoke).map(r => (r.body as { accreditation: string }).accreditation));
+      for (const r of records) {
+        const who = holderOf(r), ref = who && !revoked.has(recordId(r)) ? stakeOf(r.body) : null, s = ref ? c.account?.stakes.find(x => x.id === ref.id) : undefined;
+        if (!ref || !s) continue;
+        const min = r.type === RT.arbiterAccreditation ? cfg.arbiter_min_stake : cfg.verifier_min_stake;
+        const why = s.leaving !== undefined ? 'the stake is being returned' : s.state !== 'locked' ? 'there is no stake any more' : s.taken && s.amount < (min?.amount ?? 0) ? 'the judges have taken a part of the stake: it is below the minimum' : null;
+        if (why) await this.log.append({ type: RT.accreditationRevoke, body: { accreditation: recordId(r), since: new Date().toISOString(), reason: why } });
+      }
+    };
+    const kick = () => { run = run.then(look).catch(e => console.error(`stakes: ${(e as Error).message}`)); };
+    const off = c.on(kick);
+    kick();
+    await run;
+    return off;
   }
 
   // ---------- messages ----------
@@ -339,6 +384,7 @@ export class Accreditor {
     return {
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
       [MT_APPLY]: async env => this.reply(env, await this.decideOnArrival(await this.apply(env.from, env.body))),
+      [MT_STAKE_TERMS]: async env => { const { chain, ...c } = this.config(); return replyTo(this.keys, env, { type: MT_STAKE_TERMS, body: { chain: chain && { did: chain.did, chain: chain.chain }, arbiter_min_stake: c.arbiter_min_stake, verifier_min_stake: c.verifier_min_stake, stake_terms: c.stake_terms } as unknown as Json }); },
       [MT_ACCREDITOR_ADDRESS]: async env => replyTo(this.keys, env, { type: MT_ACCREDITOR_ADDRESS, body: await this.address(env.from, env.body) }),
       [MT_ANCHOR_REQUEST]: async env => replyTo(this.keys, env, { type: MT_ANCHOR, body: await this.anchor(env.from, env.body) as unknown as Json }),
     };
