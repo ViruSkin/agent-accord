@@ -24,6 +24,8 @@ import type { WorldSpec, ShopSpec, CarrierSpec, BuyerSpec } from './spec.ts';
 
 const REPO = (name: string) => new URL(`../../${name}/`, import.meta.url).pathname;
 import { startHousehold, type Household } from './household.ts';
+import { SPHERES } from './spheres/index.ts';
+import { readJson, type Registry, type Site, type Sphere } from './spheres/site.ts';
 
 type Stoppable = { stop(force?: boolean): void; port: number | undefined };
 const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
@@ -51,6 +53,8 @@ export interface SimWorld {
   buyers: SimBuyer[];
   /** A person whose refrigerator and car order by themselves (ADR 0110), with a workshop and a parking. */
   household: Household;
+  /** The other spheres: taxi, food, booking a master, … — each with its own registry, services and people. */
+  spheres: Sphere[];
   arbiters: { a: Arbiter; url: string }[];
   insurer: { i: Insurer; url: string };
   /** All participants: who, in what role, did and address — for the observer and the stories. */
@@ -69,6 +73,8 @@ export async function startSimWorld(spec: WorldSpec, o: {
   observer?: string;
   /** Give the observer the participants' keys so that "god mode" can open sealed content. Default: yes. */
   reveal?: boolean;
+  /** Which spheres live here besides shopping and the household (all by default). */
+  spheres?: string[];
 }): Promise<SimWorld> {
   // the tap is switched on before the participants start: the observer also sees passports and accreditations being issued
   const tapConn = o.observer ? tapTo(o.observer, 'accord-sim') : null;
@@ -100,7 +106,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
   const [validator, chainAccreditor, chainId, issuerKeys, reserveVerifier] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
   const YEAR = 365 * 86_400_000, t0 = Date.now();
   const genesis = bindGenesis({ v: 0, chain: 'accord-sim', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
-    accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier', 'reserve'], until: t0 + YEAR }],
+    accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier', 'reserve'], until: t0 + YEAR }, { subject: verifier.did, roles: ['verifier'], until: t0 + YEAR }],
     params: DEFAULT_PARAMS });
   const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
   const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
@@ -151,8 +157,8 @@ export async function startSimWorld(spec: WorldSpec, o: {
   accreditor.setConfig({ chain, arbiter_min_stake: { amount: stake, currency: cur } });
   // fees are brackets by deal amount (one fee per bracket, so it does not reveal the amount)
   const tariffs = [
-    [{ upto: 500_000, fee: 10_000 }, { upto: 5_000_000, fee: 60_000 }, { upto: null, fee: 400_000 }],
-    [{ upto: 500_000, fee: 15_000 }, { upto: 5_000_000, fee: 90_000 }, { upto: null, fee: 600_000 }],
+    [{ upto: 100_000, fee: 2_000 }, { upto: 500_000, fee: 10_000 }, { upto: 5_000_000, fee: 60_000 }, { upto: null, fee: 400_000 }],
+    [{ upto: 100_000, fee: 3_000 }, { upto: 500_000, fee: 15_000 }, { upto: 5_000_000, fee: 90_000 }, { upto: null, fee: 600_000 }],
   ];
   for (const [i, brackets] of [[1, tariffs[0]!], [2, tariffs[1]!]] as const) {
     const name = `${['Andaman', 'Siam Trade'][i - 1]} Arbitration`;
@@ -270,16 +276,67 @@ export async function startSimWorld(spec: WorldSpec, o: {
     passport: async (agent, claims) => { await agent.applyCredential(verifier.did, url(vs), claims); const dec = agent.awaitCredential(); await verifier.approve(verifier.applications().at(-1)!.id); await dec; },
     bank: (agent, funds) => { accounts.open(agent.did, cur, funds); agent.setBankAccount(bankRef); } });
   log(`household: ${spec.household.name}, a refrigerator and a car`);
+  // the other spheres: the world gives them places, passports and money, and does not know what they do
+  const siteStops: (() => void)[] = [];
+  const site: Site = {
+    dir: o.dir, currency: cur, chain, trustedChains, accreditor: { did: accreditor.did, url: url(as) }, arbiters: { get trusted() { return sharedFeed.arbiters(); } }, accepted, feed: powerFeed,
+    notary: { v: verifier, url: url(vs) }, add, onStop: fn => { siteStops.push(fn); },
+    async registry(id, name, policy, kinds) {
+      const v = await Verifier.init(d(id), policy), s = verServe(v, 0); stops.push(s);
+      await v.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name, kinds, url: url(s), contact: `claims@${id}.example` });
+      const decided = v.awaitAccreditation();
+      await accreditor.approve(accreditor.applications().find(a => a.verifier === v.did)!.id);
+      await decided;
+      add({ id, role: 'verifier', name, did: v.did, url: url(s) }, v.keys);
+      return { v, url: url(s) };
+    },
+    async indexer(id, name, example, config) {
+      const ix = await Indexer.init(d(id), [readJson('accord-indexer', `examples/${example}/schema.json`)], { accreditors: { [accreditor.did]: url(as) }, required_claims: [], chains: trustedChains, ...config } as typeof ixCfg);
+      const s = await ixServe(ix, 0); stops.push(s);
+      add({ id, role: 'indexer', name, did: ix.did, url: url(s) });
+      return { ix, did: ix.did, url: url(s) };
+    },
+    async member(m) {
+      const node = await Node.init(d(m.id), { name: m.name }), s = nodeServe(node, 0, '127.0.0.1', m.serve(node)); stops.push(s);
+      node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
+      await passport(node, m.from, m.claims, m.kind ?? 'organization');
+      await fund(joined(node.did, await node.connectChain(chain)), m.funds ?? 5_000_000);
+      add({ id: m.id, role: m.role, name: m.name, did: node.did, url: url(s), ...m.where }, node.keys);
+      return { node, did: node.did, url: url(s) };
+    },
+    async person(p) {
+      const agent = await Agent.init(d(p.id));
+      await passport(agent, p.from, { name: p.name, document: { country: 'TH', number: `person-${p.id}` }, ...p.claims });
+      agent.addAccreditor(accreditor.did, url(as));
+      for (const ix of p.indexers ?? []) await agent.addIndexer(ix.did, ix.url);
+      joined(agent.did, await agent.connectChain(chain));
+      accounts.open(agent.did, cur, p.funds ?? 10_000_000);
+      agent.setBankAccount(bankRef);
+      siteStops.push(() => agent.close());
+      add({ id: p.id, role: 'person', name: p.name, did: agent.did, url: '', profile: { area: p.area, address: `${p.area}, Phuket` } }, agent.keys);
+      return agent;
+    },
+  };
+  /** A passport from a registry; the notary decides by hand, the others by their policy. */
+  async function passport(who: Node | Agent, r: Registry, claims: Record<string, Json>, kind?: 'person' | 'organization' | 'vehicle') {
+    if (who instanceof Agent) await who.applyCredential(r.v.did, r.url, claims); else await who.applyCredential(r.v.did, r.url, claims, kind);
+    const dec = who.awaitCredential();
+    if (r.v === verifier) await verifier.approve(verifier.applications().at(-1)!.id);
+    await dec;
+  }
+  const spheres: Sphere[] = [];
+  for (const name of o.spheres ?? Object.keys(SPHERES)) { spheres.push(await SPHERES[name]!(site)); log(`sphere: ${name}`); }
+
   // for the observer: who is who and where (keys only if opening sealed content is allowed)
   tapConn?.send({ type: 'registry', registry: { world: { name: spec.city.name, center: spec.city.center, currency: spec.currency },
     participants: participants.map(p => ({ ...p, ...(o.reveal !== false && secrets.has(p.did) ? { secret: toB64u(secrets.get(p.did)!.secretKey), next: secrets.get(p.did)!.keyset.next } : {}) })) } });
 
   return {
-    spec, accreditor, chain, chainNode, mint, indexers, shops, carriers, buyers, household, arbiters, insurer: { i: insurer, url: url(insS) }, participants, policy,
+    spec, accreditor, chain, chainNode, mint, indexers, shops, carriers, buyers, household, spheres, arbiters, insurer: { i: insurer, url: url(insS) }, participants, policy,
     bank: { issuer: bankIssuer, accounts, ref: bankRef },
     balance: did => (parties.get(did)?.wallet.balance(cur) ?? 0) + (accounts.balance(did, cur) ?? 0),
     topUp: async (did, amount) => { if (!parties.has(did)) throw new Error('the participant is not on the network'); accounts.open(did, cur, amount); },
-    stop: () => { for (const u of bridgeStops) u(); household.stop(); for (const b of buyers) b.agent.close(); for (const f of feeds) f.stop(); for (const s of stops) s.stop(true);
+    stop: () => { for (const u of bridgeStops) u(); household.stop(); for (const f of siteStops) f(); for (const b of buyers) b.agent.close(); for (const f of feeds) f.stop(); for (const s of stops) s.stop(true);
       for (const p of [issuer, ...parties.values()]) { try { p.close(); } catch { /* */ } } accreditor.disconnectChain(); chainNode.stop(); tapConn?.close(); },
   };
 }

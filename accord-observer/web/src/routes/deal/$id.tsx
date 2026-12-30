@@ -29,18 +29,18 @@ function DealPage() {
   const claimText = (tx: ChainTx) => {
     const l = tx.type === 'shield.escrow.claim' ? d?.lines.find(x => x.index === tx.body.line) : undefined
     if (!l || !d) return null
-    const back = (tx.body.inputs as { mode?: number } | undefined)?.mode === 1, r = back ? l.funder : payee(d, l)
+    const back = (tx.body.inputs as { mode?: number } | undefined)?.mode === 1 || (lens !== 'stranger' && tx.seen.paid === 0), r = back ? l.funder : payee(d, l)
     return `${back ? 'Money goes back to' : 'Money is paid to'} the ${role(r).name.toLowerCase()}: ${purpose(d, l)}`
   }
   const steps = useMemo(() => {
     const out: Step[] = [], seen = new Set<string>()
     const add = (m: Msg | undefined, icon: string, text: string) => { if (m && !seen.has(m.key)) { seen.add(m.key); out.push({ key: m.key, t: Date.parse(m.at), icon, text, msg: m }) } }
     for (const s of o?.trail?.steps ?? []) if (s.kind !== 'paid') add(store.msgs.get(s.msg), ICON[s.kind] ?? '💬', s.text)
-    for (const m of o?.msgs ?? []) if (/^(agreement|arbiter)\./.test(m.env.type)) add(m, m.env.type === 'agreement.accept' ? '✍️' : m.env.type.startsWith('arbiter') ? '⚖️' : '📝', store.name(m.env.from) + ' ' + describe(m.env))
+    for (const m of o?.msgs ?? []) if (/^(agreement|arbiter)\./.test(m.env.type)) add(m, m.env.type === 'agreement.accept' ? '✍️' : m.env.type.startsWith('arbiter') ? '⚖️' : '📝', store.name(m.env.from) + (m.env.type === 'agreement.complete' ? ': ' : ' ') + describe(m.env))
     for (const x of d?.txs ?? []) out.push({ key: x.tx.id, t: x.tx.at, icon: explain(x.tx).icon, text: claimText(x.tx) ?? explain(x.tx).title, tx: x })
     if (d?.closed) out.push({ key: 'closed', t: d.closed.at, icon: '🏁', text: 'The deal is closed by the network' })
     return out.sort((a, b) => a.t - b.t)
-  }, [store, version, o, d])
+  }, [store, version, o, d, lens])
   if (!o && !d) return <NotFound what="Deal" />
 
   const roles = Object.keys(o?.roles ?? d!.keys)
@@ -122,7 +122,8 @@ function Rule({ head, list }: { head: React.ReactNode; list: string[] }) {
   return <div className="rounded-xl border bg-white p-3 text-sm"><div className="mb-1.5 font-semibold">{head}</div><ul className="space-y-1.5 text-slate-700">{list.map((w, i) => <li key={i} className="flex gap-2"><span className="shrink-0 text-xs font-semibold uppercase text-indigo-500">{i ? 'or' : 'if'}</span><span>{w}</span></li>)}</ul></div>
 }
 
-const PART: Record<string, [string, string]> = { goods: ['🛒', 'What is bought and its price'], address: ['🏠', 'Where to bring it'], 'delivery.price': ['📦', 'Price of the delivery'], total_max: ['🧾', 'The whole sum'], total: ['🧾', 'The whole sum'], price: ['🏷️', 'Price'] }
+const PART: Record<string, [string, string]> = { goods: ['🛒', 'What is bought and its price'], address: ['🏠', 'Where to bring it'], 'delivery.price': ['📦', 'Price of the delivery'], total_max: ['🧾', 'The whole sum'], total: ['🧾', 'The whole sum'], price: ['🏷️', 'Price'], fare: ['🏷️', 'Price of the ride'], pickup: ['📍', 'Where to pick up'], dropoff: ['🏁', 'Where to go'], drop: ['🏠', 'Where to bring it'],
+  courier_price: ['📦', 'Price of the delivery'], 'prices.kitchen_1': ['🍳', 'Meals and their price'], 'prices.kitchen_2': ['🍣', 'Meals and their price, second kitchen'], renter_credential: ['🪪', 'Driving license of the renter'] }
 /** A sealed value for people: goods, money, an address; anything else as it is. */
 function Value({ v }: { v: unknown }) {
   const x = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
@@ -131,7 +132,13 @@ function Value({ v }: { v: unknown }) {
   if (Array.isArray(x.items)) return <>{(x.items as Record<string, unknown>[]).map((i, n) => <div key={n}>{String(i.title ?? i.sku)}{i.total ? <> — <Value v={i.total} /></> : null}</div>)}</>
   if (x.street) return <>{[x.recipient, [x.house, x.street].filter(Boolean).join(' '), x.postal_code, x.phone].filter(Boolean).join(', ')}</>
   if (v === null || typeof v !== 'object') return <>{String(v)}</>
-  return <pre className="max-h-40 overflow-auto whitespace-pre-wrap font-mono text-[11px]">{JSON.stringify(v, null, 1)}</pre>
+  if (typeof x.lat_e6 === 'number' && typeof x.lon_e6 === 'number') return <>{x.note ? String(x.note) + ', ' : ''}{(x.lat_e6 / 1e6).toFixed(4)}, {(x.lon_e6 / 1e6).toFixed(4)}</>
+  if (Array.isArray(x.disclosures)) return <>{(x.disclosures as { name: string; value: unknown }[]).filter(d => d.name !== 'anchor').map(d => <div key={d.name}>{d.name.replaceAll('_', ' ')}: {d.value === true ? 'yes' : String(d.value)}</div>)}<div className="text-xs text-slate-500">no name, no number of the document</div></>
+  if (Array.isArray(v)) return <>{v.map((y, i) => <div key={i}><Value v={y} /></div>)}</>
+  const parts = Object.entries(x)
+  // a line of an order: what, how many, the price of each
+  if (x.code && x.each) return <>{String(x.code).replaceAll('-', ' ')} × {String(x.qty)}, <Value v={x.each} /> each</>
+  return <>{parts.map(([k, y]) => <div key={k}>{k === 'lines' ? null : <span className="text-slate-500">{k.replaceAll('_', ' ')}: </span>}<Value v={y} /></div>)}</>
 }
 /** Sealed parts of the agreement: every part is encrypted only for those who need it. */
 function Agreement({ o, lens, me }: { o: Order; lens: Lens; me: string | undefined }) {

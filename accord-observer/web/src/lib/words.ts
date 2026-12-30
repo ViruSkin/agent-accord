@@ -15,6 +15,8 @@ export const ROLE: Record<string, { icon: string; name: string }> = {
   driver: { icon: '🚗', name: 'Driver' }, parking: { icon: '🅿️', name: 'Parking' }, customer: { icon: '🧑', name: 'Customer' }, workshop: { icon: '🔧', name: 'Workshop' },
   principal: { icon: '🧑', name: 'Owner' }, representative: { icon: '🤖', name: 'Thing' }, passenger: { icon: '🧑', name: 'Passenger' }, restaurant: { icon: '🍜', name: 'Restaurant' }, courier: { icon: '📦', name: 'Courier' },
 }
+Object.assign(ROLE, { passenger: { icon: '🧑', name: 'Passenger' }, car: { icon: '🚕', name: 'Car' }, client: { icon: '🧑', name: 'Client' }, salon: { icon: '💇', name: 'Salon' }, renter: { icon: '🧑', name: 'Renter' }, owner: { icon: '🛵', name: 'Rental' },
+  organizer: { icon: '🎬', name: 'Cinema' }, kitchen: { icon: '🍳', name: 'Kitchen' }, kitchen_1: { icon: '🍳', name: 'Kitchen' }, kitchen_2: { icon: '🍣', name: 'Second kitchen' } })
 export const role = (r: string) => ROLE[r] ?? { icon: '👤', name: r ? r[0]!.toUpperCase() + r.slice(1).replaceAll('_', ' ') : 'Somebody' }
 const the = (r: string) => 'the ' + role(r).name.toLowerCase()
 
@@ -24,8 +26,12 @@ const FACT: Record<string, [icon: string, past: string]> = {
   handed: ['🔑', 'took the thing over'], estimate: ['📋', 'named the price after an inspection'], decided: ['👍', 'answered about the price'], ready: ['🔔', 'said it is ready'], returned: ['🔑', 'gave the thing back'],
   spend: ['💳', 'spent from the allowance'], give: ['🎁', 'gave the rest away'], close: ['🔒', 'closed the allowance'], accepted: ['👍', 'accepted'], arrived: ['📍', 'arrived'], started: ['▶️', 'started'], finished: ['🏁', 'finished'],
 }
-export const factIcon = (e: string) => FACT[e]?.[0] ?? '📌'
-export const factText = (e: string) => FACT[e]?.[1] ?? 'reported “' + e.replaceAll('_', ' ') + '”'
+Object.assign(FACT, { met: ['🤝', 'met the passenger: on board'], dropped: ['🏁', 'arrived at the destination'], ok: ['👍', 'confirmed: all is well'], not_here: ['🚨', 'said the car is not there'], served: ['✨', 'finished the work'],
+  returned: ['🔑', 'signed the return'], handed: ['🔑', 'signed the handover'], damage: ['🚨', 'claimed damage'], fine: ['🚨', 'presented a fine'], fine_settled: ['👍', 'agreed to pay the fine'], issued: ['🎟️', 'issued the tickets'], return: ['↩️', 'gave the tickets back'], return_accepted: ['👍', 'accepted the return'],
+  cancelled: ['✖️', 'cancelled'], picked_n: ['🛍️', 'picked up a bag'], delivered_n: ['📍', 'handed a bag over'], replaced: ['🔁', 'replaced the master'], release: ['🔓', 'released the old booking'] })
+const known = (e: string) => FACT[e] ?? FACT[e.replace(/_\d+$/, '_n')]
+export const factIcon = (e: string) => known(e)?.[0] ?? '📌'
+export const factText = (e: string, by = '') => by === 'salon' && e === 'arrived' ? 'welcomed the client' : known(e)?.[1] ?? 'reported “' + e.replaceAll('_', ' ') + '”'
 
 const span = (ms: unknown) => { const s = Math.round(Number(ms) / 1000); return s < 120 ? s + ' seconds' : s < 7200 ? Math.round(s / 60) + ' minutes' : s < 172_800 ? Math.round(s / 3600) + ' hours' : Math.round(s / 86_400) + ' days' }
 /** A condition of the plan in words. */
@@ -38,11 +44,11 @@ export function condition(c: unknown): string {
     return list(yes, ' and ') + (no.length ? (yes.length ? ', unless ' : 'unless ') + no.map(y => condition(obj(y).not)).join(' or ') : '')
   }
   if (x.not) return 'unless ' + condition(x.not)
-  if (x.cosigned) { const y = obj(x.cosigned); return `${the(String(y.by))} ${factText(String(y.fact))}${y.near ? ', and both devices met in person' : ', signed by both'}` }
-  if (x.after) { const y = obj(x.after); return `${span(y.ms)} have passed since ${the(String(y.by))} ${factText(String(y.fact))}` }
+  if (x.cosigned) { const y = obj(x.cosigned); return `${the(String(y.by))} ${factText(String(y.fact), String(y.by))}${y.near ? ', and both devices met in person' : ', signed by both'}` }
+  if (x.after) { const y = obj(x.after); return `${span(y.ms)} have passed since ${the(String(y.by))} ${factText(String(y.fact), String(y.by))}` }
   if (x.deadline) return `${span(obj(x.deadline).ms)} have passed since the payment`
   if (x.agree) { const y = obj(x.agree); return `all agree on the same settlement (${((y.by as string[] | undefined) ?? []).map(r => role(r).name.toLowerCase()).join(', ')})` }
-  if (typeof x.fact === 'string') return `${the(String(x.by))} ${factText(x.fact)}`
+  if (typeof x.fact === 'string') return `${the(String(x.by))} ${factText(x.fact, String(x.by))}`
   return JSON.stringify(c)
 }
 /** The separate ways a condition can come true. */
@@ -52,15 +58,18 @@ export const ways = (c: unknown): string[] => (Array.isArray(obj(c).any) ? (obj(
 export function purpose(d: ChainDeal, l: Pick<MoneyLine, 'payout' | 'funder'>): string {
   const p = obj((d.plan.payouts as unknown[] | undefined)?.[l.payout])
   if (p.from_deposits || p.to === 'arbiter') return `${l.funder in d.keys ? the(l.funder) + '’s part ' : ''}for the arbiter, if there is a dispute`
+  if (p.from_deposit === d.plan.payer) return p.to === 'car' ? 'fee if the passenger does not come' : `${the(String(d.plan.payer))}’s security deposit`
+  if (p.from_deposit && p.to === d.plan.payer && p.from_deposit !== 'insurer') return `compensation if ${the(String(p.from_deposit))} fails`
   if (p.from_deposit) return p.to === 'insurer' ? 'insurance premium' : p.from_deposit === 'insurer' ? 'cover if the goods are lost' : 'deposit'
   if (l.funder !== d.plan.payer) return 'guarantee deposit'
-  return p.to === 'seller' ? 'for the goods' : p.to === 'carrier' ? 'for the delivery' : 'payment'
+  return p.to === 'seller' ? 'for the goods' : ['carrier', 'courier'].includes(String(p.to)) ? 'for the delivery' : (d.plan.payouts as unknown[]).slice(0, l.payout).some(x => obj(x).to === p.to && !obj(x).from_deposit) ? 'fee if nobody comes' : ({ car: 'for the ride', salon: 'for the visit', owner: 'for the rent', organizer: 'for the tickets', kitchen_1: 'for the meals', kitchen_2: 'for the meals' } as Record<string, string>)[String(p.to)] ?? 'payment'
 }
 export const payee = (d: ChainDeal, l: Pick<MoneyLine, 'payout'>) => String(obj((d.plan.payouts as unknown[] | undefined)?.[l.payout]).to ?? '')
 
 export const titleOf = (o: Order): string => {
   if (o.items.length) return o.items.map(i => i.title).join(', ')
   const t = o.terms
+  if (o.title) return o.title
   if (o.sphere === 'repair') return `${String(t.item ?? 'A thing')}: ${String(t.work ?? 'repair')}`
   if (o.sphere === 'parking') return String(t.lot ?? 'Parking')
   if (o.sphere === 'commerce') return 'An order'
@@ -81,7 +90,7 @@ export function explain(tx: ChainTx): Explained {
       hidden: [['Sums', 'a zero-knowledge proof shows that the money is real and enough, without the number'], ['People and shops', 'one-time keys, different in every deal'], ['What is bought', 'the network never hears of it: only a fingerprint of the agreement is here']] }
     case 'shield.escrow.deposit': return { icon: '🧷', title: `${role(r).name} puts in a deposit`, plain: `${role(r).name} backs its promise with its own money. If it is at fault, the deposit pays for it; if all goes well, the deposit comes back.`,
       open: [...deal, ['Role', role(r).name], ...(Number(obj(b.inputs).total_min) ? [['At least', (Number(obj(b.inputs).total_min) / 100).toLocaleString('en-US') + ' — proven, as the agreement asks'] as [string, string]] : [])], hidden: [['Exact sum', 'hidden by a zero-knowledge proof'], PERSON] }
-    case 'shield.escrow.fact': return { icon: factIcon(String(f.event)), title: `${role(r).name} ${factText(String(f.event))}`, plain: f.event === 'delivered' || obj(f.data).cosign ? 'Two devices met in person and both signed. This cannot be made up from afar, and nobody can deny it later.' : 'A signed statement. The network does not judge whether it is true: it only checks who has signed and what the conditions say about it.',
+    case 'shield.escrow.fact': return { icon: factIcon(String(f.event)), title: `${role(r).name} ${factText(String(f.event), r)}`, plain: f.event === 'delivered' || obj(f.data).cosign ? 'Two devices met in person and both signed. This cannot be made up from afar, and nobody can deny it later.' : 'A signed statement. The network does not judge whether it is true: it only checks who has signed and what the conditions say about it.',
       open: [...deal, ['Statement', String(f.event)], ['Role', role(r).name], ...(obj(f.data).cosign ? [['Also signed by', role(String(obj(obj(f.data).cosign).role)).name] as [string, string]] : [])],
       hidden: [PERSON, ...(Object.keys(obj(b.openings)).length ? [['Sums in it', 'encrypted for the sides of the deal'] as [string, string]] : [])] }
     case 'shield.escrow.claim': { const back = obj(b.inputs).mode === 1; return { icon: back ? '↩️' : '💸', title: back ? 'Money goes back' : 'Money is paid out', plain: back ? 'The condition for this part has not come true, so whoever had put it in takes it back.' : 'The conditions have come true, and the receiver takes the money by itself. Nobody has to press “pay”.',

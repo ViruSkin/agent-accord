@@ -1,0 +1,23 @@
+// The spheres of the demonstration world. To add one: a file next to this one and a line here.
+import type { Sphere, StartSphere, Tell } from './site.ts';
+import { taxi } from './taxi.ts';
+import { food } from './food.ts';
+import { appointment } from './appointment.ts';
+import { rental } from './rental.ts';
+import { tickets } from './tickets.ts';
+
+export const SPHERES: Record<string, StartSphere> = { taxi, food, appointment, rental, tickets };
+
+/** One story at a time, the spheres in turn: the load on the computer does not depend on how many spheres there are. */
+export class SpheresLife {
+  private running = true;
+  constructor(private readonly spheres: Sphere[], private readonly t: Tell, private readonly calm = 1) {}
+  stop() { this.running = false; }
+  async run() {
+    while (this.running && this.spheres.length) for (const s of this.t.r.picks(this.spheres, this.spheres.length, this.spheres.length)) {
+      await this.t.pause(4 * this.calm, 10 * this.calm);
+      if (!this.running) return;
+      await s.story(this.t).catch(e => { if (this.running) this.t.log(`${s.id}: ${(e as Error).message}`); });
+    }
+  }
+}

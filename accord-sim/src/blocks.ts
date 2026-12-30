@@ -22,7 +22,7 @@ export function blocksForScreen(node: ChainNode, parties: Map<Did, Party>, say: 
       const side = escrow ? holder(escrow, tx.from) : null, inputs = (body.inputs ?? {}) as { mode?: number; src_cm?: string };
       if (side) {
         const [did, p] = side; seen.who = did;
-        const cap = (line: number) => p.openingAt(escrow, line) ?? p.opening(escrow, line);
+        const cap = (line: number) => p.opening(escrow, line);
         if (tx.type === 'shield.escrow.claim') {
           const line = Number(body.line), o = cap(line);
           if (o) {

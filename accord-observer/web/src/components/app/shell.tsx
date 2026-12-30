@@ -5,9 +5,12 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrig
 import { useWorld } from '#/hooks/use-world'
 import type { ParticipantInfo } from '#/lib/types'
 
-export const pathOf = (p: ParticipantInfo) => p.role === 'buyer' ? '/buyer/' + p.id : p.role === 'shop' ? '/shop/' + p.id : p.role === 'carrier' ? '/courier/' + p.id : p.role === 'device' ? '/device/' + p.id : '/network'
+/** Those of the other spheres: one common screen for everybody. */
+export const SERVICES = ['driver', 'kitchen', 'courier', 'salon', 'rental', 'cinema', 'parking', 'workshop']
+const MEMBERS = ['person', ...SERVICES]
+export const pathOf = (p: ParticipantInfo) => p.role === 'buyer' ? '/buyer/' + p.id : p.role === 'shop' ? '/shop/' + p.id : p.role === 'carrier' ? '/courier/' + p.id : p.role === 'device' ? '/device/' + p.id : MEMBERS.includes(p.role) ? '/who/' + p.id : '/network'
 
-const GROUPS: [string, string][] = [['buyer', 'People'], ['device', 'Things'], ['shop', 'Shops'], ['carrier', 'Delivery']]
+const GROUPS: [string[], string][] = [[['buyer', 'person'], 'People'], [['device'], 'Things'], [['shop'], 'Shops'], [['carrier'], 'Delivery'], [SERVICES, 'Services']]
 
 export function Shell({ me, title, subtitle, children, wide, bare }: { me?: ParticipantInfo; /** The page has a heading of its own. */ bare?: boolean; title?: React.ReactNode; subtitle?: React.ReactNode; children: React.ReactNode; wide?: boolean }) {
   const { store, status, replay } = useWorld()
@@ -27,9 +30,9 @@ export function Shell({ me, title, subtitle, children, wide, bare }: { me?: Part
             <Select value={me?.did ?? ''} onValueChange={v => { if (v === 'network') void nav({ to: '/network' }); else { const p = ps.find(x => x.did === v); if (p) void nav({ to: pathOf(p) }) } }}>
               <SelectTrigger className="h-8 w-36 sm:w-52"><SelectValue placeholder="Choose…" /></SelectTrigger>
               <SelectContent>
-                {GROUPS.map(([role, label]) => (
-                  <SelectGroup key={role}><SelectLabel>{label}</SelectLabel>
-                    {ps.filter(p => p.role === role).map(p => <SelectItem key={p.did} value={p.did}>{p.name}</SelectItem>)}
+                {GROUPS.map(([roles, label]) => (
+                  <SelectGroup key={label}><SelectLabel>{label}</SelectLabel>
+                    {ps.filter(p => roles.includes(p.role)).map(p => <SelectItem key={p.did} value={p.did}>{p.name}</SelectItem>)}
                   </SelectGroup>
                 ))}
                 <SelectGroup><SelectLabel>Behind the scenes</SelectLabel><SelectItem value="network">Network — all messages</SelectItem></SelectGroup>

@@ -8,7 +8,7 @@ import { startSimWorld, type SimWorld } from '../src/world.ts';
 
 let w: SimWorld;
 beforeAll(async () => {
-  w = await startSimWorld(generateWorld({ seed: 42 }), { dir: new URL('../.test-data/world/', import.meta.url).pathname });
+  w = await startSimWorld(generateWorld({ seed: 42 }), { dir: new URL('../.test-data/world/', import.meta.url).pathname, spheres: [] });
 }, 120_000);
 afterAll(() => w?.stop());
 

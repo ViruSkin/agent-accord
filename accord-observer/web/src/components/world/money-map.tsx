@@ -29,7 +29,9 @@ export function MoneyMap({ store, o, d, lens }: { store: WorldStore; o: Order | 
       <div className="truncate text-xs text-slate-500">{r === d.plan.payer ? 'pays ' : 'deposits '}{all ? <b className="text-slate-800">{fmt(own.reduce((s, l) => s + l.amount!, 0), own[0]!.currency)}</b> : <Lock />}</div>
     </>
   }
-  const into = (l: MoneyLine) => {
+  const into = (x: MoneyLine) => {
+    // the receiver has claimed nothing out of it: for the sides the money has simply come back
+    const l: MoneyLine = x.state === 'paid' && x.paid === 0 && sees(x) ? { ...x, state: 'returned' } : x
     const to = l.state === 'returned' || l.state === 'refundable' ? l.funder : payee(d, l)
     return <>
       <div className="flex items-center justify-between gap-2">
