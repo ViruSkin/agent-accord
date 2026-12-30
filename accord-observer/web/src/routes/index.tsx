@@ -45,7 +45,7 @@ function Home() {
   return (
     <Shell title={'Live demo — ' + (store.registry.world?.name ?? '…')}
       subtitle={<>Every person, shop and courier here runs its own AI agent. The agents find each other through open indexes, agree on deals and pay through escrow — no marketplace in the middle. Pick someone to see the world through their eyes. <Link to="/network" className="underline">Network view</Link> shows every signed message.</>}>
-      {!ps.length ? <p className="text-sm text-muted-foreground">Connecting to the world… (start it with <code>bun run sim</code> in accord-sim)</p> : (
+      {!ps.length ? <p className="text-sm text-muted-foreground">The world is waking up: this takes a couple of minutes, the page will fill in by itself.</p> : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           {col('People', 'Shopping app: what they ordered and where it is', 'buyer', p => String((p as ParticipantInfo & { profile?: { area?: string } }).profile?.area ?? ''))}
           <Card className="min-w-0">
@@ -56,7 +56,7 @@ function Home() {
           {col('Delivery', 'Courier app: pick-ups and drop-offs', 'carrier', p => { const pr = (p as ParticipantInfo & { profile?: { max_weight_g?: number; storage?: string[] } }).profile; return pr ? 'up to ' + (pr.max_weight_g ?? 0) / 1000 + ' kg' + ((pr.storage?.length ?? 0) > 1 ? ' · chilled & frozen' : '') : '' })}
         </div>
       )}
-      <p className="mt-6 text-xs text-muted-foreground">Demo world: shop and courier names are used for recognisability only. Prices, stock, people and all events are generated; this is not data of those companies.</p>
+      <p className="mt-6 text-xs text-muted-foreground">An invented world: the shops, couriers, people, prices and all events are generated, the money is not real. It starts anew every day.</p>
     </Shell>
   )
 }
