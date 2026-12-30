@@ -5,10 +5,11 @@ How participants form an opinion of each other without a central rating.
 
 ## Closure certificate (v1, Accord Network)
 When a deal's shielded escrow closes (section 05), a closure appears in the network state:
-`{ v: 1, chain, agreement, keys, refunded, disputed, ruled, settled_by_agreement, forfeit, closed_at }`.
+`{ v: 1, chain, agreement, keys, refunded, disputed, ruled, settled_by_agreement, forfeit, appealed?, closed_at }`.
 - `keys` — the **one-time role keys** of this deal, not the parties' dids.
 - **There are no amounts, prices, goods or address in the certificate.** It proves that the deal took place and how it
   ended.
+- `appealed` — the key of the arbiter whose ruling was replaced on appeal (section 06 §Appeal); absent if there was no appeal or the first ruling stands.
 - `disputed`, `settled_by_agreement` — by the events from the plan (`dispute_event`, `settlement_event`).
 - `ruled` — whether there was an arbiter's ruling. `forfeit` — the roles that lost the dispute: their deposit went to
   the arbiter's fee.

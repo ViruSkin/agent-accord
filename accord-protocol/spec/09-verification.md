@@ -178,7 +178,8 @@ document number: the input is blinded (VOPRF, RFC 9497, suite `ristretto255-SHA5
 | `accord.accreditation.revoke` | accreditor | `{ accreditation: <record id>, since, reason }` |
 | `accord.credential.revoke` | verifier | `{ credential: <passport id>, reason }` |
 
-- In the concept `deposit` is only a description. Locking it in the Accord Network comes later.
+- **Stake** (ADR 0165). `deposit` is `null` or the verifier's stake in the Accord Network: `{ chain, id, amount, currency, judges? }`. An accreditor MAY require one: the application is then `accreditor.apply { …, stake: { id } }`, checked as for an arbiter (section 06 §Accreditation of arbiters).
+  Who takes the stake and how — section 06 §Judging a stake. Reasons are, for example, a passport for a person who does not exist or somebody else's anchor.
 - An accreditation MUST be in force both at the time of issue and now. `issued_at` is the word of the verifier: if the
   accreditation is revoked because its key was stolen, the thief dates passports as it likes. So when an accreditation is
   revoked or expires, all passports issued under it stop being accepted; the holders get new ones from another verifier.
@@ -337,6 +338,5 @@ them and cannot tell whom it gave it to. A VOPRF, RFC 9497, suite `ristretto255-
 [../test-vectors/v0/credentials.json](../test-vectors/v0/credentials.json)
 
 ## Deferred
-- Slashing of the stake: who decides and by what procedure (related to the arbiter).
 - A "certificate of validity" that the holder attaches itself (without a request to the network at the moment of
   presentation).

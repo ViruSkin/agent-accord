@@ -69,7 +69,8 @@ code — is part of executing the block.
 | `issuer.succession` `{ issuer, successor, currency, amount }` | the network's accreditor | decision: an issuer's position passes to a successor |
 | `issuer.assume` `{ id }` | successor | the position is transferred, the reserve covers it |
 | `transfer` `{ currency, amount, to }` | anyone | transfer |
-| `stake.lock` `{ currency, amount, beneficiary, purpose }` (`purpose` — a string of up to 64 characters), `stake.resolve` `{ id, action }` | owner / beneficiary | stake |
+| `stake.lock` `{ currency, amount, beneficiary, purpose, terms? }` (`purpose` — a string of up to 64 characters), `stake.resolve` `{ id, action }` | owner / beneficiary | stake |
+| `stake.accuse` `{ id, amount, to, reason }`, `stake.answer` `{ id, accusation, text }`, `stake.vote` `{ id, accusation, guilty }` | beneficiary or judge / owner / judge | §Judged stake |
 | `validator.equivocation` `{ votes: [vote, vote] }` | anyone | proof of a validator's equivocation (§Equivocation) |
 | `escrow.open` `{ agreement }`, `escrow.fact` `{ fact }`, `escrow.deposit` `{ agreement, amount, role? }` | parties | open escrow (section 05) |
 | `document.use` `{ tag, after? }`, `document.register` `{ tag, holder, transfers }`, `document.transfer` `{ tag, issuer, to }`, `document.revoke` `{ tag }` | holder / issuing party | documents (section 09) |
@@ -78,8 +79,8 @@ code — is part of executing the block.
 | `shield.escrow.move` | a role key in the destination deal | line move (§Line move) |
 | `shield.escrow.spend` | a role key in the destination deal | spending by power of attorney (§Spending by power of attorney) |
 | `tax.rate` `{ currency, rates, treasury }` | the tax authority of the currency's jurisdiction | the rates of tax in a deal (§Tax in deal) |
-| `vote.open` `{ ballot, title, options, close_at, hidden?, voters? }` | anyone (the organizer) | open a ballot (§Secret ballot) |
-| `vote.cast` `{ ballot, choice \| commit, proof, inputs }` | a one-time key | a secret vote (§Secret ballot) |
+| `vote.open` `{ ballot, title, options, close_at, hidden?, voters?, asset? }` | anyone (the organizer) | open a ballot (§Secret ballot) |
+| `vote.cast` `{ ballot, choice \| commit, proof, inputs, proxy? }` or `{ ballot, choice \| commit, deal, min, salt, proxy? }` | a one-time key | a secret vote (§Secret ballot) |
 | `vote.reveal` `{ ballot, nf, choice, salt }` | a one-time key | open a hidden vote after the deadline (§Secret ballot) |
 | `shield.move.out` | a one-time key (into a deal — a role key of the destination) | hidden move, back to oneself after the deadline (§Hidden move) |
 | `review.ticket` `{ escrow, role, subject_role, subject, link, secret_hash }` | a role key | a ticket for a hidden review (§Review tickets) |
@@ -279,7 +280,16 @@ national currency itself, outside the network. The messages are envelopes to the
 - `transfer` moves money from the sender's open account (`insufficient_funds`).
 - `stake.lock` locks an amount in favor of `beneficiary` (for example, an arbiter's stake with an accreditor, section 06).
   `stake.resolve { id, action: release | slash }` — only by the beneficiary and only once: `release` returns it to the
-  depositor, `slash` gives it to the beneficiary.
+  depositor, `slash` gives it to the beneficiary. With `terms` — §Judged stake.
+
+## Judged stake (ADR 0165)
+`terms: { judges, need, answer_ms, decide_ms, hold_ms }` in `stake.lock`: from 1 to 16 different participants, neither the owner nor the beneficiary among them; `need` — more than a half of them; the times are up to 366 days. A stake with `purpose: "validator"` MUST NOT have `terms`.
+- **Accusation**: `stake.accuse` by the beneficiary or a judge; `amount` — how much to take (no more than is there), `to` — whoever has suffered, not the owner, `reason` — up to 2000 characters. One at a time.
+- **Answer**: `stake.answer` by the owner, once, within `answer_ms`; `text` — up to 2000 characters. `accusation` — the id of the operation of the accusation.
+- **Votes**: `stake.vote` by a judge, once, after the answer or after `answer_ms`. As soon as `need` judges say `guilty: true`, the amount goes to `to` and the rest stays locked; if nothing is left, the state is `slashed`. As soon as `need` can no longer be
+  gathered, the accusation is dismissed. `answer_ms` + `decide_ms` after the accusation it lapses.
+- **Return**: `stake.resolve` with `release` by the owner or the beneficiary starts `hold_ms`; then the rest goes back to the owner, but not before the end of an open accusation. `slash` MUST be refused.
+- Every change is the event `stake` for the owner, the beneficiary, the judges and whoever has suffered. The deadlines are one-shot triggers.
 
 ## Open escrow
 Under a signed agreement with a payment plan (section 05); the network sees the amounts and the parties.
@@ -465,8 +475,18 @@ A role MAY be left open in a shielded escrow until a dispute: `draw: { role, key
   proposer of the block with the dispute already knows the number of its own block.
 - **The choice:** the keys are sorted; the index is SHA-256(`"accord/draw/v0\n"` ‖ JCS({ random, escrow })), as a big-endian number, modulo their count; `random` is the number of the
   block of the draw (§Random number).
-- The event is `{ kind: "drawn", role, key }`. From then on the key acts for the role like any role key. A role is drawn once.
+- The event is `{ kind: "drawn", role, key }`. From then on the key acts for the role like any role key. A role is drawn once, and once more after an appeal.
 - **The payout** (`mode = 0`) of a line to this role is claimed only by the drawn key: the owner of the line is the seat, whose secret all parties can derive.
+
+## Appeal (ADR 0164)
+`draw` MAY have `appeal: { ms, judge_ms }` (up to 30 and 90 days). Then the plan MUST have at least two candidates and exactly one payout to the role.
+- **The wait.** The first `ruling` of the drawn key is kept, and the deal **stands still** until the time of the ruling + `ms`: the conditions are not applied, and facts, deposits, and moves of its lines or into it are refused (`conflict`). The event is `{ kind: "standing", until }`.
+- **The appeal** is `shield.escrow.deposit` with `appeal: true` by a role other than the drawn one, before `until`: exactly one line, for the payout to the drawn role, `total_min` no less than the smallest deposit that covered this payout. It is accepted once. Whose payout it is in the plan
+  does not matter: the line belongs to the appeal. The event is `{ kind: "appealed", role, key, until, min, lines }`: `key` — whose ruling it is, `until` — now + `judge_ms`. The role is drawn again in the next block, from `keys` without `key`.
+- Then only a `ruling` of the new key is accepted; it takes the place of the first one, which is kept in `appeal`.
+- **The end** is `{ kind: "stands", outcome, key }`: `null` — nobody has appealed, `ruled` — the second ruling, `lapsed` — `until` has passed without it, the first ruling and the first key stand. The conditions are applied as at the time of the **first** ruling, and then as usual.
+- **The fees.** The lines of the payout to the role are claimed by the key of the first ruling, the line of the appeal by the second one. If `lapsed`, the line of the appeal returns.
+- The closure has `appealed` — the key whose ruling was replaced, if it was.
 
 ## Line move (ADR 0094)
 - A payout of a plan MAY have `move: { fact, by }`. After such a fact by the role `by`, the payer of this payout's line
@@ -679,7 +699,16 @@ vote, and nobody sees who voted how, including the network and the organizer.
   the given order; `root` of a vote MUST be the root of this tree, everything else is as usual.
   - The organizer finds the leaf of a person by their passport: `person` in `["enrolled", "<verifier>#<passport id>"]`, then `["person", anchor]` — its `key` MUST be this passport — and `["voter", index]`. It MUST check the passports shown to it (section 09) and SHOULD sort the leaves.
   - The list is visible to everyone while the ballot is open (`["circle", id]`), its root and size remain. Who has voted is not visible.
-- Deferred: a circle larger than 5000, a circle by securities, voting by power of attorney.
+- **A vote given to somebody else** (ADR 0166). The receiver makes a one-time key; the owner makes the tag with `msg` = the field of SHA-256(`"accord/vote-proxy/v1\n"` ‖ id ‖ `"\n"` ‖ the did of the key) and hands over `{ v: 0, ballot, to, proof, inputs }`.
+  `vote.cast` with `proxy: true` MUST be signed by this key and may have any choice (or `commit`).
+  - The owner's own vote with the same `nf` takes the place of such a vote until the deadline: the network keeps in `proxied` what was cast. Any other repeated tag MUST be rejected.
+  - The receiver SHOULD use a new key for every vote given to it, otherwise the network sees that they were cast by one.
+- **A ballot of securities** (ADR 0166): `asset` in `vote.open` (not together with `voters`): one unit — one vote, `tally` is in units.
+  - The holder locks the units in a shielded escrow with the single role `holder` and exactly the plan `{ payer: "holder", payouts: [{ to: "holder", release: { time: { at: close_at } } }], refund_all: { time: { at: close_at } } }`, `close_at` — of the ballot,
+    with the hidden condition `cond = H(min, asset, salt)` (§Shielded escrow). After `close_at` the units return.
+  - `vote.cast { ballot, choice | commit, deal, min, salt }` is signed by the key of `holder`. The network MUST check that the deal is locked, its plan is exactly this one and its condition opens with `min`, the asset of the ballot and `salt`. The vote weighs `min`. The tag is `escrowField(deal)`: one deal votes once.
+  - To give such a vote: `{ v: 0, ballot, to, deal, min, salt, sig }`, `sig` — by the key of `holder` over `"accord/vote-proxy/v1\n"` ‖ id ‖ `"\n"` ‖ to; it goes into `vote.cast` as `proxy`. The holder's own vote takes its place in the same way.
+- Deferred: a circle larger than 5000.
 
 ## Common facts (ADR 0112)
 One event may matter to many deals while the one who knows it is a party to none of them. Such a participant posts it on
@@ -872,9 +901,9 @@ how an implementation stores data, and it makes it possible to prove a single le
 | `["reserve", currency, did]` | `{ amount, until, by, at }` |
 | `["redemption", id]` | `{ holder, claim, issuer, currency, amount, at, paid_at }` |
 | `["escrow", id]` | open escrow: agreement, plan, payer, lock, facts, payouts, deposits, outcome, certificate |
-| `["stake", id]` | `{ id, party, beneficiary, amount, currency, purpose, at, state }` |
+| `["stake", id]` | `{ id, party, beneficiary, amount, currency, purpose, at, state, terms?, leaving?, accused?, taken?, last? }`: `leaving` — when it returns, `accused` — the open accusation with the votes, `taken` — how much has been taken in all, `last: { id, outcome, at }` — how the last accusation ended |
 | `["equivocation", "validator:height:round:step"]` | `{ validator, height, round, kind, at, by, slashed }` |
-| `["pescrow", id]` | shielded escrow: plan without amounts, role keys, facts, lines, deposits, outcomes, certificate, transaction allowance; `drawing: true` — a draw is due in the next block, `drawn` — the key it fell on |
+| `["pescrow", id]` | shielded escrow: plan without amounts, role keys, facts, lines, deposits, outcomes, certificate, transaction allowance; `drawing: true` — a draw is due in the next block, `drawn` — the key it fell on; `standing: { at, until, by? }` — a ruling waits; `appeal: { key, ruling, outcome }` |
 | `["audit_copy", transaction id]` | the audit copy (section 11) |
 | `["member", number]` | a leaf of the anonymous limit list |
 | `["members"]` | `{ root, roots }` — the valid roots of the list, sorted as hex strings |
@@ -888,7 +917,7 @@ how an implementation stores data, and it makes it possible to prove a single le
 | `["holding", issuing party#tag]` | `{ holder, hops, max, issuer, at }` |
 | `["doc_revoked", tag, who]` | the time a document was revoked (by the network's clock) |
 | `["pool"]` | `{ size, frontier, root, supply }` — the note tree |
-| `["ballot", id]` | a ballot: `{ organizer, title, options, opened_at, close_at, tally, nfs, closed, hidden?: { reveal_ms, reveal_until, sealed, left }, circle?: { root, size }, roll?: { root, size, n } }` |
+| `["ballot", id]` | a ballot: `{ organizer, title, options, opened_at, close_at, tally, nfs, closed, hidden?: { reveal_ms, reveal_until, sealed, left }, circle?: { root, size }, roll?: { root, size, n }, asset?, weights?, proxied? }` |
 | `["circle", id]` | the leaves of the voters of an open ballot for a circle |
 | `["tax"]` | the rates of tax in a deal `[{ currency, rates, owner, key_cm, key, treasury, by, at }]`; while there are no rates there is no leaf |
 | `["pool_root", root]` | `true` — a root the note tree has had |

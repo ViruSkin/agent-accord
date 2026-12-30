@@ -10,7 +10,7 @@ How a dispute under an agreement is resolved if the parties disagree.
   own rule. Without an arbiter a dispute is closed only by an amicable settlement (05, condition `agree`).
 - **Each party states its arbiters**: the performing parties in their quotes (`arbiters`, `arbiter_fee_cap`), the author of the offer in the terms
   (`arbiter_pool`, `arbiter_fee_cap`).
-- **An arbiter's quote** (profile `arbiter/v0`) is given to the author of the offer: `{ fee, total, tariff, deal_key, url }` (`total` is sealed). It is a promise to judge this
+- **An arbiter's quote** (profile `arbiter/v0`) is given to the author of the offer: `{ fee, total, tariff, deal_key, url, appeal? }` (`total` is sealed; `appeal` — §Appeal). It is a promise to judge this
   deal if the draw falls on it. An arbiter signs no agreements.
 - **The arbiter's fee follows its tariff, by brackets.** The fee in the quote is open: all parties see it
   in order to repeat the screening. So the tariff is not a percentage of the amount (that would reveal the amount
@@ -37,7 +37,7 @@ How a dispute under an agreement is resolved if the parties disagree.
   Nobody is eligible — the deal has no arbiter.
 - **The seat.** While nobody holds the role, its place in `terms.payment` is held by keys that every party can derive: the seed is
   SHA-256(`"accord/arbiter-seat/v0\n"` ‖ JCS([the SHA-256 of JCS of each whole quote in the lot, as `sha256:…`, ordered by the did of the arbiter])). `keys.arbiter` is the did of the seat, `pay_to.arbiter` is
-  its shielded address, `plan.draw` is `{ role: "arbiter", keys }` — the sorted `deal_key`s from the quotes in the lot. The seat's keys are known to all
+  its shielded address, `plan.draw` is `{ role: "arbiter", keys, appeal? }` — the sorted `deal_key`s from the quotes in the lot. The seat's keys are known to all
   parties, so they MUST NOT be accepted under anything; the network does not accept them (section 12).
 - **A party MUST refuse** an offer if the lot is not exactly the eligible arbiters, if the seat does not follow from their quotes, if a quote was not given
   to the author or had expired when the offer was made, if an arbiter in the lot is itself a party to the deal, or if one of them is not on the party's list.
@@ -84,12 +84,23 @@ How a dispute under an agreement is resolved if the parties disagree.
   (section 04 §Private terms): so it sees what all sides have signed. A party SHOULD show only what the dispute is about. The same goes for a capsule sealed for the arbiter that does not open.
 - **Why after the dispute.** The money is locked by then and the number is not known to the parties, so a deal cannot be made anew until a convenient
   arbiter comes up. A party SHOULD keep a list of several arbiters: a lot of one is no draw.
-- A ruling is final: a second ruling in the same case is NOT ALLOWED — the network rejects a second `ruling` fact
-  from the same role (`conflict`).
-- The network applies the ruling at the moment it is received, and the parties learn of it by subscription.
+- An arbiter rules once: the network rejects a second `ruling` fact from the same role (`conflict`), except the ruling on an appeal.
+- The network applies the ruling at the moment it is received or, if the deal has an appeal, when it is in force (§Appeal), and the parties learn of it by subscription.
 
 **The principal of a side** (section 04 §The principal acts, ADR 0152) MAY bring the dispute and give statements in its place: the arbiter MUST accept them if the agreement names them in `principals`.
 The same goes for whoever shows `acting` — the signature by the key of the role (section 04 §Acting by the key of the role, ADR 0154): a field of `arbiter.dispute`, `arbiter.evidence` and `arbiter.watch`.
+
+## Appeal (v0, ADR 0164)
+- **The terms.** An arbiter's quote MAY have `appeal: { ms, judge_ms }`: how long its ruling can be appealed (up to 30 days) and how long it takes at most to judge an appeal itself (up to 90 days). If **all** quotes of the lot
+  have it, there are at least two of them and the fee is above zero, the seat's `draw` MUST have `appeal` with the longest `ms` and the longest `judge_ms`; otherwise it MUST NOT.
+- **The wait.** After the ruling the deal stands still for `ms` (section 12 §Appeal). An arbiter SHOULD write the reason so that a side can decide in this time.
+- **To appeal** a side other than the arbiter puts the fee of the seat into the deal with `appeal: true`. The network draws another arbiter from the same lot, the sides find it and bring it the case with `arbiter.dispute`, as in a dispute. The arbiter
+  MUST check that the network has drawn it for the appeal. The case has `appeal: { ruling, until }`: the data of the first ruling and until when this one is possible. The amounts of the first ruling are hashes: a side MAY show them.
+- **The time for an answer** is given anew and MUST NOT exceed half of what is left until `until`. In a claim the new arbiter tells the respondent with `arbiter.claim` as the first one did; the respondent MUST check that the network has drawn the sender after an appeal,
+  and answers it anew. Either side of a claim may appeal.
+- **The end.** The second ruling takes the place of the first. If there is none before `until`, the first one stands and the fee of the appeal returns to whoever put it in. Otherwise that fee is the second arbiter's, whatever it has ruled. There is no third instance.
+- The first arbiter sees `appealed: true` in its case and does nothing more in it.
+- Whoever acts on a ruling outside the deal (a bond, a listing, a rating) MUST wait until it is in force.
 
 ## Claim after a deal is closed (v1, ADR 0138)
 A side of a closed deal says that the other one does not keep what outlives the deal: rules of return, a warranty. Profile `claim/v1`.
@@ -126,9 +137,6 @@ A side of a closed deal says that the other one does not keep what outlives the 
 - **The ruling** has `amounts.claimant`. If it is above zero, `forfeit` is `["respondent"]`; if it is more than what is secured, also `unpaid: ["respondent"]`. The arbiter SHOULD add the fee to the sum if the claim is justified, and SHOULD refuse a claim about what has already been ruled on when it is shown the earlier closure.
 - What the ruling means for reputation — section 07 §Lost claims.
 
-## Deferred
-- Appeal.
-
 ## Finding arbiters (ADR 0157)
 - An arbiter MAY publish `arbiter.listing` at indexers, one per currency, by the common schema `arbiters` (version 0): `{ name, about?, currency, brackets: [{ upto?, fee }], profiles?, languages?, country?, answer_hours? }`.
   `brackets` is its tariff, the last one without `upto`; `profiles` — the profiles it judges, absent — any.
@@ -139,15 +147,16 @@ A side of a closed deal says that the other one does not keep what outlives the 
 ## Accreditation of arbiters (v0)
 - An arbiter locks a **stake in favor of the accreditor** in the network (`stake.lock`, section 12) and gets
   a signed receipt: `{ v, ledger, id, party, beneficiary, amount, currency, purpose, at, state, sig }`,
-  signature `"accord/stake/v0\n"` ‖ JCS(without `sig`). Only the beneficiary can dispose of the stake (`stake.resolve`:
-  `release` | `slash`).
+  signature `"accord/stake/v0\n"` ‖ JCS(without `sig`). Without judges only the beneficiary can dispose of the stake (`stake.resolve`:
+  `release` | `slash`); with them — §Judging a stake.
+- What is required is told by the accreditor: `accreditor.stake {}` → `{ chain, arbiter_min_stake, verifier_min_stake, stake_terms }`. The stake MUST be locked on exactly `stake_terms` (`null` — without judges).
 - Application to the accreditor: `accreditor.apply { role: "arbiter", name, url, stake }`. The accreditor MUST
   check the receipt (a ledger it trusts, the applicant = `party`, itself = `beneficiary`,
   `state = locked`, the amount not below the minimum) and that this stake has not served another application: one stake —
   one application. On refusal the stake is returned.
 - Approval is an `accord.accreditation.arbiter` record in the accreditor's journal:
   `{ arbiter, valid_from, valid_until, url, name, stake }`. Revocation is an
-  `accord.accreditation.revoke` record; for bias or a violation the accreditor MAY slash the stake.
+  `accord.accreditation.revoke` record; for bias or a violation the stake MAY be taken (§Judging a stake).
 - **A party's list of arbiters** is everyone currently accredited by its trusted accreditors.
   The parties are subscribed to the accreditors' journals (section 03): a revoked arbiter drops out of the choice
   for everyone at the same moment, without polling. The arbiter's address is taken from the accreditor's journal.
@@ -156,6 +165,14 @@ A side of a closed deal says that the other one does not keep what outlives the 
   `accord.accreditation.arbiter.address { arbiter, url }` to its journal, at most once an hour (`limit`). The accreditation and the stake do not change.
 - The latest address in the journal — from an accreditation or such a record — is the one to use, for new deals and for disputes and claims in earlier ones, also when the accreditation
   has ended since. `arbiter_urls` of a deal are for when the journals do not know the arbiter or are out of reach. A record from anybody but a trusted accreditor MUST be ignored.
+
+## Judging a stake (ADR 0165)
+The same for an arbiter and for a verifier (section 09).
+- An accreditor SHOULD require a stake with judges (section 12 §Judged stake) and SHOULD name as judges courts, other accreditors or arbiters that do not depend on it. The judges are in the record of the accreditation (`stake.judges`, `deposit.judges`): whoever chooses which accreditors to trust sees them.
+- Whoever has suffered complains to the accreditor or to any of the judges, with the documents of the case; each of them MAY accuse. `to` MUST be whoever has suffered.
+- `reason` and `text` are public for ever: they MUST NOT have personal data; the documents go to the judges directly.
+- A ruling replaced on appeal is not a violation by itself.
+- When the stake is taken so that less than the minimum is left, or its return has been asked for, the accreditor MUST revoke the accreditation at once. It learns of it from the network, not by asking. In an urgent case it MAY revoke before the judges have decided.
 
 ## Insurer (v0)
 - The insurer is a separate role in the agreement (`insurer`). It takes on a party's risk for a premium. Its

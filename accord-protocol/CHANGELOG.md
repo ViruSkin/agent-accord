@@ -47,6 +47,9 @@
 - A court annuls a document: the document field `jurisdiction`, `court` of a member in the genesis, record `court.annulled` (spec 09 §Revocation, spec 11, ADR 0160).
 - **Breaking:** ballots (spec 12 §Secret ballot, ADR 0161, 0162): `hidden`, `voters` in `vote.open`, `commit` in `vote.cast`, the operation `vote.reveal`; the event `ballot` has `state` and `unrevealed`; the state has a leaf `circle`.
 - **Breaking:** one person — one entry (spec 12 §Roll of people, spec 07, 09, ADR 0163): `anchor_network`, the role `people`; votes, reviews and the free share of search are proven by the roll of people, a ballot for everybody by the roll at its opening.
+- **Breaking:** an appeal (spec 06, 12 §Appeal, ADR 0164): `appeal` in an arbiter's quote and in `plan.draw`, `appeal: true` in `shield.escrow.deposit`; the events `standing`, `appealed`, `stands`; `appealed` in the closure; `appeal` and `appealed` in `arbiter.case`.
+- **Breaking:** stakes under judges (spec 06, 09, 12 §Judged stake, ADR 0165): `terms` in `stake.lock`, the operations `stake.accuse`, `stake.answer`, `stake.vote`; the message `accreditor.stake`; `deposit` of an accreditation is a stake.
+- Votes given to somebody else and votes by securities (spec 12 §Secret ballot, ADR 0166): `proxy` in `vote.cast`, `asset` in `vote.open`.
 - One-time blind tokens (ADR 0114): spec 09 §One-time tokens.
 - hire/v0: a job board (ADR 0126) — anonymous candidate cards, invitations; record `jobs.rules`, messages `jobs.*`; the application field `card`. **Breaking:** schema `jobs` 0.2 —
   `requires` of a vacancy is a list `{ type, fields, match }`, a required `status`, new `employment` and `text`.
