@@ -28,7 +28,7 @@ export const CATEGORY_COLOR: Record<Category, string> = {
 export function describe(env: Envelope): string {
   const b = obj(env.body)
   switch (env.type) {
-    case 'verifier.apply': return `applies for a ${b.kind ?? ''} passport`
+    case 'verifier.apply': return `applies for a passport of ${b.kind === 'organization' ? 'an organization' : 'a ' + (b.kind ?? 'person')}`
     case 'verifier.application': return `passport application: ${b.status}`
     case 'accreditor.apply': return `applies for accreditation as ${b.role ?? 'verifier'}`
     case 'accreditor.application': return `accreditation: ${b.status}`
@@ -44,6 +44,13 @@ export function describe(env: Envelope): string {
     case 'indexer.schema_list': return 'index schemas'
     case 'indexer.watch': return 'asks the index to follow its journal'
     case 'verifier.watch': case 'accreditor.watch': return 'waits for the decision'
+    case 'storage.mirror': return 'asks to keep a copy of its catalog'
+    case 'storage.mirroring': return 'the copy is kept and stays up to date'
+    case 'storage.sealed': return 'leaves closed copies of private records'
+    case 'storage.sealed.stored': return 'closed copies are kept'
+    case 'audit.disclose': return 'asks for a share of the key under a warrant'
+    case 'audit.shares': return 'gives its share for this deal only'
+    case 'audit.tagkey': return env.body && obj(env.body).sealed ? 'gives the wallet its key for the copies' : 'a wallet asks for its key for the copies'
     case 'accord.log.get': return 'reads a journal'
     case 'accord.log.records': return `journal records: ${(b.records as unknown[] | undefined)?.length ?? 0}`
     case 'ledger.stake.receipt': return 'stake receipt'
@@ -87,5 +94,5 @@ export function describe(env: Envelope): string {
 export const ROLE_COLOR: Record<string, string> = {
   shop: '#ea580c', carrier: '#0891b2', buyer: '#2563eb', indexer: '#7c3aed', ledger: '#16a34a',
   arbiter: '#dc2626', insurer: '#ca8a04', accreditor: '#4f46e5', verifier: '#9333ea', issuer: '#059669',
-  device: '#db2777', person: '#2563eb', driver: '#0891b2', kitchen: '#ea580c', courier: '#0891b2', salon: '#c026d3', rental: '#65a30d', cinema: '#e11d48', workshop: '#b45309', parking: '#0369a1', hotel: '#0d9488', clinic: '#059669', 'health-insurer': '#ca8a04', post: '#0891b2', transport: '#0369a1', station: '#475569', contractor: '#b45309', media: '#7c3aed', landlord: '#0f766e', operator: '#0284c7', guide: '#0891b2', organizer: '#65a30d', dealer: '#b45309', lender: '#1d4ed8', exchanger: '#0f766e', venue: '#7c3aed', employer: '#c2410c', enterprise: '#334155', supplier: '#0369a1', school: '#a16207', pharmacy: '#16a34a', utility: '#ca8a04', office: '#475569',
+  device: '#db2777', person: '#2563eb', driver: '#0891b2', kitchen: '#ea580c', courier: '#0891b2', salon: '#c026d3', rental: '#65a30d', cinema: '#e11d48', workshop: '#b45309', parking: '#0369a1', hotel: '#0d9488', clinic: '#059669', 'health-insurer': '#ca8a04', post: '#0891b2', transport: '#0369a1', station: '#475569', contractor: '#b45309', media: '#7c3aed', landlord: '#0f766e', operator: '#0284c7', guide: '#0891b2', organizer: '#65a30d', dealer: '#b45309', lender: '#1d4ed8', exchanger: '#0f766e', venue: '#7c3aed', auditor: '#475569', storage: '#0e7490', gateway: '#be185d', employer: '#c2410c', purse: '#db2777', enterprise: '#334155', supplier: '#0369a1', school: '#a16207', pharmacy: '#16a34a', utility: '#ca8a04', office: '#475569',
 }

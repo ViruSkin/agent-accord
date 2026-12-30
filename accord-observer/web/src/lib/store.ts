@@ -86,6 +86,8 @@ export class WorldStore {
   /** Sums of the lines: only the sides open them, each for itself. */
   private sums = new Map<string, { cap: number; currency: string }>()
   records: (SignedRecord & { at: string })[] = []
+  /** What each participant has sent ('>type'), received ('<type') and written in its journal ('+type'), times. */
+  tally = new Map<Did, Record<string, number>>()
   private recSeen = new Set<string>()
   version = 0
   /** Called when the goods in an offer are sealed: the screen opens them through the hub and passes them to unsealOrder. */
@@ -94,6 +96,9 @@ export class WorldStore {
 
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn) } }
   getVersion = () => this.version
+  private count(did: Did, k: string) { let t = this.tally.get(did); if (!t) this.tally.set(did, t = {}); t[k] = (t[k] ?? 0) + 1 }
+  /** The hub remembers more than the messages it has given: take its numbers. */
+  setTally(t: Record<Did, Record<string, number>>) { for (const [d, x] of Object.entries(t)) this.tally.set(d as Did, { ...x }) }
   notify() { this.version++; for (const fn of this.listeners) fn() }
 
   setRegistry(r: Registry) {
@@ -103,7 +108,7 @@ export class WorldStore {
   }
   reset() {
     this.msgs.clear(); this.msgList = []; this.orders.clear(); this.orderAlias.clear(); this.orderList = []
-    this.trails.clear(); this.balances.clear(); this.bank.clear(); this.listings.clear(); this.devices.clear(); this.blocks = []; this.chainDeals.clear(); this.sums.clear(); this.records = []; this.recSeen.clear()
+    this.trails.clear(); this.balances.clear(); this.bank.clear(); this.listings.clear(); this.devices.clear(); this.blocks = []; this.chainDeals.clear(); this.sums.clear(); this.records = []; this.recSeen.clear(); this.tally.clear()
   }
   name(did: Did | null | undefined) { return did ? this.byDid.get(did)?.name ?? did.slice(did.lastIndexOf(':') + 1).slice(0, 8) + '…' : '—' }
   role(did: Did | null | undefined) { return did ? this.byDid.get(did)?.role ?? '' : '' }
@@ -142,6 +147,7 @@ export class WorldStore {
     const m: Msg = { key: env.id, seq: e.seq, at: e.at, env, channel: e.channel, seenBy: [e.seen_by], seqBy: { [e.seen_by]: e.seq } }
     this.msgs.set(env.id, m)
     this.msgList.push(m)
+    this.count(env.from, '>' + env.type); this.count(env.to, '<' + env.type)
     this.message(m, e)
     this.prune()
   }
@@ -156,6 +162,7 @@ export class WorldStore {
     const k = r.author + '#' + r.seq
     if (this.recSeen.has(k)) return
     this.recSeen.add(k)
+    this.count(r.author, '+' + r.type)
     this.records.push({ ...r, at })
     const b = obj(r.body)
     if (r.type === 'commerce.listing' && typeof b.product_code === 'string') {

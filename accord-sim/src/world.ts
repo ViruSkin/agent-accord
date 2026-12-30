@@ -25,6 +25,8 @@ import type { WorldSpec, ShopSpec, CarrierSpec, BuyerSpec } from './spec.ts';
 const REPO = (name: string) => new URL(`../../${name}/`, import.meta.url).pathname;
 import { startHousehold, type Household } from './household.ts';
 import { SPHERES } from './spheres/index.ts';
+import { startAuthorities } from './authorities.ts';
+import { Storage } from '../../accord-storage/src/index.ts';
 import { readJson, type Registry, type Site, type Sphere, FOREIGN, SHARES } from './spheres/site.ts';
 
 type Stoppable = { stop(force?: boolean): void; port: number | undefined };
@@ -33,7 +35,7 @@ const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 type Geo = { lat_e6: number; lon_e6: number };
 /** What a participant shows about itself on the observer's screen (storefront, address, carrier card). */
 export type Profile = Record<string, Json>;
-export interface Participant { id: string; role: string; name: string; did: Did; url: string; places?: { name: string; geo: Geo; kind: string }[]; zone?: { center: Geo; radius_m: number }; profile?: Profile }
+export interface Participant { id: string; role: string; name: string; did: Did; url: string; /** Who has checked the documents. */ passport?: Did; places?: { name: string; geo: Geo; kind: string }[]; zone?: { center: Geo; radius_m: number }; profile?: Profile }
 export interface SimOrg extends Participant { node: Node }
 export interface SimBuyer { id: string; spec: BuyerSpec; agent: Agent; arbiters: ArbiterChoice;
   /** Events of the buyer's deals — immediately, by subscription to the Accord network. */
@@ -109,9 +111,11 @@ export async function startSimWorld(spec: WorldSpec, o: {
   // money: the Accord network — our own validator, an issuer of the world's currency with an attested reserve
   const [validator, chainAccreditor, chainId, issuerKeys, reserveVerifier, depositoryKeys] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
   const YEAR = 365 * 86_400_000, t0 = Date.now();
+  // the authorities come up before the genesis: their addresses are in it, wallets take the keys for the copies from them
+  const authorities = await startAuthorities(d('authorities'), s => { stops.push(s); return url(s); });
   const genesis = bindGenesis({ v: 0, chain: 'accord-sim', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
     accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: depositoryKeys.did, roles: ['depository'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier', 'reserve'], until: t0 + YEAR }, { subject: verifier.did, roles: ['verifier'], until: t0 + YEAR }],
-    params: DEFAULT_PARAMS });
+    params: DEFAULT_PARAMS, audit: authorities.audit([cur, FOREIGN, ...SHARES]) });
   const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
   const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
   const trustedChains = [{ chain: chainId.did, validators: [validator.did] }];
@@ -137,6 +141,11 @@ export async function startSimWorld(spec: WorldSpec, o: {
   add({ id: 'chain', role: 'ledger', name: 'Accord network', did: chain.did, url: chain.url });
   add({ id: 'depository', role: 'issuer', name: 'Shares Depository', did: depository.did, url: chain.url });
   add({ id: 'bank', role: 'issuer', name: 'Andaman Bank', did: issuer.did, url: bankRef.url });
+
+  const audits = authorities.start(chainNode, add, () => introduce());
+  // a storage: it serves the journals of others while they are offline
+  const storage = Storage.init(d('storage'), { owners: 'any' }), storageS = storage.serve({ port: 0 }); stops.push(storageS);
+  add({ id: 'storage', role: 'storage', name: 'Island Data Storage', did: storage.did, url: url(storageS) }, storage.keys);
 
   // tap for the observer: the network uses its own connection, bypassing envelopes, so the world itself relays what each
   // participant sees: events of its deals and its balance (only for the demo screen, outside the protocol)
@@ -218,7 +227,8 @@ export async function startSimWorld(spec: WorldSpec, o: {
     await dec;
     await fund(joined(node.did, await node.connectChain(chain)), 50_000_000);    // ฿500,000 for deposits; deals arrive immediately, by subscription
     const p = { id, role, name, did: node.did, url: url(server), node };
-    add({ id, role, name, did: node.did, url: url(server), ...where }, node.keys);
+    await node.useStorage(storage.did, url(storageS));
+    add({ id, role, name, did: node.did, url: url(server), passport: verifier.did, ...where }, node.keys);
     return p;
   }
   const insurance: InsuranceChoice | null = o.insurance === false ? null : { insurer: insurer.did, url: url(insS), premium_cap: { bp: 300, max: 500_000 }, min_goods: 500_000 };   // we insure orders from ฿5,000
@@ -275,7 +285,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
     agent.setBankAccount(bankRef);
     const feed = await arbiterFeed(agent.keys);
     buyers.push({ id: b.id, spec: b, agent, arbiters: { get trusted() { return feed.arbiters(); } }, onDeals: fn => agent.onDeals(fn, { replay: true }) });
-    add({ id: b.id, role: 'buyer', name: b.name, did: agent.did, url: '', places: [{ name: `${b.address.house} ${b.address.street}`, geo: b.zone, kind: 'home' }], profile: { area: b.district, address: b.address_line, phone: b.address.phone } }, agent.keys);
+    add({ id: b.id, role: 'buyer', name: b.name, did: agent.did, url: '', passport: verifier.did, places: [{ name: `${b.address.house} ${b.address.street}`, geo: b.zone, kind: 'home' }], profile: { area: b.district, address: b.address_line, phone: b.address.phone } }, agent.keys);
   }
   log(`buyers: ${buyers.length}`);
   const accepted: Did[] = [];
@@ -290,7 +300,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
   const cash = async (p: Party, units: Record<string, number> = {}) => { for (const [unit, n] of Object.entries(units)) { await mint(p.address, n, unit); await p.wallet.waitBalance(unit, n); } };
   const site: Site = { prices: new Map(),
     dir: o.dir, currency: cur, chain, trustedChains, accreditor: { did: accreditor.did, url: url(as) }, arbiters: { get trusted() { return sharedFeed.arbiters(); } }, accepted, feed: powerFeed,
-    notary: { v: verifier, url: url(vs) }, add, onStop: fn => { siteStops.push(fn); },
+    notary: { v: verifier, url: url(vs) }, add, introduce: () => introduce(), who: k => participants.find(p => p.did.startsWith(`did:accord:${k}`))?.name, onStop: fn => { siteStops.push(fn); },
     async registry(id, name, policy, kinds) {
       const v = await Verifier.init(d(id), policy), s = verServe(v, 0); stops.push(s);
       await v.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name, kinds, url: url(s), contact: `claims@${id}.example` });
@@ -325,7 +335,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
       await passport(node, m.from, m.claims, m.kind ?? 'organization');
       await fund(joined(node.did, await node.connectChain(chain)), m.funds ?? 5_000_000);
       await cash(node.party!, m.cash);
-      add({ id: m.id, role: m.role, name: m.name, did: node.did, url: url(s), ...m.where }, node.keys);
+      add({ id: m.id, role: m.role, name: m.name, did: node.did, url: url(s), passport: m.from.v.did, ...m.where }, node.keys);
       return { node, did: node.did, url: url(s) };
     },
     async person(p) {
@@ -338,7 +348,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
       agent.setBankAccount(bankRef);
       await cash(agent.party!, p.cash);
       siteStops.push(() => agent.close());
-      add({ id: p.id, role: 'person', name: p.name, did: agent.did, url: '', profile: { area: p.area, address: `${p.area}, Phuket` } }, agent.keys);
+      add({ id: p.id, role: 'person', name: p.name, did: agent.did, url: '', passport: p.from.v.did, profile: { area: p.area, address: `${p.area}, Phuket` } }, agent.keys);
       return agent;
     },
   };
@@ -350,7 +360,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
     await dec;
   }
   // for the observer: who is who and where (keys only if opening sealed content is allowed)
-  const introduce = () => tapConn?.send({ type: 'registry', registry: { world: { name: spec.city.name, center: spec.city.center, currency: spec.currency },
+  const introduce = () => void tapConn?.send({ type: 'registry', registry: { world: { name: spec.city.name, center: spec.city.center, currency: spec.currency },
     participants: participants.map(p => ({ ...p, ...(o.reveal !== false && secrets.has(p.did) ? { secret: toB64u(secrets.get(p.did)!.secretKey), next: secrets.get(p.did)!.keyset.next } : {}) })) } });
   // the spheres do not depend on each other: they are set up at the same time, or one by one in a world that already lives
   const spheres: Sphere[] = [], names = o.spheres ?? Object.keys(SPHERES);
@@ -363,8 +373,9 @@ export async function startSimWorld(spec: WorldSpec, o: {
       await settle(name).catch(e => { if (!stopped) console.error(`sphere ${name} has not started: ${(e as Error).message}`); });
       if (!stopped) introduce();
     }
+    if (!stopped && names.length) spheres.push(audits);
   })();
-  else await Promise.all(names.map(settle));
+  else { await Promise.all(names.map(settle)); if (names.length) spheres.push(audits); }
   introduce();
 
   return {

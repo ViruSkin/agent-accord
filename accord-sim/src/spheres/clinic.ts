@@ -28,7 +28,7 @@ export const clinic: StartSphere = async s => {
   await place.node.fetchSchemas(ix.did, ix.url);
   await desk.publish(ix.did);
   await place.node.register(ix.did, data.disclose);
-  const ins = await s.member({ id: 'health-insurer', role: 'health-insurer', name: 'Lotus Health Insurance', from: s.notary, claims: { legal_name: 'Lotus Health Insurance' }, where: { profile: { description: 'Pays its share of a visit by the policy' } },
+  const ins = await s.member({ id: 'health-insurer', role: 'insurer', name: 'Lotus Health Insurance', from: s.notary, claims: { legal_name: 'Lotus Health Insurance' }, where: { profile: { description: 'Pays its share of a visit by the policy' } },
     serve: n => { insurer = new HealthInsurer(n, { view: s.feed.view, clinics, chains: [s.chain.did] }); return { behavior: insurer.behavior(), extra: insurer.handlers() }; } });
   insurers.push(ins.did);
   const doctors = new Map<string, Doctor>();
