@@ -30,8 +30,9 @@ import { hire } from './hire.ts';
 import { pharmacy } from './pharmacy.ts';
 import { house } from './house.ts';
 import { family } from './family.ts';
+import { news } from './news.ts';
 
-export const SPHERES: Record<string, StartSphere> = { taxi, food, appointment, rental, tickets, stay, clinic, parcel, travel, works, transit, media, utility, board, lease, telecom, gov, tours, fund, property, credit, exchange, stocks, payroll, benefits, supply, hire, pharmacy, house, family };
+export const SPHERES: Record<string, StartSphere> = { taxi, food, appointment, rental, tickets, stay, clinic, parcel, travel, works, transit, media, utility, board, lease, telecom, gov, tours, fund, property, credit, exchange, stocks, payroll, benefits, supply, hire, pharmacy, house, family, news };
 
 /** One story at a time, the spheres in turn: the load on the computer does not depend on how many spheres there are. */
 export class SpheresLife {
