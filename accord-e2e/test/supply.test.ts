@@ -201,6 +201,7 @@ test('a delivery service brings a batch: the buyer signs for the parcel, and tha
   (p as unknown as { received: () => Promise<never> }).received = async () => { throw new AccordError('forbidden', 'nothing came'); };
   const two = await send(1);
   await seen(me.party!, () => !!me.party!.deal(two)?.facts.some(f => f.event === 'disputed' && f.role === 'supplier'));
+  delete (p as unknown as { received?: unknown }).received;                                  // the next tests have an honest buyer again
 }, 110_000);
 
 test('the buyer collects: its own delivery service takes the batch at the supplier\'s, and that delivers it; the way is paid by the buyer', async () => {
