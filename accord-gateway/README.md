@@ -123,10 +123,11 @@ Older clients (2025) also work.
     `purchase.for_you`. The person can return it or complain by themselves. What a common device has bought from a joint purse is seen by all
     its members (ADR 0150), also in `accord_purses`. While the order is open, the person can cancel it, confirm it or open a
     dispute themselves (ADR 0152): `accord_report`, `commerce_dispute`; so can a member of the purse who could have paid this sum alone (ADR 0154);
+  - `accord_appeal` — appeal an arbiter's ruling while the money waits (ADR 0164), or give the person's side after the other one has appealed; the person confirms it and the fee;
   - `accord_show_arbiter` — in a dispute, show the arbiter sealed parts of the deal by their names (ADR 0155); the person confirms which;
   - `accord_claims_received`, `accord_claim_answer` — claims against the person (ADR 0141): events `claim.received` and `claim.reminder`, open ones are also on the
     person's page; the person confirms the answer and the deposit;
-  - secret ballot (ADR 0100): `accord_ballot_open`, `accord_ballot`, `accord_vote` — the person confirms opening and voting;
+  - secret ballot (ADR 0100): `accord_ballot_open`, `accord_ballot`, `accord_vote` — the person confirms opening and voting; a vote given to somebody else or for somebody (ADR 0166): `accord_vote_key`, `accord_vote_give`, `accord_vote_for`; `units` — votes by securities;
   - `accord_spheres`, `accord_open_sphere`, `accord_call` — spheres (below).
 - **Spheres on demand.** The gateway core knows nothing about spheres: each sphere is a `Sphere` from `examples/` (a name, one
   line on "what it can do", indexer schemas, tools). At first the AI gets only the core (30 tools with AP2, powers of attorney and voting instead of 53 —
