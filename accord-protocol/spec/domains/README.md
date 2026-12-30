@@ -36,4 +36,5 @@ Each sphere is a folder `<name>/` with a description of the profile according to
 | [payroll](payroll/README.md) | Wages: the pay is locked at the start of the period, a part in shares, leave, notice and severance | draft v0, implemented |
 | [benefits](benefits/README.md) | State payments by a document, in money or in shares | draft v0, implemented |
 | [appointment](appointment/README.md) | Booking a master: free times, a no-show fee, a move, a replaced master | draft v0, implemented |
+| [credit](credit/README.md) | Secured credit: disbursement, installments by schedule, the collateral goes by the network plan | draft v0, implemented |
 | [search-pass](search-pass/README.md) | A search subscription at an indexer: payment for a period, unlinkable (a common core profile) | draft v0, implemented |

@@ -401,6 +401,11 @@
         "deals": 3,
         "rating": 3
       }
+    },
+    "claims": {
+      "ruled": 0,
+      "lost": 0,
+      "unpaid": 0
     }
   }
 }

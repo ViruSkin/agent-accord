@@ -11,7 +11,7 @@ the winner of a place gets a contract, each batch under it is a deal of its own.
 | `arbiter` | drawn from the common ones; required | |
 
 ## Tender
-Record `supply.tender` at a tender board (`accord-indexer/examples/supply-indexer`): `{ code, title, description, category, delivery?, place?, quantity, unit, closes_at, max_price, public, require, lot }`,
+A tender board (`accord-indexer/examples/supply-indexer`) also has `supply.supplier { name, categories, description }`. Record `supply.tender`: `{ code, title, description, category, delivery?, place?, quantity, unit, closes_at, max_price, public, require, lot }`,
 `lot` — the whole lot of the auction as JSON text. A supplier MUST NOT bid when the lot in the organizer's quote is not the one published, or breaks a rule below.
 - A bid is the price of `per` units. `reverse` is required.
 - `about`: `{ v: 0, title, description, category, unit, quantity, per, shares, batches, late, accept_ms, sample_ms?, guarantee, require, criteria?, delivery?, place?, for?, public?, standstill_ms?,
@@ -44,6 +44,11 @@ All optional and announced in the lot (ADR 0168).
 - **`subcontract: true`**: the subcontractor signs `{ contract, supplier, part, evidence, by }` (`supply.consent`), its passport is sealed for the buyer; the supplier passes it on by `supply.subcontract { contract, consent }`. The buyer checks `require` and submits
   the fact `subcontractor { about }`; after that an act may have `by`. Without this rule an act with `by` MUST NOT be accepted.
 - **`buyers: [{ did, share, sig }]`** (2–16, percent, 100 in all; the first is the organizer): each signs the lot without the signatures. Each buyer asks the organizer `supply.winner { lot, slot }` → `{ result, bid }`, checks the result and concludes its own contract; its quantity is by its share.
+
+## Tender control
+An enterprise that pays from a joint purse MAY give the vote for sums above its threshold to a control agent (`accord-agent/examples/enterprise/tender-control.ts`). Before the money is asked for, the buyer sends it `supply.control { lot, result, bid, contract }`:
+the signed result and the two agreements. It votes only if it has seen this very lot on a board at the time of the announcement, the tender was open long enough, the supplier has won it and the sum is not above the price of the bid. This is between the members of the purse:
+the supplier does not notice it.
 
 ## Public procurement
 `public: true` in `about` and `open: true` in the lot, always together.

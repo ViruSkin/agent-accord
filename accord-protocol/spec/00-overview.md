@@ -7,8 +7,8 @@
 - **Node** — an organization's program: keeps the journal, answers requests, signs.
 - **Indexer** — collects copies of public records, answers searches. Not a source of truth.
 - **Verifier** — checks participants and issues passports (person / organization).
-- **Accreditor** — maintains the registry of verifiers, holds their stakes.
-- **Arbiter** — a participant named in the agreement in advance to resolve disputes.
+- **Accreditor** — maintains the registry of verifiers and arbiters; stakes in its favour are locked in the network (09, 12).
+- **Arbiter** — resolves disputes: the agreement names those all parties accept, the network draws one of them when a dispute opens (06).
 - **Issuer** — a bank that issues a network currency one to one with the national currency against an attested reserve
   (12).
 - **Validator** — an accredited organization that confirms blocks of the Accord Network (12).
