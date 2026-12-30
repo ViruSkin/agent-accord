@@ -1,6 +1,6 @@
 // One person — one vote about a participant (spec 07 §Person's vote, ADR 0057, 0060). The review carries a tag nf with
-// a person circuit proof: "my passport is in the network's list" (the same list as for the anonymous limit, spec 12),
-// nf = H(secret, participant's scope). There is no number — one passport gives exactly one tag about a given participant; tags about different
+// a person circuit proof: "I am on the network's roll of people" (one leaf for a person however many passports, spec 12, ADR 0163),
+// nf = H(secret, participant's scope). There is no number — one person gives exactly one tag about a given participant; tags about different
 // participants cannot be linked to each other or to a person. The list root is confirmed by a proof of a state leaf.
 import { sha256 } from '@noble/hashes/sha2.js';
 import { canonicalBytes, utf8, type Did, type Json } from 'accord-core';
@@ -22,12 +22,12 @@ export function reviewEpoch(subject: Did): number {
 export const reviewPersonMessage = (o: { agreement: string; subject: Did; role: string; by: string }) =>
   hex(fieldOf(canonicalBytes({ v: 2, kind: 'review-person', agreement: o.agreement, subject: o.subject, role: o.role, by: o.by } as Json)));
 
-/** Whether the root in the proof is of the network's list of passports, confirmed by the validators. null — yes. */
+/** Whether the root in the proof is of the network's roll of people, confirmed by the validators. null — yes. */
 export function membersError(p: ReviewPerson, validators: Did[]): string | null {
   const m = p.members;
   if (typeof m.block?.chain !== 'string' || blockId(m.block) !== m.commit?.block || m.commit.height !== m.block.height || !commitOk(m.commit, validators, m.block.chain))
     return 'the participant list is not confirmed by validators';
-  if (JSON.stringify(m.proof?.key) !== JSON.stringify(['members']) || !verifyStateProof(m.block.state, m.proof)) return 'the list proof does not match the state root';
+  if (JSON.stringify(m.proof?.key) !== JSON.stringify(['people']) || !verifyStateProof(m.block.state, m.proof)) return 'the list proof does not match the state root';
   const v = m.proof.value as { root?: string; roots?: string[] } | null;
   return v && (v.root === p.inputs.root || v.roots?.includes(p.inputs.root)) ? null : 'the root is not from the network\'s participant list';
 }

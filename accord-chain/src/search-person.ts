@@ -1,5 +1,5 @@
-// The free share of search goes to a person, not to a key (spec 03 §Search subscription, ADR 0118): "my passport is in the network's list",
-// with a tag in the scope of this indexer and this hour. One passport gives one tag an hour; the indexer learns neither whose it is
+// The free share of search goes to a person, not to a key (spec 03 §Search subscription, ADR 0118): "I am on the network's roll of people",
+// with a tag in the scope of this indexer and this hour. One person gives one tag an hour; the indexer learns neither whose it is
 // nor that two hours or two indexers were visited by the same person. The proof is bound to the one-time key that will search.
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8, type Did } from 'accord-core';

@@ -35,7 +35,14 @@ export interface Ballot { organizer: Did; title: string; options: string[]; open
   /** Votes hidden until close_at (ADR 0161): then they are revealed for reveal_ms. reveal_until — set when the revealing has begun; sealed — tag → commitment not revealed yet, left — how many. */
   hidden?: { reveal_ms: number; reveal_until: number | null; sealed: Record<string, string>; left: number };
   /** Only these passports vote (ADR 0162): the root of the tree over their leaves and how many they are. The leaves themselves are in circles while the ballot is open. */
-  circle?: { root: string; size: number } }
+  circle?: { root: string; size: number };
+  /** Everybody votes (ADR 0163): the roll of people as it was when the ballot was opened. n — its version: from it anybody can put the roll together again. */
+  roll?: { root: string; size: number; n: number } }
+/** The claim a passport tells a network with which person it is about: a reputation anchor of this sphere (ADR 0163). */
+export const PERSON_CLAIM = 'anchor_network';
+const PERSON_ANCHOR_RE = /^anchor:network:[0-9a-f]{128}$/;
+/** How long a person's secret stays: after a change the new one counts only when this time since the former one is over. */
+export const PERSON_CHANGE_MS = 30 * 86_400_000;
 /** A circle of voters: fewer than 3 would show who voted how; more would make the opening too heavy for a block. */
 export const MIN_CIRCLE = 3, MAX_CIRCLE = 5000;
 /** The longest time to reveal hidden votes. */
@@ -272,7 +279,13 @@ export interface State {
    */
   successions?: Record<string, { issuer: Did; successor: Did; currency: string; amount: number; by: Did; at: number; done_at: number | null }>;
   /** Passports enrolled in the list (one passport — one leaf): the leaf number and the passport's expiry. */
-  enrolled: Record<string, { index: number; expires: number }>;
+  enrolled: Record<string, { index: number; expires: number; /** the person on the roll */ person?: string }>;
+  /** The roll of people (ADR 0163): a tree of leaves H(H(secret), 0), one for a person however many passports they have. n grows with every change. */
+  people?: { leaves: string[]; root: string; roots: Record<string, number>; n: number };
+  /** The person's anchor → the passport they are on the roll by (null — it is no longer valid), the hash of the secret, since when it counts, the leaf (null — not on the roll now). */
+  persons?: Record<string, { key: string | null; hash: string; since: number; index: number | null }>;
+  /** Leaves that left the roll while a ballot for everybody was open: number → the leaf and the version of the roll without it. */
+  roll_gone?: Record<string, { leaf: string; n: number }>;
   /** Operation tags by minute: a repeat means the limit is exceeded. */
   rate: Record<string, Record<string, true>>;
   /** Uses of holder documents (ADR 0014): tag → when and by whom it was used. The network knows neither the document nor the holder. */
@@ -345,6 +358,12 @@ export function keyHistoryOf(s: Pick<State, 'key_rotations'>, did: Did): KeyTime
   return { ids: t.map(r => r.id), supersededAt: n => t[n]?.time ?? null, leaked: n => t[n]?.leaked ?? false };
 }
 
+/** The leaves of the roll of people, now or in a former version while a ballot with it is open. */
+export function rollAt(s: Pick<State, 'people' | 'roll_gone'>, was?: { size: number; n: number }): string[] {
+  const now = s.people?.leaves ?? [];
+  return was ? now.slice(0, was.size).map((x, i) => { const g = s.roll_gone?.[String(i)]; return g && g.n > was.n ? g.leaf : x; }) : [...now];
+}
+
 export const hasRole = (s: State, did: string, role: string, at = s.time): boolean => {
   const a = s.accreditations[did];
   return !!a && a.until > at && a.roles.includes(role);
@@ -387,6 +406,25 @@ export class Machine {
     if (index === m.leaves.length) m.leaves.push(leaf); else m.leaves[index] = leaf;
     m.root = hex(t.root);
     keepMemberTree(this.raw, t);
+  }
+  /** Write a leaf of the roll of people. Former roots stay valid for this minute and the next one unless somebody has left. */
+  private setPerson(index: number, leaf: string) {
+    this.s.people ??= { leaves: [], root: hex(ZEROS[DEPTH]!), roots: {}, n: 0 };
+    const p = this.s.people, ep = Math.floor(this.time / EPOCH_MS), left = leaf === hex(0n);
+    p.n++;
+    if (left && Object.values(this.s.ballots ?? {}).some(b => b.roll && !b.closed)) (this.s.roll_gone ??= {})[String(index)] = { leaf: p.leaves[index]!, n: p.n };
+    const t = memberTreeOf(this.raw, p, 'people').set(index, unhex(leaf)), was = p.root;
+    if (index === p.leaves.length) p.leaves.push(leaf); else p.leaves[index] = leaf;
+    p.root = hex(t.root);
+    if (left) p.roots = { [p.root]: ep }; else { p.roots[was] = ep; p.roots[p.root] = ep; }
+    keepMemberTree(this.raw, t, 'people');
+  }
+  /** Put a person on the roll when their secret counts; a passport that is no longer valid does not. */
+  private seatPerson(anchor: string) {
+    const p = this.s.persons![anchor]!;
+    if (p.index !== null || p.key === null || p.since > this.time || !hasRole(this.s, p.key.slice(0, p.key.indexOf('#')), 'people', this.time)) return;
+    p.index = this.s.people?.leaves.length ?? 0;
+    this.setPerson(p.index, hex(memberLeaf(unhex(p.hash), 0)));
   }
 
   private emit(e: ChainEvent) { this.events.push(e); }
@@ -507,6 +545,8 @@ export class Machine {
     const en = this.s.enrolled[key];
     const m = this.s.members;
     if (!en || m.leaves[en.index] === hex(0n)) return;
+    const p = en.person === undefined ? undefined : this.s.persons?.[en.person];
+    if (p && p.key === key) { if (p.index !== null) this.setPerson(p.index, hex(0n)); p.index = null; p.key = null; }
     this.setMember(en.index, hex(0n));
     m.roots = { [m.root]: Math.floor(this.time / EPOCH_MS) };
     this.emit({ kind: 'member', index: en.index, leaf: hex(0n), to: [], all: true });
@@ -550,10 +590,14 @@ export class Machine {
     for (const k of Object.keys(this.s.rate)) if (Number(k) < epoch - 1) delete this.s.rate[k];
     // list roots that stopped being current before the previous minute are forgotten: proofs are accepted only for this minute and the previous one
     const mm = this.s.members;
-    for (const [r, e] of Object.entries(mm.roots)) if (r !== mm.root && e < epoch - 1) delete mm.roots[r];
+    for (const l of [mm, this.s.people]) if (l) for (const [r, e] of Object.entries(l.roots)) if (r !== l.root && e < epoch - 1) delete l.roots[r];
     // expired passports leave the anonymous list by the block time
     // and so do passports of a verifier that is no longer accredited (the key is "verifier#id")
     for (const [key, en] of Object.entries(this.s.enrolled)) if (en.expires <= this.time || !hasRole(this.s, key.slice(0, key.indexOf('#')), 'verifier', this.time)) this.dropMember(key);
+    for (const [a, p] of Object.entries(this.s.persons ?? {})) {
+      if (p.index !== null && p.key !== null && !hasRole(this.s, p.key.slice(0, p.key.indexOf('#')), 'people', this.time)) { this.setPerson(p.index, hex(0n)); p.index = null; }
+      this.seatPerson(a);
+    }
     for (const e of Object.values(this.s.escrows)) if (e.state === 'locked') this.evaluate(e);
     this.decideGroups();
     // a motion that has not gathered enough by its deadline is rejected
@@ -641,8 +685,8 @@ export class Machine {
     if (typeof b.proof !== 'string' || !p || !isFieldHex(p.root) || !isFieldHex(p.nf) || !isFieldHex(p.msg)) return new TxError('bad_request', '{ proof, inputs: { root, scope, nf, msg } }');
     if (p.scope !== voteScope(b.ballot as string) || p.msg !== (bl.hidden ? hiddenVoteMessage(b.ballot as string, b.commit as string) : voteMessage(b.ballot as string, b.choice as number))) return new TxError('bad_request', 'the tag is not for this ballot or not for this choice');
     if (bl.circle) { if (p.root !== bl.circle.root) return new TxError('forbidden', 'only the circle of this ballot votes in it'); }
-    else if (p.root !== this.s.members.root && this.s.members.roots[p.root] === undefined) return new TxError('bad_request', 'the passport list is out of date');
-    if (bl.nfs[p.nf]) return new TxError('conflict', 'this passport has already voted');
+    else if (p.root !== bl.roll!.root) return new TxError('forbidden', 'only the people who were on the network\'s roll when the ballot was opened vote in it');
+    if (bl.nfs[p.nf]) return new TxError('conflict', 'this person has already voted');
     return this.proofOk(id) ? null : new TxError('bad_proof', 'the proof does not verify');
   }
 
@@ -665,6 +709,11 @@ export class Machine {
     bl.closed = true;
     if (bl.hidden) bl.hidden.sealed = {};       // left stays: how many votes were never revealed
     if (this.s.circles?.[id]) delete this.s.circles[id];
+    // what left the roll is kept only for the ballots opened before that
+    if (this.s.roll_gone) {
+      const open = Object.values(this.s.ballots ?? {}).filter(b => b.roll && !b.closed).map(b => b.roll!.n), first = Math.min(...open);
+      for (const [i, g] of Object.entries(this.s.roll_gone)) if (g.n <= first || !open.length) delete this.s.roll_gone[i];
+    }
     this.tellBallot(id, bl, 'closed');
   }
 
@@ -742,19 +791,19 @@ export class Machine {
         let circle: Ballot['circle'];
         if (b.voters !== undefined) {
           const vs = b.voters as string[];
-          if (!Array.isArray(vs) || vs.length < MIN_CIRCLE || vs.length > MAX_CIRCLE || new Set(vs).size !== vs.length || !vs.every(isFieldHex)) fail('bad_request', `voters: ${MIN_CIRCLE}…${MAX_CIRCLE} different leaves of the network's list`);
+          if (!Array.isArray(vs) || vs.length < MIN_CIRCLE || vs.length > MAX_CIRCLE || new Set(vs).size !== vs.length || !vs.every(isFieldHex)) fail('bad_request', `voters: ${MIN_CIRCLE}…${MAX_CIRCLE} different leaves of the network's roll of people`);
           // a leaf that is not in the list would be a vote without a passport
-          const known = new Set(this.raw.members.leaves);
-          if (!vs.every(x => x !== hex(0n) && known.has(x))) fail('forbidden', 'voters: a leaf is not in the network\'s list of passports');
+          const known = new Set(this.raw.people?.leaves);
+          if (!vs.every(x => x !== hex(0n) && known.has(x))) fail('forbidden', 'voters: a leaf is not on the network\'s roll of people');
           circle = { root: hex(MemberTree.of(vs.map(unhex)).root), size: vs.length };
           (this.s.circles ??= {})[b.ballot as string] = [...vs];
         }
         (this.s.ballots ??= {})[b.ballot as string] = { organizer: tx.from, title: b.title as string, options: b.options as string[], opened_at: this.time, close_at: b.close_at as number, tally: (b.options as string[]).map(() => 0), nfs: {}, closed: false,
-          ...(b.hidden ? { hidden: { reveal_ms: rms as number, reveal_until: null, sealed: {}, left: 0 } } : {}), ...(circle ? { circle } : {}) };
+          ...(b.hidden ? { hidden: { reveal_ms: rms as number, reveal_until: null, sealed: {}, left: 0 } } : {}), ...(circle ? { circle } : { roll: { root: this.s.people?.root ?? hex(ZEROS[DEPTH]!), size: this.s.people?.leaves.length ?? 0, n: this.s.people?.n ?? 0 } }) };
         return;
       }
       case 'vote.cast': {
-        // a vote comes from a one-time key; the right to vote is the passport's tag (the person circuit): one passport — one vote
+        // a vote comes from a one-time key; the right to vote is the person's tag (the person circuit): one person — one vote
         const err = this.voteErrors(tx, id);
         if (err) throw err;
         const b = tx.body as unknown as { ballot: string; choice: number; commit: string; inputs: PersonInputs }, bl = this.s.ballots![b.ballot]!;
@@ -835,12 +884,24 @@ export class Machine {
         if (!isFieldHex(b.secret_hash)) fail('bad_request', 'secret_hash: a field element');
         if (this.s.enrolled[p.key]) fail('conflict', 'this passport is already in the list');
         this.s.passports[from] = p;
+        // a verifier needs a right of its own for that: it says that these two passports are one person
+        const said = p.kind === 'person' && hasRole(this.s, p.issuer, 'people', this.time) ? (b.disclosures as Disclosure[] | undefined)?.find(d => d.name === PERSON_CLAIM)?.value : undefined;
+        if (said !== undefined && (typeof said !== 'string' || !PERSON_ANCHOR_RE.test(said))) fail('bad_request', `${PERSON_CLAIM}: the person's anchor`);
+        const person = said as string | undefined, was = person === undefined ? undefined : this.s.persons?.[person];
+        // one person is in the list once: their former passport gives way to this one
+        if (was && was.key !== null) this.dropMember(was.key);
         const m = this.s.members, leaf = hex(memberLeaf(unhex(b.secret_hash as string), p.limit.per_min));
-        this.s.enrolled[p.key] = { index: m.leaves.length, expires: p.expires };
+        this.s.enrolled[p.key] = { index: m.leaves.length, expires: p.expires, ...(person !== undefined ? { person } : {}) };
         this.emit({ kind: 'member', index: m.leaves.length, leaf, to: [], all: true });
         const ep = Math.floor(this.time / EPOCH_MS);
         m.roots[m.root] = ep;                // the former root was current until this minute
         this.setMember(m.leaves.length, leaf); m.roots[m.root] = ep;
+        if (person !== undefined) {
+          // the same secret — the same tags, so nothing is counted twice; another one counts only after a time, or a person would vote again by changing it
+          const hash = b.secret_hash as string, since = !was ? this.time : was.hash === hash ? was.since : Math.max(this.time, was.since + PERSON_CHANGE_MS);
+          (this.s.persons ??= {})[person] = { key: p.key, hash, since, index: null };
+          this.seatPerson(person);
+        }
         return;
       }
       case 'passport.revoke': {

@@ -47,18 +47,20 @@ export class MemberTree {
   }
 }
 
-// the network's tree is stored next to the state (not in it: it is derived from the leaves)
-const trees = new WeakMap<object, MemberTree>();
-/** The list tree for a state: the stored one if it matches the leaves and the root, otherwise rebuilt. */
-export function memberTreeOf(s: State, m: State['members']): MemberTree {
-  const t = trees.get(s);
+// the network's trees are stored next to the state (not in it: they are derived from the leaves): the list of passports and the roll of people
+type Trees = { members?: MemberTree; people?: MemberTree };
+export type ListName = keyof Trees;
+const trees = new WeakMap<object, Trees>();
+/** The tree of a list for a state: the stored one if it matches the leaves and the root, otherwise rebuilt. */
+export function memberTreeOf(s: State, m: { leaves: string[]; root: string }, list: ListName = 'members'): MemberTree {
+  const t = trees.get(s)?.[list];
   if (t && t.size === m.leaves.length && hex(t.root) === m.root) return t;
   const built = MemberTree.of(m.leaves.map(unhex));
-  trees.set(s, built);
+  keepMemberTree(s, built, list);
   return built;
 }
-export function keepMemberTree(s: State, t: MemberTree) { trees.set(s, t); }
-/** The new state is a copy of s: it takes the tree of s. */
+export function keepMemberTree(s: State, t: MemberTree, list: ListName = 'members') { trees.set(s, { ...trees.get(s), [list]: t }); }
+/** The new state is a copy of s: it takes the trees of s. */
 export function inheritMembers(next: State, s: State) { const t = trees.get(s); if (t) trees.set(next, t); }
 /** Remember the tree as it is; the returned function puts it back. */
 export function savedMembers(s: State): () => void { const t = trees.get(s); return () => { if (t) trees.set(s, t); else trees.delete(s); }; }

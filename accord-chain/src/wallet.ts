@@ -9,11 +9,11 @@ import { openTax, sealTax, taxPair, type TaxPair } from './taxseal.ts';
 import { TAX_PARTS, kindField, taxTerms, taxTermsCm, taxTermsFit, type TaxTerms, FR, PURSE_MOVE, baseOf, viewKeyOf, authOf, addressField, lineBlind, purseRho, purseSeen, purseValue, lineRho, lineSeen, lineValue, assetField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteCommit, hiddenVoteMessage, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs, purseOwner, purseLockPublic, pursePayPublic, limitCommitment, PURSE_MERGE } from './zk.ts';
 import { purseAct, type PurseVote } from './purse.ts';
 import { proofBinding, signTx, rateMessage, type Tx } from './tx.ts';
-import { DEFAULT_PARAMS, type TaxRate } from './state.ts';
+import { DEFAULT_PARAMS, PERSON_CLAIM, type TaxRate } from './state.ts';
 import type { PlanPublic } from './state.ts';
 import { decryptNote, encryptNote, encryptFor, type NoteCipher } from './notes.ts';
 import type { TxType } from './tx.ts';
-import { auditConfig, type ChainClient, type TxResult } from './client.ts';
+import { auditConfig, rollOf, type ChainClient, type TxResult } from './client.ts';
 import type { AuditConfig, Jurisdiction } from './state.ts';
 import { spendingKey } from './seat.ts';
 import { padHeirs, shareOf, takePublic, willTermsCm, type TakeInputs, type WillLetter } from './will.ts';
@@ -150,14 +150,18 @@ export class Wallet {
   private myLeaf(): number { const l = memberLeaf(secretHashOf(this.secret), this.quota); return this.memberLeaves.findIndex(x => x === l); }
 
   /**
-   * Enroll a passport in the list for anonymous operations. Once: the operation is signed with the holder's did
+   * Enroll a passport in the list for anonymous operations and, if it says which person it is about, put the person on the roll (ADR 0163): only that and the limit
+   * are disclosed. Once: the operation is signed with the holder's did
    * (the network checks the passport), after that shielded operations do not name this did.
    */
   async enroll(passport: { credential: Credential; disclosures: Disclosure[] }): Promise<TxResult> {
     if (!this.client) throw new Error('the wallet is not connected');
     const ops = passport.disclosures.find(d => d.name === 'ops')?.value as { per_min?: number } | undefined;
     const quota = ops?.per_min ?? (passport.credential.kind === 'organization' ? DEFAULT_PARAMS.limits.organization.per_min : DEFAULT_PARAMS.limits.person.per_min);
-    const r = await this.client.send('passport.enroll', { ...passport, secret_hash: hex(secretHashOf(this.secret)) } as unknown as Json);
+    const c = passport.credential, disclosures = passport.disclosures.filter(d => d.name === 'ops' || d.name === PERSON_CLAIM);
+    // enrolled already, for example before a restart
+    if (await this.client.proven(['enrolled', `${c.issuer}#${c.id}`]) && this.memberLeaves.includes(memberLeaf(secretHashOf(this.secret), quota))) { this.quota = quota; return { id: '' as HashId, ok: true, error: null, height: this.client.height }; }
+    const r = await this.client.send('passport.enroll', { credential: c, disclosures, secret_hash: hex(secretHashOf(this.secret)) } as unknown as Json);
     if (r.ok) { this.quota = quota; await this.until(() => this.myLeaf() >= 0); }
     return r;
   }
@@ -182,43 +186,44 @@ export class Wallet {
     return signTx(signer, { chain: this.client.chain, type, body: { ...body, rl: { proof, inputs } } as unknown as Json, at });
   }
   /**
-   * The person tag for a review (spec 07 §Person's vote, ADR 0060): the person circuit — "my passport is in the list", nf from
-   * the participant's scope, without a number: one tag per passport. The list root is confirmed by a state leaf proof.
+   * The person tag for a review (spec 07 §Person's vote, ADR 0060): the person circuit — "I am on the roll of people", nf from
+   * the participant's scope, without a number: one tag per person. The root is confirmed by a state leaf proof.
    */
   async personProof(o: { subject: Did; agreement: string; role: string; by: string }): Promise<ReviewPerson> {
     return this.proveMember(reviewEpoch(o.subject), reviewPersonMessage(o));
   }
   /** The free share of search at an indexer for this hour, for the one-time key holder (spec 03 §Search subscription, ADR 0118). */
   searchProof(indexer: Did, hour: number, holder: Did): Promise<ReviewPerson> { return this.proveMember(searchScope(indexer, hour), searchPersonMessage(indexer, hour, holder)); }
-  /** "My passport is in the network's list": the tag in a scope attached to a message, with a proof of the list root. */
+  /** "I am on the network's roll of people": the tag in a scope attached to a message, with a proof of the root. */
   private async proveMember(scope: number, msg: string): Promise<ReviewPerson> {
     if (this.of) return this.of.proveMember(scope, msg);
-    if (!this.client || !this.anonymous) throw new Error('the passport is not enrolled in the network list (enroll)');
-    const index = this.myLeaf();
-    const { path, root } = this.members.path(index);
-    const inputs: PersonInputs = { root: hex(root), scope, nf: hex(personNullifier(this.secret, scope)), msg };
-    const proof = await proveWith('person', { secret: hex(this.secret), quota: String(this.quota), index: String(index), path: path.map(hex),
-      root: inputs.root, scope: String(scope), nf: inputs.nf, msg: inputs.msg }, personPublic(inputs));
-    const u = new URL('/proof', this.client.url); u.searchParams.set('key', JSON.stringify(['members']));
+    if (!this.client) throw new Error('the wallet is not connected');
+    const { proof, inputs } = await this.provePerson(await rollOf(this.client), scope, msg, 'the person is not on the network\'s roll');
+    const u = new URL('/proof', this.client.url); u.searchParams.set('key', JSON.stringify(['people']));
     const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
-    if (!r.ok) throw new Error(`the node did not give a proof of the list: ${r.status}`);
+    if (!r.ok) throw new Error(`the node did not give a proof of the roll: ${r.status}`);
     return { proof, inputs, members: await r.json() as ReviewPerson['members'] };
   }
+  /** The person circuit over these leaves of the roll: we are one of them. The whole list is read, so whoever gave it does not learn which. */
+  private async provePerson(roll: string[], scope: number, msg: string, absent: string): Promise<{ proof: string; inputs: PersonInputs }> {
+    const own = memberLeaf(secretHashOf(this.secret), 0), leaves = roll.map(unhex), index = leaves.findIndex(x => x === own);
+    if (index < 0) throw new Error(absent);
+    const { path, root } = MemberTree.of(leaves).path(index);
+    const inputs: PersonInputs = { root: hex(root), scope, nf: hex(personNullifier(this.secret, scope)), msg };
+    const proof = await proveWith('person', { secret: hex(this.secret), quota: '0', index: String(index), path: path.map(hex),
+      root: inputs.root, scope: String(scope), nf: inputs.nf, msg: inputs.msg }, personPublic(inputs));
+    return { proof, inputs };
+  }
   /**
-   * A vote (ADR 0100): the passport's tag in the ballot's scope, attached to the choice. The vote is signed with a one-time key —
+   * A vote (ADR 0100): the person's tag in the ballot's scope, attached to the choice. The vote is signed with a one-time key —
    * neither the wallet nor the passport is named in the operation. salt — the votes are hidden until the deadline (ADR 0161): only a commitment goes out.
-   * circle — the leaves of those who may vote (ADR 0162): the proof is against their tree, not the whole list.
+   * circle — the leaves of those who may vote (ADR 0162); otherwise it is the roll of people as it was when the ballot was opened (ADR 0163).
    */
   async voteTx(ballot: string, choice: number, o: { salt?: string; circle?: string[] } = {}): Promise<Tx> {
-    if (!this.client || !this.anonymous) throw new Error('the passport is not enrolled in the network list (enroll)');
-    const own = memberLeaf(secretHashOf(this.secret), this.quota), leaves = o.circle?.map(unhex);
-    const scope = voteScope(ballot), index = leaves ? leaves.findIndex(x => x === own) : this.myLeaf();
-    if (index < 0) throw new Error('the passport is not in the circle of this ballot');
-    const { path, root } = (leaves ? MemberTree.of(leaves) : this.members).path(index);
+    if (!this.client) throw new Error('the wallet is not connected');
     const vote = o.salt === undefined ? { choice } : { commit: voteCommit(ballot, choice, o.salt) };
-    const inputs: PersonInputs = { root: hex(root), scope, nf: hex(personNullifier(this.secret, scope)), msg: vote.commit === undefined ? voteMessage(ballot, choice) : hiddenVoteMessage(ballot, vote.commit) };
-    const proof = await proveWith('person', { secret: hex(this.secret), quota: String(this.quota), index: String(index), path: path.map(hex),
-      root: inputs.root, scope: String(scope), nf: inputs.nf, msg: inputs.msg }, personPublic(inputs));
+    const { proof, inputs } = await this.provePerson(o.circle ?? await rollOf(this.client, ballot), voteScope(ballot), vote.commit === undefined ? voteMessage(ballot, choice) : hiddenVoteMessage(ballot, vote.commit),
+      o.circle ? 'the person is not in the circle of this ballot' : 'the person was not on the network\'s roll when the ballot was opened');
     return signTx(generateKeyPair(), { chain: this.client.chain, type: 'vote.cast', body: { ballot, ...vote, proof, inputs } as unknown as Json });
   }
   get address(): ShieldedAddress { return { did: this.keys.did, owner: hex(this.owner), ...(this.view ? { view: this.view.pub } : {}) }; }

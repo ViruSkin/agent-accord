@@ -976,8 +976,8 @@ export class Party {
   }
 
   /**
-   * Secret ballot (ADR 0100): a vote from a one-time key with the passport's tag — one passport, one vote. The passport
-   * must be enrolled in the network's list (enroll). The result comes as a network event at the deadline or from the ballot itself.
+   * Secret ballot (ADR 0100): a vote from a one-time key with the person's tag — one person, one vote. The person
+   * must be on the network's roll (enroll with a passport that says which person it is about, ADR 0163) when the ballot is opened. The result comes as a network event at the deadline or from the ballot itself.
    * Hidden votes (ADR 0161) are revealed by the party itself at the deadline: it must be on the network at some moment of the time given for that.
    */
   async vote(ballot: string, choice: number): Promise<TxResult> {
