@@ -1,5 +1,5 @@
 // Everything in one command: the observer hub, the Phuket world, the director with its bots and the screen.
-//   bun run sim [--seed 42] [--speed 1] [--no-web] [--duration <sec>] [--calm 12] [--public-port 7960]
+//   bun run sim [--seed 42] [--speed 1] [--no-web] [--duration <sec>] [--calm 12] [--public-port 7960 [--public-host <address>]]
 // --public-port — the world is shown to anybody, reading only (a service on a server, see deploy/): no recording, the built screen instead of vite.
 // Ctrl+C stops everything. The screen (vite) is a separate process, its PID is in .pids/sim.pids.
 import { parseArgs } from 'node:util';
@@ -9,7 +9,7 @@ import { generateWorld } from './spec.ts';
 import { startSimWorld } from './world.ts';
 import { Director } from './director.ts';
 
-const { values: o } = parseArgs({ options: { seed: { type: 'string' }, speed: { type: 'string' }, 'no-web': { type: 'boolean' }, duration: { type: 'string' }, 'hub-port': { type: 'string' }, calm: { type: 'string' }, 'public-port': { type: 'string' } } });
+const { values: o } = parseArgs({ options: { seed: { type: 'string' }, speed: { type: 'string' }, 'no-web': { type: 'boolean' }, duration: { type: 'string' }, 'hub-port': { type: 'string' }, calm: { type: 'string' }, 'public-port': { type: 'string' }, 'public-host': { type: 'string' } } });
 const ROOT = new URL('../../', import.meta.url).pathname;
 const PIDS = join(ROOT, '.pids', 'sim.pids');
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -22,7 +22,7 @@ appendFileSync(PIDS, `${process.pid} bun src/run.ts ${process.argv.slice(2).join
 // the hub is a separate process: the world is busy with proofs, and the screen must not wait for it
 const HUB = join(ROOT, 'accord-observer'), port = Number(o['hub-port'] ?? 7950);
 const token = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString('base64url');
-const hub = Bun.spawn([process.execPath, 'src/cli.ts', 'hub', '--port', String(port), ...(o['public-port'] ? ['--public-port', o['public-port'], '--max-events', '40000'] : ['--record', record])], { cwd: HUB, env: { ...process.env, ACCORD_HUB_TOKEN: token }, stdout: 'pipe', stderr: 'inherit' });
+const hub = Bun.spawn([process.execPath, 'src/cli.ts', 'hub', '--port', String(port), ...(o['public-port'] ? ['--public-port', o['public-port'], ...(o['public-host'] ? ['--public-host', o['public-host']] : []), '--max-events', '40000'] : ['--record', record])], { cwd: HUB, env: { ...process.env, ACCORD_HUB_TOKEN: token }, stdout: 'pipe', stderr: 'inherit' });
 appendFileSync(PIDS, `${hub.pid} bun src/cli.ts hub (accord-observer) ${new Date().toISOString()}\n`);
 // its first line comes when it is listening
 const first = await hub.stdout.getReader().read();
