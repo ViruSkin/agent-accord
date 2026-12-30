@@ -1,0 +1,21 @@
+# The demo world on a server, as a service of an ordinary user (~/.config/systemd/user/accord-demo.service).
+# A new world every day: the process ends after 24 hours and is started again with a clean network. The screen for anybody is on 127.0.0.1:7960,
+# a tunnel or a proxy leads to it from the internet; no other port may be opened.
+[Unit]
+Description=Agent Accord demo world
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=%h/app/accord-sim
+ExecStart=%h/.bun/bin/bun src/run.ts --public-port 7960 --calm 12 --duration 86400
+Restart=always
+RestartSec=5
+CPUQuota=170%
+MemoryMax=8G
+TimeoutStopSec=30
+# proofs report themselves by the thousand
+LogRateLimitIntervalSec=60
+LogRateLimitBurst=500
+
+[Install]
+WantedBy=default.target

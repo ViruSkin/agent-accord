@@ -1,4 +1,4 @@
-// HomePro: paints (volume × colour), light bulbs, fasteners by weight, hoses, tools, furniture and textiles.
+// Baan & Build: paints (volume × colour), light bulbs, fasteners by weight, hoses, tools, furniture and textiles.
 import type { Rand } from '../random.ts';
 import { code, pkg, thb, type Listing } from './types.ts';
 

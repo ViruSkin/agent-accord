@@ -37,9 +37,9 @@ describe('world', () => {
     expect(w.buyers.every(b => b.agent.party!.wallet.balance(w.spec.currency) === 0 && w.balance(b.agent.did) > 0)).toBe(true);
   });
 
-  test('milk through the grocery indexer — only LINE MAN carries it (cold)', async () => {
+  test('milk through the grocery indexer — only Cool Bag Riders carries it (cold)', async () => {
     const { carrier, a } = await purchase(0, 'food', 'food.dairy');
-    expect(carrier).toBe('lineman');
+    expect(carrier).toBe('cool-bag');
     expect(a.offer.roles.insurer).toBeUndefined();             // small orders are not insured
   });
 
@@ -49,21 +49,21 @@ describe('world', () => {
     for (const h of hits) expect((h.record.body as { specs: { allergens: string[] } }).specs.allergens).not.toContainAnyValues(['milk', 'gluten']);
   });
 
-  test('a sofa — truck delivery only (Lalamove)', async () => {
+  test('a sofa — truck delivery only (Big Load)', async () => {
     const { carrier, a } = await purchase(1, 'goods', 'home.furniture', [{ path: 'variants.package.weight_g', op: 'range', min: 60_000 }]);
-    expect(carrier).toBe('lalamove');
+    expect(carrier).toBe('big-load');
     expect(a.offer.roles.insurer).toBe(w.insurer.i.did);       // the shop insured the expensive cargo
     expect(((a.offer.quotes.find(q => q.issuer === a.offer.roles.seller)!.terms) as { parcel: { weight_g: number } }).parcel.weight_g).toBeGreaterThan(60_000);
   });
 
   test('a fridge goes by truck; a laptop is a fragile parcel', async () => {
-    expect((await purchase(2, 'goods', 'electronics.appliances', [{ path: 'specs.volume_l', op: 'range', min: 100 }])).carrier).toBe('lalamove');
+    expect((await purchase(2, 'goods', 'electronics.appliances', [{ path: 'specs.volume_l', op: 'range', min: 100 }])).carrier).toBe('big-load');
     const nb = await purchase(3, 'goods', 'electronics.laptops');
     expect(((nb.a.offer.quotes.find(q => q.issuer === nb.a.offer.roles.seller)!.terms) as { parcel: { fragile: boolean } }).parcel.fragile).toBe(true);
-    expect(nb.carrier).not.toBe('lalamove');
+    expect(nb.carrier).not.toBe('big-load');
   });
 
-  test('a Nike jacket in size M — by category attributes', async () => {
+  test('a Monsoon jacket in size M — by category attributes', async () => {
     const { r } = await purchase(4, 'goods', 'apparel.outerwear', [{ path: 'variants.attributes.size', op: 'eq', value: 'M' }]);
     expect(String(r.summary.sku)).toContain('-M');
   });

@@ -7,7 +7,7 @@ import { makeRand, offset } from './random.ts';
 import { PHUKET, AREAS, areaByName, addressIn, personName, phoneTH, regNo, type Area, type Geo } from './phuket.ts';
 import type { Listing } from './catalog/types.ts';
 import { foodListings } from './catalog/food.ts';
-import { nikeListings } from './catalog/apparel.ts';
+import { sportListings } from './catalog/apparel.ts';
 import { itListings, applianceListings } from './catalog/electronics.ts';
 import { homeListings } from './catalog/home.ts';
 
@@ -59,37 +59,37 @@ function stock(r: Rand, listings: Listing[], locs: Location[]) {
 interface ShopDef { id: string; kind: ShopKind; name: string; legal: string; desc: string; email: string; make: (r: Rand, today: Date) => Listing[]; branches: Branch[]; schemas: ('goods' | 'food')[] }
 const H24 = 'Mo-Su 00:00-24:00', MALL = 'Mo-Su 10:30-21:30', STORE = 'Mo-Su 09:00-21:00';
 const SHOPS: ShopDef[] = [
-  { id: '7-eleven', kind: 'convenience', name: '7-Eleven', legal: 'CP ALL Public Company Limited', email: 'demo@7-eleven.example',
+  { id: 'corner-24', kind: 'convenience', name: 'Corner 24', legal: 'Corner 24 Co., Ltd.', email: 'demo@corner24.example',
     desc: 'Convenience store around the corner: drinks, snacks, ready meals and daily essentials. Delivered within hours.',
     make: (r, t) => foodListings(r, '7e', t, { coke: [0], water: [0, 1], m150: [0], nescafe: [0], lactasoy: [0], meiji: [0], bulgaria: [0], lays: [0], snickers: [0], mama: [0], bread: [0], cpbasil: [0], cpwonton: [0], magnum: [0], eggs10: [0] }, 1, 4),
-    branches: [{ name: '7-Eleven Patong', area: 'Patong', road: 'Rat-U-Thit 200 Pee Road', hours: H24 }, { name: '7-Eleven Kata', area: 'Kata', road: 'Kata Road', hours: H24 },
-      { name: '7-Eleven Chalong', area: 'Chalong', road: 'Chao Fah West Road', hours: H24 }, { name: '7-Eleven Phuket Town', area: 'Phuket Town', road: 'Phang Nga Road', hours: H24 },
-      { name: '7-Eleven Kathu', area: 'Kathu', road: 'Vichitsongkram Road', hours: H24 }], schemas: ['goods', 'food'] },
-  { id: 'big-c', kind: 'hypermarket', name: 'Big C', legal: 'Big C Supercenter Public Company Limited', email: 'demo@bigc.example',
+    branches: [{ name: 'Corner 24 Patong', area: 'Patong', road: 'Rat-U-Thit 200 Pee Road', hours: H24 }, { name: 'Corner 24 Kata', area: 'Kata', road: 'Kata Road', hours: H24 },
+      { name: 'Corner 24 Chalong', area: 'Chalong', road: 'Chao Fah West Road', hours: H24 }, { name: 'Corner 24 Phuket Town', area: 'Phuket Town', road: 'Phang Nga Road', hours: H24 },
+      { name: 'Corner 24 Kathu', area: 'Kathu', road: 'Vichitsongkram Road', hours: H24 }], schemas: ['goods', 'food'] },
+  { id: 'coral-hyper', kind: 'hypermarket', name: 'Coral Hyper', legal: 'Coral Hyper Co., Ltd.', email: 'demo@coralhyper.example',
     desc: 'Hypermarket: fresh produce, meat and seafood, groceries, household goods and small appliances.',
     make: (r, t) => { const f = foodListings(r, 'bc', t, { coke: [0], water: [0, 1], lactasoy: [1], meiji: [0, 1], bulgaria: [0], lays: [0, 1], snickers: [0], mama: [1], bread: [0], eggs10: [0], rice5: [0], fishsauce: [0], soyoil: [0],
       pineapple: [0], mango: [0], banana: [0], limes: [0], morningglory: [0], porkbelly: [0], chicken: [0], shrimp: [0], salmon: [0] }, 0.95); return [...f, ...applianceListings('bc', ['ricecooker', 'kettle', 'fan', 'microwave'], f.length)]; },
-    branches: [{ name: 'Big C Supercenter Phuket', area: 'Wichit', road: 'Chalermprakiat Ror 9 Road', hours: 'Mo-Su 09:00-22:00' }, { name: 'Big C Patong', area: 'Patong', road: 'Rat-U-Thit 200 Pee Road', building: 'Jungceylon', hours: 'Mo-Su 10:00-22:00' }], schemas: ['goods', 'food'] },
-  { id: 'makro', kind: 'wholesale', name: 'Makro', legal: 'CP Axtra Public Company Limited', email: 'demo@makro.example',
+    branches: [{ name: 'Coral Hyper Phuket', area: 'Wichit', road: 'Chalermprakiat Ror 9 Road', hours: 'Mo-Su 09:00-22:00' }, { name: 'Coral Hyper Patong', area: 'Patong', road: 'Rat-U-Thit 200 Pee Road', building: 'Patong Plaza', hours: 'Mo-Su 10:00-22:00' }], schemas: ['goods', 'food'] },
+  { id: 'bulk-barn', kind: 'wholesale', name: 'Bulk Barn', legal: 'Bulk Barn Co., Ltd.', email: 'demo@bulkbarn.example',
     desc: 'Wholesale for restaurants, hotels and families: cases, trays and bulk packs at wholesale prices.',
     make: (r, t) => foodListings(r, 'mk', t, { coke24: [0], water12: [0], mama: [2], eggs30: [0], rice15: [0], palmoil: [0], fishsauce: [0], porkbelly: [0], chicken: [0], shrimp: [0], salmonkg: [0], wings: [0] }, 0.88),
-    branches: [{ name: 'Makro Phuket', area: 'Wichit', road: 'Chao Fah East Road', hours: 'Mo-Su 06:00-22:00' }, { name: 'Makro Thalang', area: 'Thalang', road: 'Thepkasattri Road', hours: 'Mo-Su 06:00-21:00' }], schemas: ['goods', 'food'] },
-  { id: 'homepro', kind: 'home', name: 'HomePro', legal: 'Home Product Center Public Company Limited', email: 'demo@homepro.example',
+    branches: [{ name: 'Bulk Barn Phuket', area: 'Wichit', road: 'Chao Fah East Road', hours: 'Mo-Su 06:00-22:00' }, { name: 'Bulk Barn Thalang', area: 'Thalang', road: 'Thepkasattri Road', hours: 'Mo-Su 06:00-21:00' }], schemas: ['goods', 'food'] },
+  { id: 'baan-build', kind: 'home', name: 'Baan & Build', legal: 'Baan & Build Co., Ltd.', email: 'demo@baanbuild.example',
     desc: 'Home improvement: paint, lighting, tools and hardware, appliances, furniture and bedding.',
     make: r => { const h = homeListings(r, 'hp'); return [...h, ...applianceListings('hp', ['fridge', 'washer', 'microwave', 'fan', 'purifier', 'vacuum'], h.length)]; },
-    branches: [{ name: 'HomePro Phuket', area: 'Ratsada', road: 'Thepkasattri Road', hours: STORE }, { name: 'HomePro Chalong', area: 'Chalong', road: 'Chao Fah West Road', hours: STORE },
-      { name: 'HomePro Distribution Centre', area: 'Thalang', road: 'Thalang-Bang Rong Road', hours: 'Mo-Sa 08:00-18:00', kind: 'warehouse' }], schemas: ['goods'] },
-  { id: 'nike', kind: 'sports', name: 'Nike', legal: 'Nike (Thailand) Limited', email: 'demo@nike.example',
+    branches: [{ name: 'Baan & Build Phuket', area: 'Ratsada', road: 'Thepkasattri Road', hours: STORE }, { name: 'Baan & Build Chalong', area: 'Chalong', road: 'Chao Fah West Road', hours: STORE },
+      { name: 'Baan & Build Distribution Centre', area: 'Thalang', road: 'Thalang-Bang Rong Road', hours: 'Mo-Sa 08:00-18:00', kind: 'warehouse' }], schemas: ['goods'] },
+  { id: 'monsoon-sport', kind: 'sports', name: 'Monsoon Sport', legal: 'Monsoon Sport Co., Ltd.', email: 'demo@monsoon.example',
     desc: 'Running, training and lifestyle shoes and apparel.',
-    make: r => nikeListings(r, 'nk'),
-    branches: [{ name: 'Nike Central Phuket', area: 'Wichit', road: 'Chalermprakiat Ror 9 Road', building: 'Central Phuket Floresta', hours: MALL }], schemas: ['goods'] },
-  { id: 'banana-it', kind: 'electronics', name: 'Banana IT', legal: 'Com7 Public Company Limited', email: 'demo@bananait.example',
+    make: r => sportListings(r, 'nk'),
+    branches: [{ name: 'Monsoon Sport Andaman Mall', area: 'Wichit', road: 'Chalermprakiat Ror 9 Road', building: 'Andaman Mall', hours: MALL }], schemas: ['goods'] },
+  { id: 'papaya-tech', kind: 'electronics', name: 'Papaya Tech', legal: 'Papaya Tech Co., Ltd.', email: 'demo@papayatech.example',
     desc: 'Smartphones, laptops, tablets, audio and accessories with official warranty.',
     make: r => itListings(r, 'bn'),
-    branches: [{ name: 'Banana IT Central Phuket', area: 'Wichit', road: 'Chalermprakiat Ror 9 Road', building: 'Central Phuket Festival', hours: MALL }, { name: 'Banana IT Jungceylon', area: 'Patong', road: 'Rat-U-Thit 200 Pee Road', building: 'Jungceylon', hours: 'Mo-Su 11:00-22:00' }], schemas: ['goods'] },
+    branches: [{ name: 'Papaya Tech Andaman Mall', area: 'Wichit', road: 'Chalermprakiat Ror 9 Road', building: 'Andaman Mall', hours: MALL }, { name: 'Papaya Tech Patong Plaza', area: 'Patong', road: 'Rat-U-Thit 200 Pee Road', building: 'Patong Plaza', hours: 'Mo-Su 11:00-22:00' }], schemas: ['goods'] },
 ];
 
-/** Carriers: motorbike couriers (fast, up to 10–20 kg; LINE MAN has a cool bag), parcel services (cheap, next day), a truck service (large items). */
+/** Carriers: motorbike couriers (fast, up to 10–20 kg; Cool Bag Riders has a cool bag), parcel services (cheap, next day), a truck service (large items). */
 function carriers(r: Rand, center: Geo): CarrierSpec[] {
   const m = (baht: number) => ({ amount: Math.round(baht * 100), currency: 'THB' });
   const island = { center, radius_m: 35_000 };
@@ -99,14 +99,14 @@ function carriers(r: Rand, center: Geo): CarrierSpec[] {
     card: { code: id, name, services: c.services, storage: c.storage ?? ['ambient'], zone: island, base_price: m(c.base), per_km: m(c.km), per_kg: m(c.kg),
       speed_kmh: c.speed, max_weight_g: c.kgMax * 1000, max_side_mm: c.side, fragile: c.fragile } });
   return [
-    C('grab', 'Grab Express', 'Grabtaxi (Thailand) Co., Ltd.', { services: ['standard', 'express'], base: 35, km: 7, kg: 0, speed: 30, kgMax: 10, side: 500, fragile: true }),
-    C('lineman', 'LINE MAN', 'LINE Man (Thailand) Co., Ltd.', { services: ['standard', 'express'], storage: ['ambient', 'cold', 'frozen'], base: 45, km: 8, kg: 3, speed: 25, kgMax: 20, side: 600, fragile: true }),
-    C('flash', 'Flash Express', 'Flash Express Co., Ltd.', { services: ['standard'], base: 25, km: 1, kg: 10, speed: 1, kgMax: 50, side: 1200, fragile: true }),
-    C('kex', 'KEX Express', 'KEX Express (Thailand) Public Company Limited', { services: ['standard'], base: 45, km: 1, kg: 6, speed: 1, kgMax: 30, side: 1000, fragile: true }),
-    C('jt', 'J&T Express', 'J&T Express (Thailand) Co., Ltd.', { services: ['standard'], base: 24, km: 0, kg: 11, speed: 1, kgMax: 30, side: 1000, fragile: false }),
-    C('thaipost', 'Thailand Post EMS', 'Thailand Post Co., Ltd.', { services: ['standard'], base: 30, km: 0.5, kg: 8, speed: 1, kgMax: 20, side: 600, fragile: true }),
-    C('lex', 'LEX TH', 'Lazada Express Co., Ltd.', { services: ['standard'], base: 18, km: 1, kg: 13, speed: 1, kgMax: 20, side: 800, fragile: false }),
-    C('lalamove', 'Lalamove', 'Lalamove (Thailand) Co., Ltd.', { services: ['standard', 'express'], base: 350, km: 25, kg: 0.5, speed: 30, kgMax: 1000, side: 2600, fragile: true }),
+    C('gecko', 'Gecko Express', 'Gecko Express Co., Ltd.', { services: ['standard', 'express'], base: 35, km: 7, kg: 0, speed: 30, kgMax: 10, side: 500, fragile: true }),
+    C('cool-bag', 'Cool Bag Riders', 'Cool Bag Riders Co., Ltd.', { services: ['standard', 'express'], storage: ['ambient', 'cold', 'frozen'], base: 45, km: 8, kg: 3, speed: 25, kgMax: 20, side: 600, fragile: true }),
+    C('longtail', 'Longtail Parcel', 'Longtail Parcel Co., Ltd.', { services: ['standard'], base: 25, km: 1, kg: 10, speed: 1, kgMax: 50, side: 1200, fragile: true }),
+    C('hornbill', 'Hornbill Express', 'Hornbill Express Co., Ltd.', { services: ['standard'], base: 45, km: 1, kg: 6, speed: 1, kgMax: 30, side: 1000, fragile: true }),
+    C('lotus', 'Lotus Post', 'Lotus Post Co., Ltd.', { services: ['standard'], base: 24, km: 0, kg: 11, speed: 1, kgMax: 30, side: 1000, fragile: false }),
+    C('island-post', 'Island Post', 'Island Post Co., Ltd.', { services: ['standard'], base: 30, km: 0.5, kg: 8, speed: 1, kgMax: 20, side: 600, fragile: true }),
+    C('gibbon', 'Gibbon Express', 'Gibbon Express Co., Ltd.', { services: ['standard'], base: 18, km: 1, kg: 13, speed: 1, kgMax: 20, side: 800, fragile: false }),
+    C('big-load', 'Big Load', 'Big Load Co., Ltd.', { services: ['standard', 'express'], base: 350, km: 25, kg: 0.5, speed: 30, kgMax: 1000, side: 2600, fragile: true }),
   ];
 }
 

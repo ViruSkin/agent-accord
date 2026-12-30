@@ -1,5 +1,5 @@
-// Electronics. Banana IT — smartphones, laptops, tablets, audio, accessories.
-// Home appliances (large ones by truck delivery only) are at HomePro and Big C.
+// Electronics. Papaya Tech — smartphones, laptops, tablets, audio, accessories.
+// Home appliances (large ones by truck delivery only) are at Baan & Build and Coral Hyper.
 import type { Rand } from '../random.ts';
 import { code, pkg, thb, type Listing } from './types.ts';
 

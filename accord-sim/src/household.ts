@@ -46,13 +46,13 @@ export async function startHousehold(s: HouseholdSite): Promise<Household> {
   let workshop!: Workshop, parking!: Parking;
   const accept = { chains: [s.chain.did], arbiters: s.accepted, trust: s.trust };
   // short terms: an hour of the tariff takes ten seconds, so that the bill is visible in the demonstration
-  const shopOrg = await s.org('workshop', 'workshop', 'Cockpit Phuket', claims('Cockpit Auto Service Co., Ltd.', '0835561000117'), n => {
+  const shopOrg = await s.org('workshop', 'workshop', 'Pit Lane Phuket', claims('Pit Lane Auto Service Co., Ltd.', '0835561000117'), n => {
     workshop = new Workshop(n, { ...accept, currency: s.currency, inspection: 300_00, max_value: 400_000_00, limit: (_item, work) => work.startsWith('brake') ? 4_500_00 : 2_500_00,
       timing: { handover_ms: 10 * MINUTE, return_ms: 60 * MINUTE, pickup_ms: 30 * MINUTE, claim_ms: MINUTE } });
     return { behavior: workshop.behavior(), extra: workshop.handlers() };
   });
-  const lotOrg = await s.org('parking', 'parking', 'Central Phuket Parking', claims('Central Phuket Parking Co., Ltd.', '0835561000222'), n => {
-    parking = new Parking(n, { ...accept, lot: 'Central Phuket P1', places: 40, timing: { hold_ms: 5 * MINUTE, max_ms: 2 * MINUTE, claim_ms: MINUTE },
+  const lotOrg = await s.org('parking', 'parking', 'Andaman Mall Parking', claims('Andaman Mall Parking Co., Ltd.', '0835561000222'), n => {
+    parking = new Parking(n, { ...accept, lot: 'Andaman Mall P1', places: 40, timing: { hold_ms: 5 * MINUTE, max_ms: 2 * MINUTE, claim_ms: MINUTE },
       tariff: { currency: s.currency, free_ms: 0, step_ms: 10_000, per_step: 20_00, day_ms: DAY, day_max: 400_00 } });
     return { behavior: parking.behavior(), extra: parking.handlers() };
   });
@@ -84,7 +84,7 @@ export async function startHousehold(s: HouseholdSite): Promise<Household> {
     { name: 'delicacies', service: 'commerce', filters: [{ path: 'category', op: 'in', values: ['food.seafood', 'food.meat'] }], mode: 'ask' }] }, 5_000_00);
   const car = await thing('car', 'car', 'Car', [
     repairForDevice({ chain: s.chain, arbiters, workshops: [{ did: workshop.did, url: shopOrg.url }] }),
-    parkingForDevice({ chain: s.chain, arbiters, lots: [{ did: parking.did, url: lotOrg.url, lot: 'Central Phuket P1' }], warn_ms: 20_000 })], { until, otherwise: 'ask', rules: [
+    parkingForDevice({ chain: s.chain, arbiters, lots: [{ did: parking.did, url: lotOrg.url, lot: 'Andaman Mall P1' }], warn_ms: 20_000 })], { until, otherwise: 'ask', rules: [
     { name: 'parking', service: 'parking', mode: 'auto', max: m(300_00), limits: [{ per_ms: DAY, count: 500 }] },
     { name: 'small maintenance', service: 'repair', filters: [{ path: 'work', op: 'in', values: ['oil change', 'tyre rotation'] }], mode: 'auto', max: m(3_000_00), limits: [{ per_ms: DAY, count: 50 }] }] }, 20_000_00);
   return { spec: s.spec, gw, fridge, car, workshop, parking, stop: () => { fridge.stop(); car.stop(); srv.stop(true); gw.agent.close(); } };
@@ -94,7 +94,7 @@ export async function startHousehold(s: HouseholdSite): Promise<Household> {
 export class HouseholdLife {
   private running = true;
   private n = 0;
-  constructor(readonly h: Household, private readonly d: Director, private readonly r: Rand, private readonly pause: (min: number, max: number) => Promise<unknown>, private readonly log: (s: string) => void) { void this.answers(); }
+  constructor(readonly h: Household, private readonly d: Director, private readonly r: Rand, private readonly pause: (min: number, max: number) => Promise<unknown>, private readonly log: (s: string) => void, private readonly calm = 1) { void this.answers(); }
   stop() { this.running = false; }
   private seen(p: Party, ok: () => boolean) { return new Promise<void>(res => { if (ok()) return res(); const off = p.on(() => { if (ok()) { off(); res(); } }); }); }
   private say(e: unknown) { if (this.running) this.log(`household: ${(e as Error).message}`); }
@@ -186,7 +186,7 @@ export class HouseholdLife {
 
   /** From time to time, forever. */
   run() {
-    const again = async (min: number, max: number, f: () => Promise<unknown>) => { await this.pause(2, 6); while (this.running) { await f().catch(x => this.say(x)); await this.pause(min, max); } };
+    const again = async (min: number, max: number, f: () => Promise<unknown>) => { await this.pause(2, 6); while (this.running) { await f().catch(x => this.say(x)); await this.pause(min * this.calm, max * this.calm); } };
     void again(25, 60, () => this.eat());
     let trips = 0;
     void again(20, 45, () => trips++ % 3 === 1 ? this.repair() : this.park());
