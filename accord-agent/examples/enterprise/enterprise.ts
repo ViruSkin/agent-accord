@@ -13,6 +13,11 @@ export interface EnterprisePlan {
   buyers: Buyer[];
   /** Up to this amount any one accountant or director agrees; above it — one more of them. */
   one_signature: PurseMoney;
+  /**
+   * Everything above the threshold goes only to the winners of tenders (ADR 0168). control — an agent of the enterprise that checks it (TenderControl). The threshold
+   * is for all purchases of a period together: the network counts them, so splitting one into small ones gives nothing.
+   */
+  tender?: { control: PurseMember; above: PurseMoney; period_ms: number };
 }
 const DAY = 86_400_000;
 const aloneRule = (b: Buyer) => ({ name: `${b.member.name} alone`, of: [b.member.did], votes: 1, max: b.alone, per: b.per ?? { count: 10, ms: DAY } });
@@ -21,9 +26,15 @@ const aloneRule = (b: Buyer) => ({ name: `${b.member.name} alone`, of: [b.member
 export function enterpriseCharter(p: EnterprisePlan): PurseCharter {
   const signers = [...p.accountants, ...p.directors].map(m => m.did);
   if (signers.length < 2) throw new Error('two signatures need at least two people: an accountant and a director');
-  return { name: p.name, members: [...p.directors, ...p.accountants, ...p.buyers.map(b => b.member)], share: 'none', change: { of: p.directors.map(m => m.did), votes: p.directors.length },
-    rules: [...p.buyers.map(aloneRule), { name: 'one signature', of: signers, votes: 1, max: p.one_signature }, { name: 'two signatures', of: signers, votes: 2 }] };
+  const t = p.tender, base = { name: p.name, share: 'none' as const, change: { of: p.directors.map(m => m.did), votes: p.directors.length } }, members = [...p.directors, ...p.accountants, ...p.buyers.map(b => b.member)];
+  if (!t) return { ...base, members, rules: [...p.buyers.map(aloneRule), { name: 'one signature', of: signers, votes: 1, max: p.one_signature }, { name: 'two signatures', of: signers, votes: 2 }] };
+  // without a tender: by all these rules together at most the threshold in a period
+  const alone = p.buyers.map(b => ({ ...aloneRule(b), per: { count: b.per?.count ?? 1, ms: Math.max(t.period_ms, b.per?.ms ?? 0) } })), spent = alone.reduce((n, r) => n + r.max.amount * r.per.count, 0), left = Math.floor((t.above.amount - spent) / p.one_signature.amount);
+  if ([p.one_signature, ...p.buyers.map(b => b.alone)].some(m => m.currency !== t.above.currency) || left < 1) throw new Error('without a tender more than the threshold could be spent: lower the limits of the buyers or raise the threshold');
+  return { ...base, members: [...members, t.control], rules: [...alone, { name: 'one signature', of: signers, votes: 1, max: p.one_signature, per: { count: left, ms: t.period_ms } }, { name: TENDER_RULE, of: [t.control.did], votes: 1 }] };
 }
+/** The rule by which only the control agent decides. */
+export const TENDER_RULE = 'the winner of a tender';
 
 /** The enterprise's node (Node of accord-node): it signs powers of attorney with the enterprise's passport. */
 export interface Enterprise { did: Did; grantPower(rep: Did, scope: PowerScope, o: { ttlMs: number }): HeldDocument; powersGranted(): HeldDocument[]; revokePower(id: string): Promise<{ ok: boolean; error?: string | null }> }
