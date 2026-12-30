@@ -397,11 +397,14 @@ export class WorldStore {
   }
 }
 
+/** The shares of the companies of the demo world: an amount of them is a number of shares, not money. */
+const COMPANY: Record<string, string> = { TH0000AAA018: 'Andaman Ports', TH0000BBB020: 'Bay Energy' }
 export const fmt = (amount: number | null | undefined, currency = 'THB') => {
   if (typeof amount !== 'number') return '—'
+  if (/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(currency)) return `${amount.toLocaleString('en-US')} ${amount === 1 ? 'share' : 'shares'} of ${COMPANY[currency] ?? currency}`
   const v = amount / 100
   const s = v.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(v) ? 0 : 2, maximumFractionDigits: 2 })
-  return currency === 'THB' ? '฿' + s : currency + ' ' + s
+  return currency === 'THB' ? '฿' + s : currency === 'EUR' ? '€' + s : currency + ' ' + s
 }
 
 export function roleWord(role: string) {
@@ -462,6 +465,14 @@ function titled(offer: Body): string | undefined {
     case 'lease': return t.month === undefined ? String(q[0]?.unit ?? t.unit ?? '') || undefined : `Rent, month ${Number(t.month) + 1}`
     case 'telecom': return t.period === undefined ? String(obj(q[0]?.plan).code ?? '') || undefined : `Mobile, month ${Number(t.period) + 1}`
     case 'gov': return String(obj(q[0]).title ?? '') || undefined
+    case 'tours': return String(obj(q[0]?.trip).title ?? '') || undefined
+    case 'fund': return String(obj(q[0]?.campaign).title ?? '') || undefined
+    case 'property': return String(q.find(x => x.description)?.description ?? '') || undefined
+    case 'credit': return `A loan of ฿${(Number(obj(q[0]?.principal).amount) / 100).toLocaleString('en-US')}`
+    case 'exchange': return `${fmt(Number(obj(q[0]?.give).amount), String(obj(q[0]?.give).currency))} to ${obj(q[0]?.get).currency === 'THB' ? 'baht' : String(obj(q[0]?.get).currency)}`
+    case 'stocks': return `Shares of ${COMPANY[String(q[0]?.asset)] ?? String(q[0]?.asset ?? 'a company')}, a sealed order`
+    case 'payroll': return t.period === undefined ? `Work: ${String(q[0]?.position ?? '')}` : `The salary for month ${Number(t.period) + 1}`
+    case 'benefits': return String(obj(q[0]?.program).title ?? '') || undefined
     case 'works': return list(q[0]?.stages).map(x => String(x.title)).join(', ') || undefined
     case 'transit': return 'A day in the city'
     case 'media': return String(obj(q[0]?.what).title ?? '') || undefined
