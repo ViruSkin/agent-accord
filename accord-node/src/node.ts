@@ -18,7 +18,7 @@ import { keepTrying, refusedByIndexer, rotateParticipantKeys,
   drawnQuote, type ArbiterCandidate, type ArbiterCase, dealRoles,
 } from 'accord-core';
 
-import { Whereabouts, Party, seatOf, drawnArbiter, disputeWithDrawn, showArbiter, type ArbiterSeat, documentUseState, documentUseBody, documentHolding, documentRevocation, documentRevokeBody, type DealEvent, type TxResult, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { Whereabouts, Party, seatOf, drawnArbiter, appealRuling, disputeWithDrawn, showArbiter, type ArbiterSeat, documentUseState, documentUseBody, documentHolding, documentRevocation, documentRevokeBody, type DealEvent, type TxResult, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { Deals, type DealBehavior } from './deals.ts';
 
 export interface NodeConfig {
@@ -473,6 +473,8 @@ export class Node {
   /** The arbiter the network has drawn (waits for the lot after the dispute). */
   drawnArbiter(id: string): Promise<ArbiterCandidate> { return drawnArbiter(this.chain(), this.agreementOf(id).offer, d => this.arbiterUrl(d)); }
   /** Hand our dispute to the drawn arbiter; the fact of the dispute is already on the network. */
+  /** Appeal the ruling in our deal while it waits (spec 06 §Appeal, ADR 0164): another arbiter, at our expense. */
+  appeal(id: string, reason: string, data: Json = null): Promise<ArbiterCase> { return appealRuling(this.chain(), this.keys, this.agreementOf(id), reason, data, this.channel, d => this.arbiterUrl(d)); }
   openDispute(id: string, reason: string, data: Json = null): Promise<ArbiterCase> { return disputeWithDrawn(this.chain(), this.keys, this.agreementOf(id), reason, data, this.channel, d => this.arbiterUrl(d)); }
   /** Show the arbiter sealed parts of our deal: by their names in the terms or in the quotes. Nobody else sees them. */
   showArbiter(id: string, parts: string[], text: string): Promise<ArbiterCase> { return showArbiter(this.chain(), this.keys, this.agreementOf(id), { parts, text }, this.channel, d => this.arbiterUrl(d)); }
