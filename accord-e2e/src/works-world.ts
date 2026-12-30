@@ -29,6 +29,8 @@ export interface WorksWorld {
   dir: string; chain: { did: Did; url: string; chain: string }; trustedChains: { chain: Did; validators: Did[] }[];
   registry: Verifier; registryUrl: string; accreditor: Accreditor; accreditorUrl: string;
   indexer: { ix: Indexer; url: string };
+  /** The accreditors, verifiers and arbiters trusted here, live. */
+  feed: TrustFeed;
   arbiter: { a: Arbiter; url: string }; arbiters: ArbiterChoice;
   mint(to: ShieldedAddress, amount: number): Promise<void>;
   addContractor(name: string, o: { kind: 'company' | 'private'; permits?: string[]; services: ServiceSpec[]; estimate: Estimate; trades?: Trade[]; warranty?: { days: number; fix_days: number; bp: number }; earnest?: { bp: number; due_days: number; counter_days: number }; funds?: number }): Promise<Contractor>;
@@ -87,7 +89,7 @@ export async function startWorksWorld(o: { dir: string; timing: WorksTiming }): 
   const is = await ixServe(ix, 0); stops.push(is);
 
   return {
-    dir: o.dir, chain, trustedChains, registry, registryUrl: url(rs), accreditor, accreditorUrl: url(as), indexer: { ix, url: url(is) },
+    dir: o.dir, feed, chain, trustedChains, registry, registryUrl: url(rs), accreditor, accreditorUrl: url(as), indexer: { ix, url: url(is) },
     arbiter: { a: arbiter, url: url(ars) }, arbiters: { get trusted() { return feed.arbiters(); } }, mint,
     async acceptPassports() {
       const c = await ChainClient.connect(chain.url, chainAccreditor, chain.chain);

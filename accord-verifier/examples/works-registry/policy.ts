@@ -7,7 +7,7 @@ import type { Json } from 'accord-core';
 type Doc = { country: string; number: string };
 const isDoc = (d: unknown): d is Doc => !!d && typeof (d as Doc).country === 'string' && typeof (d as Doc).number === 'string';
 /** Permits the registry confirms: kind of works → claim in the passport. */
-const PERMITS: Record<string, string> = { electric: 'permit_electric', gas: 'permit_gas' };
+const PERMITS: Record<string, string> = { electric: 'permit_electric', gas: 'permit_gas', food_packaging: 'cert_food_packaging' };
 
 export function worksRegistryPolicy(): VerifierPolicy {
   return {

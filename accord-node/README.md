@@ -106,6 +106,8 @@ Starting from code: `startServer(node, port, host, { behavior, extra })`.
 - [examples/works](examples/works/contractor-service.ts) — a contractor (a home repairer or a remote worker, profile `works/v0`,
   ADR 0036): an estimate by stages, work permits in the passport, a guarantee of the arbiter's fee, a stage act with photos or files, delivery,
   stop.
+- [examples/supply](examples/supply/supplier.ts) — a supplier (profile `supply/v0`, ADR 0167): hears of tenders by subscription, bids with promises, shows the required claims, a contract with guarantees, a sample,
+  batches delivered by a meeting; disputes by itself when the buyer keeps silent.
 - [examples/lease](examples/lease/landlord-service.ts) — a landlord letting a home by the month (a private person or an agency, profile `lease/v0`,
   ADR 0037): a title document in the quote, check-in and move-out acts, monthly payments accepted as separate
   deals under the agreement, debt at move-out — from the deposit by the act.

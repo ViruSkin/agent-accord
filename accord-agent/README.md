@@ -145,6 +145,7 @@ Each example is a sphere participant on this framework (the second layer); the s
 - [examples/telecom](examples/telecom/profile.ts) — profile telecom/v0 (accord-protocol/spec/domains/telecom, ADR 0075): telecom, a mobile operator (eSIM only).
 - [examples/tours](examples/tours/profile.ts) — profile tours/v0 (accord-protocol/spec/domains/tours): group excursions and tours with a participant threshold.
 - [examples/works](examples/works/order.ts) — a client ordering works (ADR 0036, profile works/v0).
+- [examples/supply](examples/supply/buyer.ts) — a buyer of an enterprise or an agency (ADR 0167, profile supply/v0): a tender with requirements and points, contracts with the winners, a sample, batches.
 
 ## Running
 

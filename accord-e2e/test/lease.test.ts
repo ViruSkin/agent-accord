@@ -49,7 +49,7 @@ async function leaseAndMoveIn(l: Landlord, unit: string, months: number, autopay
 }
 
 beforeAll(async () => {
-  w = await startLeaseWorld({ dir: new URL('../.test-data/lease/', import.meta.url).pathname, timing });
+  w = await startLeaseWorld({ dir: new URL(`../.test-data/lease${process.env.PART ?? ''}/`, import.meta.url).pathname, timing });
   somchai = await w.addLandlord('Somchai', { kind: 'private', units: [
     { id: 'PKT-KATA-12A', kind: 'apartment', rooms: 1, area_m2: 38, rent: { amount: RENT, currency: CUR }, deposit: { amount: DEPOSIT, currency: CUR }, location: { lat_e6: 7_891_000, lon_e6: 98_301_000 }, furnished: true }] });
   homes = await w.addLandlord('Andaman Homes', { kind: 'company', units: [
@@ -238,8 +238,8 @@ describe('auction for the right to rent (ADR 0084)', () => {
     await balanceIs(bob.party!, b0);
     // the first month is the whole bid: 1,600,000 at conclusion + 200,000 of the bid deposit; the deposit for the home is in escrow
     await balanceIs(ann.party!, a0 - 1_800_000 - DEPOSIT);
-    await kamala.node.party!.wallet.waitUntil(() => !!kamala.auction.state(lot)?.credited);
-    expect(kamala.auction.state(lot)).toMatchObject({ bought: true, credited: true });
+    await kamala.node.party!.wallet.waitUntil(() => !!kamala.auction.state(lot)?.slots?.[0]?.credited);
+    expect(kamala.auction.state(lot)!.slots![0]).toMatchObject({ bought: true, credited: true });
     for (const a of [ann, bob]) { stopBidTimers(a); stopTimers(a); }
   });
 });
@@ -282,8 +282,8 @@ describe('auction reserve (ADR 0084)', () => {
     const [r] = await Promise.all([naiharn.checkIn(id, act, door), signCheckin(bob, id, act, UNIT, phone)]);
     expect(r.ok).toBe(true);
     await balanceIs(bob.party!, b0 - 1_650_000 - DEPOSIT);
-    await naiharn.node.party!.wallet.waitUntil(() => !!naiharn.auction.state(lot)?.credited);
-    expect(naiharn.auction.state(lot)).toMatchObject({ credited: true, offer: { deal: bobBid, rank: 1, price: 1_650_000 } });
+    await naiharn.node.party!.wallet.waitUntil(() => !!naiharn.auction.state(lot)?.slots?.[0]?.credited);
+    expect(naiharn.auction.state(lot)!.slots![0]).toMatchObject({ credited: true, deal: bobBid, rank: 1, price: 1_650_000 });
     for (const a of [ann, bob, cat]) { stopBidTimers(a); stopTimers(a); }
     naiharn.stop();
   });
@@ -349,11 +349,11 @@ describe('landlord restart in the middle of the purchase (ADR 0084)', () => {
     karon.node.stopWatching();
     const id = await signLease(ann, q, { chain: w.chain, autopay: false });
     await ann.party!.idle();
-    expect(karon.auction.state(lot)?.bought).toBeFalsy();
+    expect(karon.auction.state(lot)?.slots?.[0]?.bought).toBeFalsy();
     // connected again: a snapshot of open deals — the first month is paid, the purchase is marked, the guarantee for the arbiter is put up once
     const party = await karon.node.connectChain(w.chain);
     const guarantees = (p: typeof party) => (p.deal(id)?.lines ?? []).filter(l => l?.payout === 2 && l.funder === 'landlord');
-    await new Promise<void>(r => { const check = () => { if (karon.auction.state(lot)?.bought && guarantees(party).length) r(); }; party.on(check); check(); });
+    await new Promise<void>(r => { const check = () => { if (karon.auction.state(lot)?.slots?.[0]?.bought && guarantees(party).length) r(); }; party.on(check); check(); });
     // a second snapshot (one more connection) repeats nothing
     karon.node.stopWatching();
     const again = await karon.node.connectChain(w.chain);
@@ -362,7 +362,7 @@ describe('landlord restart in the middle of the purchase (ADR 0084)', () => {
     // the winner's purchase deadline has passed — nothing was offered to the reserve
     const lapse = Date.parse(karon.auction.state(lot)!.lot.closes_at) + 5_000 + 30_000 + 2_000;
     await Bun.sleep(Math.max(0, lapse - Date.now()));
-    expect(karon.auction.state(lot)?.offer).toBeUndefined();
+    expect(karon.auction.state(lot)?.slots?.[0]?.turn ?? 0).toBe(0);
     expect(outcomes.filter(o => o.deal === bobBid)).toHaveLength(1);
     for (const a of [ann, bob]) { stopBidTimers(a); stopTimers(a); }
     karon.stop(); karon.node.stopWatching();

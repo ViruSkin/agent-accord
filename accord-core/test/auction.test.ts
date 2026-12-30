@@ -1,6 +1,6 @@
 // Auction (ADR 0084): the result is verified by a bidder — signature, reveals, winner rule, own bid.
 import { describe, expect, test } from 'bun:test';
-import { generateKeyPair, bidCommit, signAuctionResult, verifyAuctionResult, auctionWinner, expectedMark, reserveOfferErrors, auctionFindings, type AuctionResult, type BidFact } from '../src/index.ts';
+import { generateKeyPair, bidCommit, signAuctionResult, verifyAuctionResult, auctionWinner, expectedMark, reserveOfferErrors, auctionFindings, bidPoints, ruleErrors, type AuctionResult, type BidFact } from '../src/index.ts';
 
 const org = generateKeyPair(), lot = 'lot-1';
 const bid = (deal: string, amount: number, salt = 's' + deal) => ({ deal, commit: bidCommit({ lot, amount, salt }), amount, salt });
@@ -59,5 +59,28 @@ describe('auction: result', () => {
     expect(auctionFindings({ organizer: org.did, lot, deal: 'a', commit: a.commit, facts: [reveal(a), mark('reserve'), mark('won', { after: [] })] })).toHaveLength(1);
     // holding a loser's deposit "in reserve" is a violation
     expect(auctionFindings({ organizer: org.did, lot, deal: 'c', commit: c.commit, facts: [reveal(c), mark('reserve')] }).join()).toMatch(/marked "reserve", but by its own result the bid lost/);
+  });
+  test('points (ADR 0167): a dearer bid with better promises wins; values out of the limits do not take part; several winners, then the reserve', () => {
+    const rule = { min_price: 100, reverse: true as const, max_price: 1_100, winners: 2, score: { price: 5_000, criteria: [{ name: 'days', weight: 3_000, best: 5, worst: 15 }, { name: 'warranty', weight: 2_000, best: 24, worst: 0 }] } };
+    const b = (deal: string, amount: number, days: number, warranty: number) => { const values = { days, warranty }, salt = 's' + deal; return { deal, commit: bidCommit({ lot, amount, salt, values }), amount, salt, values }; };
+    const cheap = b('cheap', 500, 15, 0), good = b('good', 600, 5, 24), mid = b('mid', 600, 10, 12), late = b('late', 100, 16, 24);
+    expect([bidPoints(rule, cheap), bidPoints(rule, good), bidPoints(rule, mid)]).toEqual([3_000_000_000, 7_500_000_000, 5_000_000_000]);
+    const r = signAuctionResult(org, { lot, ...rule, reserve: 1, bids: [cheap, good, mid, late] });
+    expect(['good', 'mid', 'cheap', 'late'].map(d => expectedMark(r, d).event)).toEqual(['won', 'won', 'reserve', 'lost']);
+    expect(verifyAuctionResult(r, { organizer: org.did, lot, rule }).ok).toBe(true);
+    expect(reserveOfferErrors(r, 'cheap', ['good', 'mid'], 1)).toEqual([]);
+    expect(reserveOfferErrors(r, 'cheap', ['good', 'mid'], 2)).toHaveLength(1);
+    // other weights than announced; changed promises
+    expect(verifyAuctionResult(r, { organizer: org.did, lot, rule: { ...rule, score: { ...rule.score, price: 6_000 } } }).ok).toBe(false);
+    expect(signAuctionResult(org, { lot, ...rule, bids: [{ ...good, values: { days: 5, warranty: 1 } }] }).bids[0]!.amount).toBeNull();
+    expect(ruleErrors({ ...rule, score: { ...rule.score, price: 1 } })).toHaveLength(1);
+  });
+  test('a refusal is in the result only where the lot allows it; the bidder and the arbiter see the reason', () => {
+    const rule = { min_price: 1, reverse: true as const, max_price: 1_000 }, a = { ...bid('a', 100), refused: 'a certificate is required' }, b = bid('b', 200);
+    const r = signAuctionResult(org, { lot, ...rule, open: true, bids: [a, b] });
+    expect([r.winner, expectedMark(r, 'a').event]).toEqual(['b', 'refused']);
+    expect(verifyAuctionResult(r, { organizer: org.did, lot }).ok).toBe(true);
+    expect(auctionFindings({ organizer: org.did, lot, deal: 'a', commit: a.commit, facts: [{ event: 'reveal', role: 'bidder', data: { amount: 100, salt: a.salt } }, { event: 'refused', role: 'organizer', data: { result: r } }] })).toEqual(['the organizer refused the bid: a certificate is required']);
+    expect(verifyAuctionResult(signAuctionResult(org, { lot, ...rule, bids: [a, b] }), { organizer: org.did, lot }).ok).toBe(false);
   });
 });

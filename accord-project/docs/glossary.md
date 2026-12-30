@@ -105,7 +105,10 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Earnest money | A payer's line that counts toward the price. If the payer backs out or does not pay the rest by the deadline, the earnest money goes to the recipient; if the recipient backs out, the payer gets the earnest money back plus the counter-earnest (ADR 0079). | ✅ |
 | Counter-earnest | A deposit by the recipient of the earnest money, of the same amount: if the recipient backs out, it goes to the payer — "double" is enforced by the network (ADR 0079). | ✅ |
 | Auction | A sale to whoever offers more: sealed bids with a bid deposit, reveal after closing, a signed result (`auction/v0`, ADR 0084). | ✅ |
-| Tender | A reverse auction: a client announces work with a price ceiling, contractors submit sealed prices, the lowest wins (`auction/v0`, `reverse`, ADR 0084). | ✅ |
+| Tender | A reverse auction: a client announces what is needed with a price ceiling, suppliers or contractors submit sealed bids; the lowest price wins, or the most points (`auction/v0`, `reverse`, ADR 0084, 0167). | ✅ |
+| Points | The rule of choice in a tender: weights of the price and of the promises announced in advance; everybody counts the same number (`score`, ADR 0167). | ✅ |
+| Award | The published result of a public tender: all bids, who made them, the refusals and the winners, signed by the buyer (ADR 0167). | ✅ |
+| Standstill | The time after the result of a public tender when no contract is concluded, so that a refusal can be disputed (ADR 0167). | ✅ |
 | Deal client | The side that proposes an agreement and pays: quotes, collecting acceptances, payment and facts on the network; shared by the agent and the node (ADR 0086). | ✅ |
 | Bid commitment | A hash of the lot, the amount and a random salt in an auction participant's deal: nobody sees the bid before the reveal (ADR 0084). | ✅ |
 | Auction reserve | The next bids in order, whose deposit is held until the winner completes the purchase: if the purchase falls through, the lot is offered to the next bidder at their own bid; taking it is voluntary, and a bidder who declines gets the deposit back (`reserve`, ADR 0084). | ✅ |

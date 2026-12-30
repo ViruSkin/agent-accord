@@ -42,6 +42,11 @@ bun examples/commerce/buy.ts --data data/me --chain <network did>=http://127.0.0
 bun run cli fact <id> received --data data/me --chain http://127.0.0.1:7600 --chain-id accord-local
 ```
 
+## Purchases of an enterprise — [supply/buyer.ts](supply/buyer.ts)
+
+Profile `supply/v0` (ADR 0167): `Procurement.open` announces a tender, `sign` concludes the contract with the winner of a place, `sample` and `approve`, then
+`order`, `receive` (the meeting at the gate) and `accept` for each batch; `dispute`, `finish`.
+
 ## Works under contract — [works/order.ts](works/order.ts)
 
 Profile `works/v0` (ADR 0036), payment by stages per spec 05 §Stages:

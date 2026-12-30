@@ -257,7 +257,7 @@ one price. A period `market` (a string of the venue, distinct for each period) c
 
 ## Auction (v0, ADR 0084)
 The `auction/v0` profile is common to all spheres. The organizer's lot: `{ lot, currency, min_price, deposit, closes_at,
-reveal_ms, pay_ms, about?, reverse?, max_price?, reserve? }` (quote `{ auction: lot }` →
+reveal_ms, pay_ms, about?, reverse?, max_price?, reserve?, score?, winners?, open? }` (quote `{ auction: lot }` →
 `{ lot, arbiters, deal_key, pay_to }`). `about` is what is being auctioned (the organizer's description). Reverse
 auction (`reverse: true`): a bid is the price at which the participant will do the work;
 `min_price ≤ amount ≤ max_price` is allowed, the lowest wins (among equals, the smaller `commit`); `reverse` and
@@ -295,6 +295,14 @@ participant MAY each be either a person's agent or a node.
   same result and order. The price is its bid, and the bid deposit is credited (`bought`/`credited`/`settled` as for the
   winner). After `credited` the organizer SHOULD submit `lost` to the remaining reserves. A `reserve` mark out of the
   result order is a violation for the arbiter (`auctionFindings`).
+- **Points** (`score`, only with `reverse` and `max_price > min_price`, ADR 0167): `{ price, criteria: [{ name, weight, best, worst }] }`, up to 16 criteria, the weights with `price` are 10000 in all. A bid has `values` — an integer for each criterion, not worse than `worst`;
+  they are in the digest (`hashId({ lot, amount, salt, values })`) and in `reveal`. The points are the sum of ⌊weight · 10⁶ · part⌋, where the part is `(max_price − amount) / (max_price − min_price)` for the price and `|value − worst| / |best − worst|` for a criterion,
+  1 at most. More points win; then the lower price, then the smaller `commit`.
+- **Several winners** (`winners`: 1…16): the first `winners` bids in order get `won`; the place of a bid is its number in the order from zero. The reserve follows them. A place whose purchase has failed is offered to the next one in the reserve: `won { result, after, slot }`, `after` — all the bids ahead
+  of it. The purchase deadline of the n-th buyer of a place is `reveal_ms + n · pay_ms`. The facts `bought`, `credited`, `settled` concern the place of that deal.
+- **Admission**: a bid MAY have `evidence` in its terms, sealed for the organizer: what the lot requires. Without `open` the organizer refuses such a bid at once. With `open: true` it MUST accept it and mark it: `refused: <reason>` in the bid of the signed result; such a bid does not take part, and its fact is
+  `refused { result }` instead of `lost`. The bid deposit goes back at the purchase deadline, until then the refusal can be disputed; the arbiter compares the lot, the reason and `evidence`. `refused` without `open` makes the result invalid.
+- `score`, `winners` and `open` are part of the signed result; a participant MUST compare them with the lot it has seen.
 - Restart: after connecting, the organizer and the participant MUST re-read the snapshot of their open auction deals and
   set the one-shot triggers again (result, purchase deadline, reveal). A repeated event MUST NOT change the outcome.
   This is a general rule for any party to a deal that acts on events: after connecting, take a snapshot of open deals
