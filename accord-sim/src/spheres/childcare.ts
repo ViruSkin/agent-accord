@@ -10,7 +10,7 @@ export const childcare: StartSphere = async s => {
   const m = await s.member({ id: 'nursery', role: 'nursery', name: 'Little Turtles Nursery', from: s.notary, claims: { legal_name: 'Little Turtles Nursery', childcare_license: true }, where: { profile: { description: 'Children from 2 to 6, paid by the day' } },
     serve: n => { nursery = new Carer(n, { chains: [s.chain.did], arbiters: s.accepted, currency: s.currency, tariff: { day: 600_00, absent: 100_00, late_step: 50_00, late_ms: 15 * MINUTE, max_late: 200_00 }, notice_ms: 1_000, plan: { bill_ms: 5 * MINUTE, claim_ms: 30_000 }, places: 12, early_ms: MINUTE, trust: () => s.feed.view }); return { behavior: nursery.behavior(), extra: nursery.handlers() }; } });
   s.onStop(() => nursery.stop());
-  const mother = await s.person({ id: 'mother', name: 'Ploy Srisai', from: s.notary, area: 'Rawai' }), granddad = await s.person({ id: 'granddad', name: 'Somsak Srisai', from: s.notary, area: 'Rawai' });
+  const mother = await s.person({ id: 'nursery-mother', name: 'Ploy Srisai', from: s.notary, area: 'Rawai' }), granddad = await s.person({ id: 'nursery-granddad', name: 'Somsak Srisai', from: s.notary, area: 'Rawai' });
   const door = async (who: Agent, whose: HashId | Pass, kind: 'in' | 'out') => {
     const id = typeof whose === 'string' ? whose : whose.deal, [desk, phone] = proximityPair(), here = Promise.withResolvers<void>();
     // the nursery's tablet speaks when somebody has said they are at the door
