@@ -1,6 +1,6 @@
 // Message envelope. spec: 10
 import { canonicalBytes, assertAccordJson, type Json } from './canonical.ts';
-import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
+import { isDid, signBytes, signBytesApart, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
 import { isTime } from './time.ts';
 
@@ -45,7 +45,7 @@ export interface NewEnvelope {
   id?: string;
 }
 
-export function createEnvelope(keys: KeyPair, input: NewEnvelope): Envelope {
+function unsigned(keys: KeyPair, input: NewEnvelope): UnsignedEnvelope {
   const now = input.now ?? new Date();
   const ttl = input.ttlMs ?? DEFAULT_TTL_MS;
   const u: UnsignedEnvelope = {
@@ -61,7 +61,16 @@ export function createEnvelope(keys: KeyPair, input: NewEnvelope): Envelope {
   };
   const errors = structuralErrors(u, false);
   if (errors.length) throw new TypeError(`invalid envelope: ${errors.join('; ')}`);
+  return u;
+}
+export function createEnvelope(keys: KeyPair, input: NewEnvelope): Envelope {
+  const u = unsigned(keys, input);
   return { ...u, sig: toB64u(signBytes(keys, envelopeSigningBytes(u))) };
+}
+/** For events to many subscribers: does not hold up the participant while a root key set signs. */
+export async function createEnvelopeApart(keys: KeyPair, input: NewEnvelope): Promise<Envelope> {
+  const u = unsigned(keys, input);
+  return { ...u, sig: toB64u(await signBytesApart(keys, envelopeSigningBytes(u))) };
 }
 
 /** Reply to a message: addressed to the sender, refers to its id. */
