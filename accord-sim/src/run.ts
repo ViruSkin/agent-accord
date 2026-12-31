@@ -5,6 +5,7 @@
 import { parseArgs } from 'node:util';
 import { appendFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { heapStats } from 'bun:jsc';
 import { generateWorld } from './spec.ts';
 import { startSimWorld } from './world.ts';
 import { Director } from './director.ts';
@@ -48,6 +49,13 @@ if (!o['no-web'] && !o['public-port']) {
 }
 
 const director = new Director(world, { speed: Number(o.speed ?? 1), calm: Number(o.calm ?? 1), log });
+// kill -USR2 <PID>: what the memory is taken by, into the log
+process.on('SIGUSR2', () => {
+  Bun.gc(true);
+  const h = heapStats(), m = process.memoryUsage(), mb = (n: number) => Math.round(n / 1e6);
+  log(`memory, MB: rss ${mb(m.rss)}, heap ${mb(h.heapSize)}, of it outside the objects ${mb(h.extraMemorySize)}, buffers ${mb(m.arrayBuffers)}; ` +
+    Object.entries(h.objectTypeCounts).sort((a, b) => b[1] - a[1]).slice(0, 14).map(([k, n]) => `${k} ${n}`).join(', '));
+});
 let stopping = false;
 const stop = async () => {
   if (stopping) return;

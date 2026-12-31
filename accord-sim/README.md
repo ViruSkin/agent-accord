@@ -81,7 +81,7 @@ bun test                      # generation is deterministic, all catalogs pass t
 `systemctl --user enable --now accord-demo` (and `loginctl enable-linger` once, so that it lives without a login).
 - `--public-port 7960` — the screen and a light stream for anybody, reading only, on this machine; a tunnel or a proxy leads to it. If the proxy is on another machine: `--public-host <address in the private network>`. Nothing is recorded.
 - `--calm 8` — pauses between purchases are 8 times longer, about one purchase a minute in all: two weak cores are enough. The stories keep their pace.
-- `--duration 86400` — a new world every day.
+- `--duration 21600` — a new world every six hours. `kill -USR2 <PID>` writes to the log what the memory is taken by.
 
 ## License
 [Apache 2.0](LICENSE): free to use, modify and deploy, including in commercial and government systems; the license includes a
