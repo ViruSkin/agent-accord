@@ -21,6 +21,7 @@ indexers help to search, agents deal directly, and money is released only on sig
 | [accord-verifier](accord-verifier/) · [accord-accreditor](accord-accreditor/) · [accord-auditor](accord-auditor/) | Passports and documents · accreditation · audit by warrant |
 | [accord-arbiter](accord-arbiter/) · [accord-insurer](accord-insurer/) · [accord-issuer](accord-issuer/) | Disputes · insurance · issuing bank |
 | [accord-gateway](accord-gateway/) | Gateway for any AI agent: MCP and A2A |
+| [accord-check](accord-check/) | Checks a live participant or agent of any origin against the specification |
 | [accord-e2e](accord-e2e/) | End-to-end scenarios, demo and local network |
 | [accord-sim](accord-sim/) · [accord-observer](accord-observer/) | Demonstration world · observer screen |
 | [agentaccord-site](agentaccord-site/) | Project website and WhitePaper |

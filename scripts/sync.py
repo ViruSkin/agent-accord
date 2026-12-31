@@ -74,7 +74,8 @@ def carry(repo: Path) -> None:
 def main() -> None:
     if git('status', '--porcelain'):
         sys.exit('the public repository has uncommitted changes')
-    repos = sorted(p for p in ROOT.iterdir() if p != HERE and (p / '.git').is_dir())
+    repos = sorted(p for p in ROOT.iterdir() if p != HERE and (p / '.git').is_dir()
+                   and subprocess.run(['git', 'rev-parse', '-q', '--verify', 'HEAD'], cwd=p, capture_output=True).returncode == 0)  # not before its first commit
     head = git('rev-parse', 'HEAD')
     fresh, index = [], []
     for repo in repos:
