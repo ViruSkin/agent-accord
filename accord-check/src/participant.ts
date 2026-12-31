@@ -218,7 +218,7 @@ async function checkSearch(r: Report, c: Ask & { query?: SearchQuery | undefined
   await r.check(G, 'the results are signed, complete and match the query', '03 §Search', async () => {
     const s = schemas.find(y => y.id === c.query!.schema || y.body.name === c.query!.schema as string);
     need(s, 'the indexer has no schema of the query');
-    const query = { v: 0, ...c.query!, schema: s.id } as SearchQuery;
+    const query = { ...c.query!, v: 0, schema: s.id } as SearchQuery;
     const x = await ask(MT_INDEXER_SEARCH, query as unknown as Json);
     need(x.type === MT_INDEXER_RESULTS, `got ${x.type} ${JSON.stringify(x.body).slice(0, 200)}`);
     const v = verifySearchResults(x.body, { indexer: to, query, schema: s.body });
