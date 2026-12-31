@@ -12,6 +12,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { verifyUserCredential, verifyHybridJws, b64uJson, readJson, writeJson, VCT_USER, type Json, type Did, type TrustView } from 'accord-core';
+import { sameJson } from 'accord-core';
 import type { DelegationRequest, DelegateData } from './surface.ts';
 import type { Gateway } from '../gateway.ts';
 import type { Tool } from '../tools.ts';
@@ -183,7 +184,7 @@ export class Ap2 {
     const th = v.payload.transaction_data_hashes;
     if (!Array.isArray(th) || th.length !== 1 || th[0] !== sha256b64u(d.req.transaction_data[0]!)) throw new Ap2Error('invalid_credential', 'the wrong transaction_data was signed');
     if (v.digests.length !== d.mandates.length || v.mandates.length !== d.mandates.length
-      || v.mandates.some((m, i) => m.digest !== v.digests[i] || JSON.stringify(m.mandate) !== JSON.stringify(d.mandates[i]))) throw new Ap2Error('invalid_mandate', 'the signed mandates are not those in the request');
+      || v.mandates.some((m, i) => m.digest !== v.digests[i] || !sameJson(m.mandate, d.mandates[i]))) throw new Ap2Error('invalid_mandate', 'the signed mandates are not those in the request');
     if (this.gw.confirmation(d.confirmation)?.status !== 'pending') throw new Error('the request has already been decided');
     this.delegations.delete(id);
     const one = (i: number): SdToken[] => [cred, { jwt: link.jwt, disclosures: [link.disclosures[i]!] }];
@@ -332,7 +333,7 @@ export class Ap2 {
     if (typeof closed.exp === 'number' && t > closed.exp + SKEW_S) throw new Ap2Error('invalid_mandate', 'the closed mandate has expired');
     // fields set in the open mandate do not change in the closed one (AP2 §Verification and Processing Rules, item 2)
     for (const f of ['payee', 'payment_amount', 'payment_instrument', 'execution_date'] as const)
-      if (f in open && JSON.stringify(open[f]) !== JSON.stringify(closed[f])) throw new Ap2Error('invalid_mandate', `${f} was changed relative to the open mandate`);
+      if (f in open && !sameJson(open[f], closed[f])) throw new Ap2Error('invalid_mandate', `${f} was changed relative to the open mandate`);
     return { tokens, ref, rec, open, closed };
   }
 
