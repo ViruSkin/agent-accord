@@ -79,7 +79,12 @@ export type Cond =
    * settles every deal that refers to it. field with min and max — the value is within these bounds; ms — this much time has
    * passed since it was posted.
    */
-  | { posted: { by: Did; topic: string; field?: string; min?: number; max?: number; ms?: number } };
+  | { posted: { by: Did; topic: string; field?: string; min?: number; max?: number; ms?: number } }
+  /** An earlier payout of this plan is decided this way (spec 05 §Condition language): a long schedule does not repeat the same condition in every payout. */
+  | { payout: { n: number; is: PayoutOutcome } };
+export type PayoutOutcome = 'released' | 'cancelled';
+/** The most a plan may hold: payouts, and bytes of its canonical form (spec 05 §Network). */
+export const MAX_PAYOUTS = 40, MAX_PLAN_BYTES = 64 * 1024;
 
 /** A common fact as the network keeps it: whole numbers by name and the moment of posting. */
 export interface PostedFact { values: Record<string, number>; at: number }
@@ -139,7 +144,8 @@ export interface EscrowPlan {
 /** How much the payer locks at opening: the sum of payouts except those from deposits. */
 export const planTotal = (p: EscrowPlan): number => p.payouts.filter(x => !x.from_deposits && x.from_deposit === undefined).reduce((s, x) => s + x.cap, 0);
 
-function condErrors(c: unknown, path: string, roles: Set<string>, out: string[]): void {
+/** before — how many payouts are decided before this condition is looked at: only those may be named. */
+function condErrors(c: unknown, path: string, roles: Set<string>, out: string[], before = 0): void {
   if (typeof c !== 'object' || c === null || Array.isArray(c)) { out.push(`${path}: a condition`); return; }
   const o = c as Record<string, unknown>;
   const role = (r: unknown) => { if (typeof r !== 'string' || !roles.has(r)) out.push(`${path}: role ${String(r)} is not from the agreement`); };
@@ -147,10 +153,10 @@ function condErrors(c: unknown, path: string, roles: Set<string>, out: string[])
   if (keys === 'by,fact') { if (typeof o.fact !== 'string') out.push(`${path}.fact`); role(o.by); return; }
   if (keys === 'all' || keys === 'any') {
     const v = o[keys];
-    if (!Array.isArray(v)) out.push(`${path}.${keys}: a list`); else v.forEach((x, i) => condErrors(x, `${path}.${keys}[${i}]`, roles, out));
+    if (!Array.isArray(v)) out.push(`${path}.${keys}: a list`); else v.forEach((x, i) => condErrors(x, `${path}.${keys}[${i}]`, roles, out, before));
     return;
   }
-  if (keys === 'not') { condErrors(o.not, `${path}.not`, roles, out); return; }
+  if (keys === 'not') { condErrors(o.not, `${path}.not`, roles, out, before); return; }
   if (keys === 'after') {
     const v = o.after as Record<string, unknown> | null;
     if (typeof v?.fact !== 'string' || !Number.isSafeInteger(v.ms) || (v.ms as number) < 0) out.push(`${path}.after: { fact, by, ms }`);
@@ -194,6 +200,11 @@ function condErrors(c: unknown, path: string, roles: Set<string>, out: string[])
     if (!Number.isSafeInteger(v?.at) || (v!.at as number) <= 0) out.push(`${path}.time: { at }`);
     return;
   }
+  if (keys === 'payout') {
+    const v = o.payout as Record<string, unknown> | null;
+    if (!v || Object.keys(v).sort().join() !== 'is,n' || !Number.isSafeInteger(v.n) || (v.n as number) < 0 || (v.n as number) >= before || (v.is !== 'released' && v.is !== 'cancelled')) out.push(`${path}.payout: { n, is: released | cancelled } — an earlier payout`);
+    return;
+  }
   if (keys === 'deadline') {
     const v = o.deadline as Record<string, unknown> | null;
     if (!Number.isSafeInteger(v?.ms) || (v!.ms as number) < 0) out.push(`${path}.deadline: { ms }`);
@@ -211,6 +222,7 @@ export function planErrors(p: unknown, offer: Offer): string[] {
   if (!roles.has(x.payer)) out.push('payer: a role from the agreement');
   if (!isAssetCode(x.currency)) out.push('currency');
   if (!Array.isArray(x.payouts) || !x.payouts.length) out.push('payouts: a non-empty list');
+  else if (x.payouts.length > MAX_PAYOUTS || utf8(JSON.stringify(p)).length > MAX_PLAN_BYTES) out.push(`payouts: no more than ${MAX_PAYOUTS}, the plan no longer than ${MAX_PLAN_BYTES} bytes`);
   else x.payouts.forEach((po, i) => {
     if (!roles.has(po.to)) out.push(`payouts[${i}].to: a role from the agreement`);
     if (!Number.isSafeInteger(po.cap) || po.cap < 0) out.push(`payouts[${i}].cap: an integer ≥ 0`);
@@ -218,8 +230,8 @@ export function planErrors(p: unknown, offer: Offer): string[] {
       const src = Array.isArray(po.amount_from) ? po.amount_from : [po.amount_from];
       if (!src.length || src.some(s => typeof s?.fact !== 'string' || !roles.has(s.by) || typeof s.field !== 'string')) out.push(`payouts[${i}].amount_from`);
     }
-    condErrors(po.release, `payouts[${i}].release`, roles, out);
-    if (po.cancel !== undefined) condErrors(po.cancel, `payouts[${i}].cancel`, roles, out);
+    condErrors(po.release, `payouts[${i}].release`, roles, out, i);
+    if (po.cancel !== undefined) condErrors(po.cancel, `payouts[${i}].cancel`, roles, out, i);
     if (po.from_deposits !== undefined && typeof po.from_deposits !== 'boolean') out.push(`payouts[${i}].from_deposits`);
     if (po.from_deposit !== undefined && (typeof po.from_deposit !== 'string' || !roles.has(po.from_deposit))) out.push(`payouts[${i}].from_deposit: a role from the agreement`);
     if (po.from_deposit !== undefined && po.from_deposits) out.push(`payouts[${i}]: from_deposit and from_deposits together`);
@@ -264,13 +276,14 @@ export function postedRefs(c: Cond | undefined, out: { by: Did; topic: string }[
 /** A party's deposit in the deal (for the deposited condition). */
 export interface DepositInfo { role: string; amount: number; /** Hidden condition the deposit is proven to satisfy. */ cond?: string }
 
-export function evalCond(c: Cond, facts: ReceivedFact[], fundedAt: number, now: number, deposits: DepositInfo[] = [], groups: GroupOutcomes = {}, posted: PostedLookup = () => null): boolean {
+export function evalCond(c: Cond, facts: ReceivedFact[], fundedAt: number, now: number, deposits: DepositInfo[] = [], groups: GroupOutcomes = {}, posted: PostedLookup = () => null, decided: (n: number) => PayoutOutcome | null = () => null): boolean {
   if ('fact' in c && 'by' in c) return !!firstFact(facts, c.fact, c.by);
-  if ('all' in c) return c.all.every(x => evalCond(x, facts, fundedAt, now, deposits, groups, posted));
-  if ('any' in c) return c.any.some(x => evalCond(x, facts, fundedAt, now, deposits, groups, posted));
-  if ('not' in c) return !evalCond(c.not, facts, fundedAt, now, deposits, groups, posted);
+  if ('all' in c) return c.all.every(x => evalCond(x, facts, fundedAt, now, deposits, groups, posted, decided));
+  if ('any' in c) return c.any.some(x => evalCond(x, facts, fundedAt, now, deposits, groups, posted, decided));
+  if ('not' in c) return !evalCond(c.not, facts, fundedAt, now, deposits, groups, posted, decided);
   if ('deposited' in c) return deposits.filter(d => d.role === c.deposited.by && (c.deposited.commit === undefined || d.cond === c.deposited.commit)).reduce((s, d) => s + d.amount, 0) >= c.deposited.min;
   if ('after' in c) { const f = firstFact(facts, c.after.fact, c.after.by); return !!f && now - f.received_at >= c.after.ms; }
+  if ('payout' in c) return decided(c.payout.n) === c.payout.is;
   if ('deadline' in c) return now - fundedAt >= c.deadline.ms;
   if ('group' in c) return groups[c.group.id] === c.group.outcome;
   if ('time' in c) return now >= c.time.at;

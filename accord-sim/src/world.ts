@@ -17,6 +17,7 @@ import { carrierBehavior, publishCard, type CarrierFile } from '../../accord-nod
 import { followAccreditedArbiters, type PlanPolicy, type InsuranceChoice } from '../../accord-node/examples/commerce.ts';
 import type { ArbiterChoice } from '../../accord-agent/examples/commerce/buy.ts';
 import { Agent } from '../../accord-agent/src/index.ts';
+import { Gateway } from '../../accord-gateway/src/index.ts';
 import { Arbiter, startServer as arbiterServe } from '../../accord-arbiter/src/index.ts';
 import { Insurer, startServer as insurerServe } from '../../accord-insurer/src/index.ts';
 import { Issuer, MemoryAccounts, issuerServe, payFromAccount, type IssuerRef } from '../../accord-issuer/src/index.ts';
@@ -68,6 +69,10 @@ export interface SimWorld {
   balance(did: Did): number;
   /** Top up a participant's bank account. */
   topUp(did: Did, amount: number): Promise<void>;
+  /** A visitor of the public demo: a person's gateway with a passport, an address in the city and play money (visitors.ts). */
+  visitor(v: { id: string; name: string }): Promise<{ gw: Gateway; arbiters: ArbiterChoice; leave(): void }>;
+  /** Tell the screen who lives here now. */
+  introduce(): void;
   stop(): void;
 }
 
@@ -385,8 +390,28 @@ export async function startSimWorld(spec: WorldSpec, o: {
   })();
   else { await Promise.all(names.map(settle)); if (names.length) spheres.push(audits); }
   introduce();
+  let visits = 0;
+  const visitor: SimWorld['visitor'] = async v => {
+    const home = spec.buyers[visits++ % spec.buyers.length]!;
+    const gw = await Gateway.init(d(v.id), { zone: home.zone, address: { ...home.address, recipient: v.name } });
+    await passport(gw.agent, { v: verifier, url: url(vs) }, { name: v.name, birth_date: '1990-01-01' });
+    gw.agent.addAccreditor(accreditor.did, url(as));
+    for (const ix of [indexers.goods, indexers.food]) await gw.agent.addIndexer(ix.ix.did, ix.url);
+    accounts.open(gw.did, cur, 20_000_00);
+    gw.agent.setBankAccount(bankRef);
+    await gw.connectChain(chain);
+    joined(gw.did, gw.agent.party!);
+    add({ id: v.id, role: 'buyer', name: v.name, did: gw.did, url: '', passport: verifier.did, places: [{ name: `${home.address.house} ${home.address.street}`, geo: home.zone, kind: 'home' }], profile: { area: 'A visitor of this page', address: home.address_line, guest: true } }, gw.agent.keys);
+    return { gw, arbiters: { get trusted() { return sharedFeed.arbiters(); } }, leave() {
+      gw.agent.close(); parties.delete(gw.did);
+      // their latest deals are still on the screen: the names of the last ones stay for a while
+      const old = participants.filter(p => p.profile?.guest).slice(0, -20);
+      for (const p of old) { participants.splice(participants.indexOf(p), 1); secrets.delete(p.did); }
+    } };
+  };
 
   return {
+    visitor, introduce,
     spec, accreditor, chain, chainNode, mint, indexers, shops, carriers, buyers, household, spheres, peopled, arbiters, insurer: { i: insurer, url: url(insS) }, participants, policy,
     bank: { issuer: bankIssuer, accounts, ref: bankRef },
     balance: did => (parties.get(did)?.wallet.balance(cur) ?? 0) + (accounts.balance(did, cur) ?? 0),

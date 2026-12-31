@@ -1,4 +1,4 @@
-// The public view of an invented world: anybody may look, nobody may change anything. It is a separate port, so the hub's own one,
+// The public view of an invented world: anybody may look, nobody may change anything (only /visit, if it is given, leads further: to a separate service for visitors). It is a separate port, so the hub's own one,
 // where the sources write, never leaves this machine; a tunnel or a proxy leads from the internet to this port.
 // Viewers get a light stream: without signatures, proofs and ciphertext. What is sealed is opened by the hub on request, as on the local screen.
 import { existsSync, readdirSync } from 'node:fs';
@@ -19,7 +19,7 @@ function shorten(x: unknown, only: Set<string> | null, key = ''): unknown {
 export const withoutProofs = (e: unknown) => shorten(e, PROOFS);
 
 export function publicView(o: {
-  port: number; hostname: string; web?: string; maxViewers?: number; snapshotEvents?: number;
+  port: number; hostname: string; web?: string; maxViewers?: number; snapshotEvents?: number; visit?: string;
   recent(n: number): ObservedEvent[]; registry(): Registry; reveal(seq: number): Promise<unknown>;
 }) {
   const maxViewers = o.maxViewers ?? 200, snapshotEvents = o.snapshotEvents ?? 5000;
@@ -54,6 +54,16 @@ export function publicView(o: {
       if (pathname === '/live') {
         if (viewers >= maxViewers) return new Response('too many viewers, try again later', { status: 503 });
         return srv.upgrade(req, { data: { asked: 0 } }) ? undefined : new Response('a WebSocket is expected', { status: 400 });
+      }
+      if (o.visit && (pathname === '/visit' || pathname.startsWith('/visit/'))) {
+        srv.timeout(req, 0);
+        if (Number(req.headers.get('content-length') ?? 0) > 256 * 1024) return new Response('too large', { status: 413 });
+        // the last proxy on the way writes who has come to it at the end of the list
+        const from = req.headers.get('cf-connecting-ip') ?? req.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim() ?? srv.requestIP(req)?.address ?? '';
+        const headers = new Headers({ 'x-visitor': from });
+        for (const h of ['content-type', 'accept', 'authorization', 'x-visit', 'mcp-session-id', 'mcp-protocol-version', 'mcp-method', 'mcp-name', 'last-event-id']) { const v = req.headers.get(h); if (v) headers.set(h, v); }
+        return fetch(o.visit + pathname + new URL(req.url).search, { method: req.method, headers, signal: req.signal, ...(req.method === 'POST' ? { body: req.body } : {}) } as RequestInit)
+          .then(r => new Response(r.body, { status: r.status, headers: r.headers })).catch(() => Response.json({ error: 'The world is waking up. Try again in a minute.' }, { status: 503 }));
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('reading only', { status: 405 });
       const file = files.get(pathname) ?? (/\.\w+$/.test(pathname) ? undefined : files.get('/_shell.html'));   // the screen has its own addresses inside

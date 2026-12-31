@@ -190,3 +190,5 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0170. Insurance](0170-domain-insurance.md) — accepted
 - [0171. Savings and a guarantee fund](0171-domain-savings.md) — accepted
 - [0172. A nursery and a nanny](0172-domain-care.md) — accepted
+- [0173. Long schedules in one deal](0173-long-schedules.md) — accepted
+- [0174. A checker for other people's participants](0174-conformance-checker.md) — accepted

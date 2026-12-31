@@ -25,7 +25,7 @@ export function Shell({ me, title, subtitle, children, wide, bare }: { me?: Part
           <Link to="/" className="font-semibold tracking-tight">Agent Accord <span className="text-muted-foreground">· {store.registry.world?.name ?? 'demo'}</span></Link>
           <Badge variant={status === 'live' ? 'default' : 'secondary'} className="text-[10px]">{replay ? 'replay' : status === 'live' ? '● live' : status}</Badge>
           <nav className="order-last flex w-full gap-1 overflow-x-auto text-sm md:order-none md:ml-3 md:w-auto">
-            {([['/', 'Live'], ['/deals', 'Deals'], ['/backstage', 'Who makes it work'], ['/chain', 'Blockchain'], ['/news', 'News'], ['/network', 'Messages']] as const).map(([to, t]) => <Link key={to} to={to} activeOptions={{ exact: true, includeSearch: false }} activeProps={{ className: 'bg-indigo-50 font-medium text-indigo-700' }} className="rounded-lg px-2.5 py-1 text-slate-600 hover:bg-slate-100">{t}</Link>)}
+            {([['/', 'Live'], ['/try', 'Try it yourself'], ['/deals', 'Deals'], ['/backstage', 'Who makes it work'], ['/chain', 'Blockchain'], ['/news', 'News'], ['/network', 'Messages']] as const).map(([to, t]) => <Link key={to} to={to} activeOptions={{ exact: true, includeSearch: false }} activeProps={{ className: 'bg-indigo-50 font-medium text-indigo-700' }} className="rounded-lg px-2.5 py-1 text-slate-600 hover:bg-slate-100">{t}</Link>)}
           </nav>
           <div className="ml-auto flex items-center gap-2">
             <Picker me={me} pathOf={pathOf} groups={GROUPS.map(([ok, label]) => ({ label, list: ps.filter(p => ok(p.role)) }))} />

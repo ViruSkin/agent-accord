@@ -1,6 +1,7 @@
 # Specification changes
 
 ## [Unreleased]
+- A plan has up to 40 payouts instead of 8, and a condition `payout: { n, is }` on an earlier payout of the same plan (spec 05, ADR 0173); a loan of up to 36 installments fits into one deal.
 - A reserve behind promises (ADR 0169): `backs` in the terms of a stake, transactions `stake.add` and `stake.promise`, `promised` in the leaf of a stake, the message `accord.promise`, the tree of sums (spec 12).
 - Profiles `insurance/v0` (ADR 0170), `savings/v0` (ADR 0171), `care/v0` (ADR 0172).
 - Rules of tenders (ADR 0168): the auction has `one_per_group` with `group` in the result, `parts`, `judges` and judged criteria, the fact `judged` (spec 05 §Auction). **Breaking** in `supply/v0`: quantities are lists by items, `per_prices` in the

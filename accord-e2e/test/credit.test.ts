@@ -10,7 +10,7 @@ let w: World, lender: Lender, bank: { did: string; url: string };
 beforeAll(async () => {
   w = await startWorld({ dir: new URL('../.test-data/credit/', import.meta.url).pathname });
   const org = await w.org('Bank', { legal_name: 'Example Bank', organization: true, lender_license: true }, n => {
-    lender = new Lender(n, { chains: [w.chain.did], currency: CUR, min: 10_000, max: 1_000_000, rate_bp: 1000, collateral_pct: 120, period_ms: 25_000, grace_ms: 5_000, fund_ms: 20_000 });
+    lender = new Lender(n, { chains: [w.chain.did], currency: CUR, min: 10_000, max: 1_000_000, rate_bp: 1000, collateral_pct: 120, period_ms: 25_000, grace_ms: 5_000, fund_ms: 20_000, max_installments: 36 });
     return { behavior: lender.behavior() };
   });
   bank = { did: org.node.did, url: org.url };
@@ -37,7 +37,7 @@ describe('secured loan', () => {
   });
 
   test('an installment is not paid by the deadline with grace — the collateral goes to the bank, the network decides by itself', async () => {
-    const c = await quoteCredit(w.agent, bank as never, { amount: { amount: 50_000, currency: CUR }, installments: 3 });
+    const c = await quoteCredit(w.agent, bank as never, { amount: { amount: 50_000, currency: CUR }, installments: 36 });      // three years in one deal
     const b0 = bal(), k0 = bankBal();
     const r = await takeCredit(w.agent, c, { chain: w.chain, autopay: false });
     expect(await r.done).toBe('collateral_taken');

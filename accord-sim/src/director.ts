@@ -30,7 +30,7 @@ export interface DirectorOptions {
 }
 
 /** The story of a deal and its amounts (hidden on the network — the director remembers them from the quotes). */
-export interface Plan { story: Story; /** null — a device agent bought it. */ buyer: SimBuyer | null; title: string; goods: number; delivery: number; meet(link: ProximityLink): Promise<MeetingToken | null> }
+export interface Plan { story: Story; /** null — a device agent bought it. */ buyer: SimBuyer | null; title: string; goods: number; delivery: number; meet(link: ProximityLink): Promise<MeetingToken | null>; /** The courier has rung: somebody comes to the door. */ door?(): Promise<void> }
 /** A deal fact from a network event. */
 const factOf = (e: DealEvent) => e.kind === 'fact' ? e.change.fact as { event: string; role: string; data: Record<string, Json> } | null : null;
 interface Need { label: string; schema: 'goods' | 'food'; query: (r: Rand) => QueryTemplate['filters']; quantity: (r: Rand) => number; big?: boolean }
@@ -158,19 +158,21 @@ export class Director {
   }
 
   private async deliver(node: SimWorld['carriers'][number]['node'], id: HashId, p: Plan) {
+    await p.door?.();
     const [door, phone] = proximityPair();
     const [cosign] = await Promise.all([node.meet(id, door, { with: 'buyer' }), p.meet(phone)]);
     await node.fact(id, 'delivered', { cosign: cosign as unknown as Json });
   }
 
   /** Settlement: the shop's and the carrier's amounts are hidden on the network but open to all three parties. */
-  private settle(b: SimBuyer, id: HashId, seller: number, carrier: number) {
+  private settle(b: Pick<SimBuyer, 'agent'>, id: HashId, seller: number, carrier: number) {
     const roles = b.agent.deals.agreement(id)!.offer.roles;
     const all = [roles.buyer, roles.seller, roles.carrier].filter((x): x is Did => !!x);
     return b.agent.deals.fact(id, 'settlement', {}, undefined, { seller: { value: seller, to: all }, carrier: { value: carrier, to: all } }).catch(() => {});
   }
 
-  private async dispute(b: SimBuyer, id: HashId, p: Plan, reason: string) {
+  /** Something is wrong: the payout stops, the arbiter the network draws gets the case. */
+  async dispute(b: Pick<SimBuyer, 'agent'>, id: HashId, p: Plan, reason: string) {
     await b.agent.deals.fact(id, 'disputed', { reason }).catch(() => {});
     // without an arbiter — a settlement: nothing to the shop, delivery paid in full
     if (!b.agent.arbiterSeat(id)) return this.settle(b, id, 0, p.delivery);

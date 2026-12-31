@@ -157,5 +157,5 @@ The example is deliberately small. It leaves out:
 
 - [Vision](vision.md): why it is built this way. [Glossary](glossary.md): the words.
 - [Spheres](domains.md): ready examples, from a taxi to a loan. The one closest to your idea is the best start.
-- [Specification](../../accord-protocol/README.md): if you are writing an implementation in another language.
+- [Specification](../../accord-protocol/README.md): if you are writing an implementation in another language. [accord-check](../../accord-check/README.md) then tells you whether your running shop or agent behaves as it must.
 - [accord-node](../../accord-node/README.md) and [accord-agent](../../accord-agent/README.md): what the two frameworks can do.

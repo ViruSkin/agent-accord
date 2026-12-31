@@ -31,6 +31,12 @@ Generation is seeded: the same `--seed` gives the same world. The world's data i
 | Other spheres | taxi (three cars), ready meals (two kitchens and a courier), a salon, rental of scooters and cars (two companies), a cinema, two hotels, a clinic with a health insurer, parcels through a courier and a parcel locker, flights and coaches with their stations, repairs at home, city transport, films and music, electricity, second hand, homes for months, mobile, state offices, group trips, raising money, vehicles with their registration, loans, currency exchange, a share market, wages, payments from the state, tenders of an enterprise, jobs, a pharmacy, a common house, a family, two newsrooms, an insurer with an assessor, a savings bank with a guarantee fund, a nursery; each has its own registry, indexer and person (`src/spheres/`) |
 | Buyers | 12: Thais and foreigners living on the island; an address in an area; ฿30,000 – 150,000 in a bank account, the wallet is empty |
 
+## Visitors (`src/visitors.ts`)
+With `--public-port` and `--visit-port 7951` anybody may take part, on the page `/try`: an agent for half an hour (a person's gateway with a passport, an address in
+the city and play money), a search by words, a confirmation, the courier at the door, "everything is fine" or a dispute. The visitor's own AI connects to the same
+agent by MCP (`/visit/mcp`, the key is on the page) and cannot confirm anything. There are limits: visitors at a time, new ones an hour in all and from one address, purchases
+of one visitor. Nothing a visitor writes is shown to others, and their agent takes no addresses from outside.
+
 ## Adding a sphere (`src/spheres/`)
 A sphere is one file and a line in `src/spheres/index.ts`. The file exports a function that gets the world (`Site`: a registry, an indexer, a service, a person with money) and
 returns `story()` — one story from a wish to the money paid out. The spheres take turns, one story at a time, so their number does not add to the load. The world itself knows nothing about them.

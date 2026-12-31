@@ -7,7 +7,7 @@ import { makeAuditTag, networkSetOf, type TagKey, MT_AUDIT_TAGKEY, request, crea
 import { MemberTree } from './members.ts';
 import type { PoolOutput } from './state.ts';
 import { openTax, sealTax, taxPair, type TaxPair } from './taxseal.ts';
-import { TAX_PARTS, kindField, taxTerms, taxTermsCm, taxTermsFit, type TaxTerms, FR, PURSE_MOVE, baseOf, viewKeyOf, authOf, addressField, lineBlind, purseRho, purseSeen, purseValue, lineRho, lineSeen, lineValue, assetField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteCommit, hiddenVoteMessage, proxyVoteMessage, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs, purseOwner, purseLockPublic, pursePayPublic, limitCommitment, PURSE_MERGE } from './zk.ts';
+import { TAX_PARTS, kindField, taxTerms, taxTermsCm, taxTermsFit, type TaxTerms, FR, PURSE_MOVE, baseOf, viewKeyOf, authOf, addressField, lineBlind, purseRho, purseSeen, purseValue, lineRho, lineSeen, lineValue, assetField, DEPTH, fieldOf, hex, NoteTree, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteCommit, hiddenVoteMessage, proxyVoteMessage, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs, purseOwner, purseLockPublic, pursePayPublic, limitCommitment, PURSE_MERGE } from './zk.ts';
 import { purseAct, type PurseVote } from './purse.ts';
 import { proofBinding, signTx, rateMessage, type Tx } from './tx.ts';
 import { DEFAULT_PARAMS, PERSON_CLAIM, type TaxRate } from './state.ts';
@@ -78,7 +78,8 @@ export class Wallet {
   private nfOf(cm: bigint) { return nullifierOf(this.purse ? this.sk : this.nk, cm); }
   /** What an heir needs to take a share (ADR 0133): it sees the money but cannot spend it. */
   estate(): Pick<WillLetter, 'nk' | 'auth' | 'view'> { return { nk: hex(this.nk), auth: hex(authOf(this.sk)), view: toB64u(this.view!.seed) }; }
-  private leaves: bigint[] = [];
+  private readonly tree = new NoteTree();
+  private get leaves(): readonly bigint[] { return this.tree.leaves; }
   private notes = new Map<string, OwnNote>();
   private spent = new Set<string>();
   private client: ChainClient | null = null;
@@ -260,7 +261,7 @@ export class Wallet {
 
   private async ingest(outputs: PoolOutput[], nullifiers: string[]) {
     // the tree comes first and whole: whatever is written in the notes, every leaf has its place
-    for (const o of outputs) this.leaves[o.index] = unhex(o.cm);
+    for (const o of outputs) this.tree.set(o.index, unhex(o.cm));
     for (const o of outputs) {
       if (!o.note) continue;                                // a hidden move leaf: not a note, only a place in the tree
       const n = (this.view && await decryptNote(o.note, this.view)) ?? await decryptNote(o.note, this.keys);
@@ -406,10 +407,10 @@ export class Wallet {
     while (outs.length < 2) outs.push({ to: this.address, value: 0 });
     // the root is over all the leaves the wallet has seen; the network remembers every root it has had
     const size = this.leaves.length;
-    const root = size ? merklePath(this.leaves, 0).root : ZEROS[DEPTH]!;
+    const root = size ? this.tree.root : ZEROS[DEPTH]!;
     const inData = ins.map(n => {
       const cm = noteCommitment(BigInt(n.value), asset, this.owner, n.rho);
-      const path = n.value ? merklePath(this.leaves, n.index).path : ZEROS.slice(0, DEPTH);
+      const path = n.value ? this.tree.path(n.index).path : ZEROS.slice(0, DEPTH);
       return { cm, nf: this.nfOf(cm), path, index: n.value ? n.index : 0 };
     });
     const nfs: [string, string] = [hex(inData[0]!.nf), hex(inData[1]!.nf)];
@@ -571,8 +572,8 @@ export class Wallet {
     const ins = [...picked];
     const asset = assetField(o.currency), esc = escrowField(o.escrow);
     while (ins.length < 2) ins.push({ value: 0, currency: o.currency, rho: rand(), cm: 0n, index: 0, nf: '', spent: false });
-    const root = this.leaves.length ? merklePath(this.leaves, 0).root : ZEROS[DEPTH]!;
-    const inData = ins.map(n => { const cm = noteCommitment(BigInt(n.value), asset, this.owner, n.rho); return { cm, nf: this.nfOf(cm), path: n.value ? merklePath(this.leaves, n.index).path : ZEROS.slice(0, DEPTH), index: n.value ? n.index : 0 }; });
+    const root = this.leaves.length ? this.tree.root : ZEROS[DEPTH]!;
+    const inData = ins.map(n => { const cm = noteCommitment(BigInt(n.value), asset, this.owner, n.rho); return { cm, nf: this.nfOf(cm), path: n.value ? this.tree.path(n.index).path : ZEROS.slice(0, DEPTH), index: n.value ? n.index : 0 }; });
     const change = ins.reduce((s, n) => s + n.value, 0) - total, nfs: [string, string] = [hex(inData[0]!.nf), hex(inData[1]!.nf)], changeRho = this.purse ? purseRho(this.sk, nfs) : rand();
     const pub: LockInputs = { root: hex(root), nf: [hex(inData[0]!.nf), hex(inData[1]!.nf)], cm_change: hex(noteCommitment(BigInt(change), asset, this.owner, changeRho)),
       line_cm: lineCm.map(hex) as LockInputs['line_cm'], escrow: hex(esc), line_index: lines.map(l => l.payout) as LockInputs['line_index'], total_min: o.min ?? 0,
@@ -716,7 +717,7 @@ export class Wallet {
     const commit = unhex(o.leaf.commit);
     if (!o.back && moveCommit(to.escrow, to.terms, unhex(to.salt)) !== commit) throw new Error('the destination is not the one behind the fact\'s hash');
     if (this.leaves[o.leaf.index] !== moveLeaf(unhex(op.cm), commit, o.leaf.until)) throw new Error('the leaf in the tree is not this line and this destination');
-    const { path, root } = merklePath(this.leaves, o.leaf.index);
+    const { path, root } = this.tree.path(o.leaf.index);
     const lines = [...o.lines]; while (lines.length < 4) lines.push({ payout: 99, cap: 0, to: this.address });
     const blinds = lines.map((l, k) => lineBlind(this.nk, esc, l.payout, k)), remRho = rand(), rem = op.cap - moved;
     const lineCm = lines.map((l, i) => lineCommitment(BigInt(l.cap), asset, esc, l.payout, unhex(l.to.owner), this.owner, blinds[i]!));
@@ -840,9 +841,9 @@ export class Wallet {
   private async takeNotes(l: WillLetter, notes: OwnNote[], owner: bigint, to: ShieldedAddress): Promise<TxResult> {
     const currency = notes[0]!.currency, asset = assetField(currency), heirs = padHeirs(l.heirs), nk = unhex(l.nk);
     const ins = [...notes, ...Array.from({ length: 4 - notes.length }, (): OwnNote => { const rho = rand(), cm = noteCommitment(0n, asset, owner, rho); return { value: 0, currency, rho, cm, index: 0, nf: hex(nullifierOf(nk, cm)), spent: false }; })];
-    const paths = ins.map(n => n.value ? merklePath(this.leaves, n.index).path : ZEROS.slice(0, DEPTH));
+    const paths = ins.map(n => n.value ? this.tree.path(n.index).path : ZEROS.slice(0, DEPTH));
     const value = notes.reduce((s, n) => s + shareOf(n.value, l.heirs, l.heir), 0), rho = rand();
-    const pub: TakeInputs = { root: hex(merklePath(this.leaves, 0).root), nf: ins.map(n => n.nf) as TakeInputs['nf'], will: l.will, terms: willTermsCm(l.heirs, l.salt), heir: l.heir, cm: [hex(noteCommitment(BigInt(value), asset, unhex(to.owner), rho))] };
+    const pub: TakeInputs = { root: hex(this.tree.root), nf: ins.map(n => n.nf) as TakeInputs['nf'], will: l.will, terms: willTermsCm(l.heirs, l.salt), heir: l.heir, cm: [hex(noteCommitment(BigInt(value), asset, unhex(to.owner), rho))] };
     const signer = this.anonymous ? generateKeyPair() : this.client!.keys;
     const audit = await this.auditOf({ v: 0, kind: 'pool', by: this.keys.did, currency, pub_in: 0, pub_out: 0, outs: [{ to: to.did, owner: to.owner, value, rho: hex(rho) }] });
     const witness = { nk: l.nk, auth: l.auth, asset: hex(asset), in_value: ins.map(n => String(n.value)), in_rho: ins.map(n => hex(n.rho)), in_index: ins.map(n => String(n.index)), in_path: paths.map(p => p.map(hex)),

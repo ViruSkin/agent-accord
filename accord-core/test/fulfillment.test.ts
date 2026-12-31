@@ -83,6 +83,13 @@ describe('escrow plan', () => {
     expect(planErrors(plan, offer)).toEqual([]);
     expect(planTotal(plan)).toBe(1100);
     expect(planErrors({ ...plan, payer: 'boss' }, offer).join()).toMatch(/payer/);
+    // a condition on another payout: only an earlier one, so there are no loops
+    const on = (n: number): Cond => ({ payout: { n, is: 'released' } }), p0 = plan.payouts[0]!;
+    expect(planErrors({ ...plan, payouts: [p0, { ...p0, cancel: on(0) }] }, offer)).toEqual([]);
+    expect(planErrors({ ...plan, payouts: [p0, { ...p0, cancel: on(1) }] }, offer).join()).toMatch(/earlier payout/);
+    expect(planErrors({ ...plan, refund_all: on(0) }, offer).join()).toMatch(/earlier payout/);
+    expect(planErrors({ ...plan, payouts: Array.from({ length: 41 }, () => p0) }, offer).join()).toMatch(/no more than 40/);
+    expect([evalCond(on(0), [], 0, 0, [], {}, undefined, () => 'released'), evalCond(on(0), [], 0, 0, [], {}, undefined, () => 'cancelled'), evalCond(on(0), [], 0, 0)]).toEqual([true, false, false]);
     expect(planErrors({ ...plan, refund_all: { fact: 'x', by: 'nobody' } }, offer).join()).toMatch(/role/);
     expect(planErrors({ ...plan, refund_all: { magic: 1 } as unknown as Cond }, offer).join()).toMatch(/unknown/);
   });

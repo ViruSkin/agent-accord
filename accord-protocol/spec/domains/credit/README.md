@@ -33,10 +33,11 @@ missed  = any_k all: [ deadline (k+1)·period_ms + grace_ms, not paid(k) ]
 payouts:
   0 → lender    (borrower's line — collateral)        release: all [funded, missed]   cancel: all_k paid(k)
   1 → borrower  (from_deposit lender — loan)          release: funded
-  2+k → lender  (from_deposit borrower — installment)  release: paid(k)                cancel: all [missed, not paid(k)]
+  2+k → lender  (from_deposit borrower — installment)  release: paid(k)                cancel: payout 0 is released
 refund_all: all: [ deadline fund_ms, not funded ]
 ```
-Deadlines count from the lock of the collateral. The plan contains neither amounts nor currencies.
+Deadlines count from the lock of the collateral. The plan contains neither amounts nor currencies. There are from 1 to 36
+installments.
 
 ## Procedure
 1. The borrower locks the collateral (payout 0).
