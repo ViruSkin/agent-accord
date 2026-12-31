@@ -64,6 +64,7 @@ export function condition(c: unknown): string {
   if (x.deadline) return `${span(obj(x.deadline).ms)} have passed since the payment`
   if (x.agree) { const y = obj(x.agree); return `all agree on the same settlement (${((y.by as string[] | undefined) ?? []).map(r => role(r).name.toLowerCase()).join(', ')})` }
   if (x.time) return `it is later than ${new Date(Number(obj(x.time).at)).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`
+  if (x.payout) { const y = obj(x.payout); return `payout number ${Number(y.n) + 1} is ${y.is === 'released' ? 'made' : 'not needed any more'}` }
   if (x.deposited) return `${the(String(obj(x.deposited).by))} has put in the deposit it promised`
   if (x.posted) { const y = obj(x.posted), min = Number(y.min ?? 0); return y.field === 'cancelled' ? 'the station said the trip is cancelled' : y.field === 'late_min' && min ? `the station said it is ${min} minutes late or more` : y.field === 'late_min' ? `${y.ms ? span(y.ms) + ' have passed since ' : ''}the station said the trip has arrived` : 'a common fact is known' }
   if (typeof x.fact === 'string') return `${the(String(x.by))} ${factText(x.fact, String(x.by))}`
