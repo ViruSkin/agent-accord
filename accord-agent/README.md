@@ -127,6 +127,9 @@ Each example is a sphere participant on this framework (the second layer); the s
 - [examples/enterprise](examples/enterprise/enterprise.ts) — an enterprise (ADR 0128): limits of buyers, signatures, hiring, dismissal, budgets of departments (ADR 0129).
 - [examples/house](examples/house/house.ts) — a common house (ADR 0130): owners' shares, small expenses of the board, a work chosen by the assembly, a flat sold, dues.
 - [examples/appointment](examples/appointment/booking.ts) — booking a master (profile appointment/v0, ADR 0125): free times, a booking, a move, a dispute.
+- [examples/insurance](examples/insurance/insurance.ts) — insurance (profile insurance/v0, ADR 0170): the reserve before buying, a posted fact claimed by itself, a claim with an assessor's document.
+- [examples/savings](examples/savings/savings.ts) — a deposit in a bank (profile savings/v0, ADR 0171): both reserves, the money back by itself.
+- [examples/childcare](examples/childcare/childcare.ts) — a nursery or a nanny (profile care/v0, ADR 0172): who may take the child, every hand-over at once, the bill by the days.
 - [examples/food](examples/food/order.ts) — a food order at the buyer's agent (profile food/v0, ADR 0038): kitchen quotes (the food license is checked by passport).
 - [examples/fund](examples/fund/pledge.ts) — a pledge to a campaign at the backer's agent (profile fund/v0, ADR 0089): a pledge with a hidden amount, the award is a hidden move into a pooled deal.
 - [examples/gov](examples/gov/apply.ts) — government services at the applicant's agent (profile gov/v0, ADR 0039).
