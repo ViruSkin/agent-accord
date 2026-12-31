@@ -100,6 +100,36 @@ export function merklePath(leaves: bigint[], index: number): { path: bigint[]; r
   return { path, root: level[0] ?? ZEROS[DEPTH]! };
 }
 
+/**
+ * The note tree in a wallet: the same root and paths as merklePath over all the leaves, but the nodes are kept, and only what has
+ * come since the last look is hashed. Without it every payment would hash the whole history of the network anew.
+ */
+export class NoteTree {
+  /** levels[0] — the leaves. */
+  private readonly levels: bigint[][] = Array.from({ length: DEPTH + 1 }, () => []);
+  /** Everything above the leaves before this number is up to date. */
+  private clean = 0;
+  get leaves(): readonly bigint[] { return this.levels[0]!; }
+  set(index: number, leaf: bigint) { const l = this.levels[0]!; if (l[index] === leaf) return; l[index] = leaf; this.clean = Math.min(this.clean, index); }
+  private settle() {
+    let from = this.clean;
+    if (from >= this.levels[0]!.length) return;
+    for (let i = 0; i < DEPTH; i++) {
+      const lower = this.levels[i]!, upper = this.levels[i + 1]!;
+      from >>= 1;
+      for (let k = from; k * 2 < lower.length; k++) upper[k] = hash([lower[k * 2]!, k * 2 + 1 < lower.length ? lower[k * 2 + 1]! : ZEROS[i]!], TAG.NODE);
+    }
+    this.clean = this.levels[0]!.length;
+  }
+  get root(): bigint { this.settle(); return this.levels[DEPTH]![0] ?? ZEROS[DEPTH]!; }
+  path(index: number): { path: bigint[]; root: bigint } {
+    this.settle();
+    const path: bigint[] = [];
+    for (let i = 0, idx = index; i < DEPTH; i++, idx >>= 1) path.push(this.levels[i]![idx ^ 1] ?? ZEROS[i]!);
+    return { path, root: this.root };
+  }
+}
+
 /** A shielded escrow line: amount, currency, deal, number, recipient, payer, randomness. */
 export const lineCommitment = (cap: bigint, asset: bigint, escrow: bigint, index: number, recipient: bigint, payer: bigint, blind: bigint) =>
   hash([cap, asset, escrow, BigInt(index), recipient, payer, blind], TAG.LINE);
