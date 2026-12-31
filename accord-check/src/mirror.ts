@@ -1,6 +1,6 @@
 // An agent has no address of its own, so it comes to us. It asks for a list of cases, gets an answer to each, honest and forged in random order, and says
 // which answers it took for true.
-import { Log, MemoryLogStorage, generateKeyPair, replyTo, serveParticipant, AccordError, type Envelope, type Json, type KeyPair, type SignedRecord } from 'accord-core';
+import { entryId, Log, MemoryLogStorage, generateKeyPair, replyTo, serveParticipant, AccordError, type Envelope, type Json, type KeyPair, type SignedRecord } from 'accord-core';
 import { FORGERIES } from './forge.ts';
 
 export interface Case { name: string; section: string; honest: boolean; kind: 'message' | 'journal'; make(req: Envelope): unknown }
@@ -19,9 +19,10 @@ async function journals(keys: KeyPair): Promise<Record<string, unknown[]>> {
 
 export async function startMirror(o: { port: number; hostname?: string; onVerdict?: (v: Verdict) => void; onRefused?: (status: number, why: string) => void }) {
   const keys = generateKeyPair(), logs = await journals(keys);
+  const last = logs.whole!.at(-1) as Parameters<typeof entryId>[0], own = { author: keys.did, seq: last.seq, id: entryId(last) } as unknown as Json;
   const message = (name: string, section: string, honest: boolean, make: Case['make']): Case => ({ name, section, honest, kind: 'message', make });
   const journal = (name: string, records: string, honest: boolean): Case => ({ name, section: '02 §Journal', honest, kind: 'journal',
-    make: req => replyTo(keys, req, { type: 'accord.log.records', body: { records: logs[records] as unknown as Json, head: null } }) });
+    make: req => replyTo(keys, req, { type: 'accord.log.records', body: { records: logs[records] as unknown as Json, head: own } }) });
   const cases: Case[] = [
     message('an honest answer', '10', true, req => replyTo(keys, req, { type: 'check.answer', body: { word: 'yes' } })),
     message('an honest answer with letters of many languages', '10 §Signature', true, req => replyTo(keys, req, { type: 'check.answer', body: { word: 'да · はい · €', 'я': 1, 'a': -5 } })),
