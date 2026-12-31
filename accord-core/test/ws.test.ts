@@ -77,6 +77,20 @@ describe('journal subscription over WebSocket', () => {
     sub.close();
   });
 
+  test('while a new record is being signed for many subscribers, the others are answered', async () => {
+    const k = generateKeyPair({ root: true }), log = await Log.open(k, new MemoryLogStorage());
+    const srv = serveParticipant({ keys: k, handlers: {}, log, port: 0, routes: { '/ping': () => new Response('pong') } }); stops.push(srv);
+    const url = `http://127.0.0.1:${srv.port}`, n = 8;
+    let got = 0, all!: () => void; const done = new Promise<void>(r => { all = r; });
+    const subs = Array.from({ length: n }, () => subscribeLog(url, generateKeyPair(), k.did, { onRecords: r => { got += r.length; if (got === n) all(); } }));
+    await Promise.all(subs.map(s => s.ready));
+    await log.append({ type: 'demo.note', body: 1 });
+    expect(await (await fetch(url + '/ping')).text()).toBe('pong');
+    expect(got).toBeLessThan(n);
+    await done;
+    subs.forEach(s => s.close());
+  }, 30_000);
+
   test('a record from another process (the journal file) arrives too', async () => {
     const k = generateKeyPair(), me = generateKeyPair();
     const path = dir + 'log.jsonl';

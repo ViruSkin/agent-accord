@@ -135,6 +135,9 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
   /** Send an envelope over WebSocket (with a copy to the observer). */
   const out = (ws: { send(s: string): unknown }, env: Envelope) => { tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: env }); ws.send(JSON.stringify(env)); };
   let pushing = Promise.resolve();
+  // every subscriber gets an envelope of its own, and the signature of a root set takes a good part of a second: with many subscribers
+  // the participant would answer nobody until all of them are signed, so whatever has come meanwhile goes in between
+  const breathe = () => new Promise<void>(r => setImmediate(r));
 
   /** initial — the first portion after a subscription: sent even if empty so that the subscriber knows the history has been received. */
   const push = (ws: Ws, initial = false) => {
@@ -147,17 +150,19 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
       // in portions: an envelope is within the limit (MAX_ENVELOPE_BYTES), a long history goes in several frames in order
       const head = (await log.head()) as unknown as Json;
       let batch: Json[] = [], size = 0;
-      const flush = () => {
+      const flush = async () => {
         if (!batch.length) return;
+        await breathe();
+        if (!subs.has(ws)) return;
         out(ws, createEnvelope(keys, { to: s.did, type: MT_LOG_PUSH, reply_to: s.req, body: { records: batch, head } }));
         batch = []; size = 0;
       };
       for (const r of recs) {
         const x = redactFor(r, s.did) as unknown as Json, n = JSON.stringify(x).length;
-        if (batch.length && size + n > PUSH_BUDGET) flush();
+        if (batch.length && size + n > PUSH_BUDGET) await flush();
         batch.push(x); size += n;
       }
-      flush();
+      await flush();
       s.sendFrom = recs.at(-1)!.seq + 1;
     }).catch(() => {});
   };
