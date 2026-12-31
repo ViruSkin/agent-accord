@@ -26,7 +26,7 @@ they are in `body` in full, with their own signatures, and are verified separate
 | `v` | Format version, currently `0` |
 | `id` | 16 random bytes, base64url without padding (22 characters) |
 | `from` | Sender, did |
-| `to` | Recipient, did |
+| `to` | Recipient, did; `null` only in a portion for all subscribers of a journal (§Channels) |
 | `type` | Message type, `[a-z0-9._-]` |
 | `reply_to` | `id` of the message this is a reply to, or `null` |
 | `created_at` | Creation time, RFC 3339 in UTC |
@@ -43,7 +43,7 @@ they are in `body` in full, with their own signatures, and are verified separate
 The recipient MUST check:
 1. the structure: all fields are present, there are no extra ones;
 2. the signature of `from`;
-3. `to` is the recipient itself;
+3. `to` is the recipient itself (the only exception: a portion for all subscribers inside one's own subscription);
 4. the times: `expires_at` is later than `created_at`, the lifetime is no more than **1 hour**, the message
    is not expired and not from the future, with a tolerance for clock skew (2 minutes
    by default);
@@ -86,8 +86,13 @@ so the protocol hardly depends on the HTTP version.
     appears.
   - A participant MUST send a long history in several batches in order: each envelope within the size limit
     (below); a single record larger than the limit goes in a batch of its own.
-  - The subscriber MUST verify each batch as a continuation of the known head (section 02).
-  - **Events of any subscription** (`accord.log.push`, `*.watch` events) carry `reply_to` = the `id` of the subscription
+  - The subscriber MUST verify each batch as a continuation of the known head (section 02). Until it has the record of `head`, it does not know the latest records, so it MUST NOT rely on its view yet
+    (for a journal of accreditations or passports: a revocation may be in the next batch).
+  - **A portion for all subscribers.** After the first portion a participant SHOULD sign a new record of its journal once and send the same envelope to every subscriber: `to: null`, `reply_to: null`, type
+    `accord.log.push`. A root signature takes a good part of a second, so with an envelope for each subscriber the last one would learn of a revocation much later than the first. A private record goes in it as a redacted
+    record to those who are not to see it; what differs by subscriber is signed for each content. A subscriber MUST accept `to: null` only on the connection of its own subscription, after the first portion addressed to it, and
+    MUST check the records as a continuation of the known head; anywhere else such an envelope MUST be refused.
+  - **Events of any other subscription** (the first `accord.log.push`, `*.watch` events) carry `reply_to` = the `id` of the subscription
     envelope. The subscriber MUST discard an event with a different `reply_to` and close such a subscription: otherwise
     an event of another subscription to the same participant would be taken for an answer to this one.
   - If the connection breaks, the subscriber does not know about events. It MUST treat its view
