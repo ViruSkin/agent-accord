@@ -26,7 +26,7 @@ they are in `body` in full, with their own signatures, and are verified separate
 | `v` | Format version, currently `0` |
 | `id` | 16 random bytes, base64url without padding (22 characters) |
 | `from` | Sender, did |
-| `to` | Recipient, did |
+| `to` | Recipient, did; `null` only in a portion for all subscribers of a journal (§Channels) |
 | `type` | Message type, `[a-z0-9._-]` |
 | `reply_to` | `id` of the message this is a reply to, or `null` |
 | `created_at` | Creation time, RFC 3339 in UTC |
@@ -43,7 +43,7 @@ they are in `body` in full, with their own signatures, and are verified separate
 The recipient MUST check:
 1. the structure: all fields are present, there are no extra ones;
 2. the signature of `from`;
-3. `to` is the recipient itself;
+3. `to` is the recipient itself (the only exception: a portion for all subscribers inside one's own subscription);
 4. the times: `expires_at` is later than `created_at`, the lifetime is no more than **1 hour**, the message
    is not expired and not from the future, with a tolerance for clock skew (2 minutes
    by default);
@@ -79,14 +79,20 @@ so the protocol hardly depends on the HTTP version.
   (`200`). If the reply will come later — `202` without a body.
 - **WebSocket** (`/accord/v0/ws`). One text frame is one envelope in JSON. A participant that offers subscriptions MUST
   accept WebSocket over HTTP/1.1: over HTTP/2 (RFC 8441) and HTTP/3 (RFC 9220) it is not supported everywhere.
+  - A frame that fails verification closes the connection (code 1008).
   - **Journal subscription:** the subscriber sends `accord.log.subscribe` `{ from_seq }`. The participant
     immediately answers `accord.log.push` `{ records, head }` with the history from `from_seq` (the batch
     may be empty), and then sends `accord.log.push` with **each new record** at the moment it
     appears.
   - A participant MUST send a long history in several batches in order: each envelope within the size limit
     (below); a single record larger than the limit goes in a batch of its own.
-  - The subscriber MUST verify each batch as a continuation of the known head (section 02).
-  - **Events of any subscription** (`accord.log.push`, `*.watch` events) carry `reply_to` = the `id` of the subscription
+  - The subscriber MUST verify each batch as a continuation of the known head (section 02). Until it has the record of `head`, it does not know the latest records, so it MUST NOT rely on its view yet
+    (for a journal of accreditations or passports: a revocation may be in the next batch).
+  - **A portion for all subscribers.** After the first portion a participant SHOULD sign a new record of its journal once and send the same envelope to every subscriber: `to: null`, `reply_to: null`, type
+    `accord.log.push`. A root signature takes a good part of a second, so with an envelope for each subscriber the last one would learn of a revocation much later than the first. A private record goes in it as a redacted
+    record to those who are not to see it; what differs by subscriber is signed for each content. A subscriber MUST accept `to: null` only on the connection of its own subscription, after the first portion addressed to it, and
+    MUST check the records as a continuation of the known head; anywhere else such an envelope MUST be refused.
+  - **Events of any other subscription** (the first `accord.log.push`, `*.watch` events) carry `reply_to` = the `id` of the subscription
     envelope. The subscriber MUST discard an event with a different `reply_to` and close such a subscription: otherwise
     an event of another subscription to the same participant would be taken for an answer to this one.
   - If the connection breaks, the subscriber does not know about events. It MUST treat its view
@@ -119,6 +125,8 @@ Every participant serves a signed card at `GET /.well-known/accord.json`:
 `{ v: 0, did, role, name, endpoints: { messages, ws }, docs, sig }`.
 Signature: `"accord/info/v0\n"` ‖ JCS(without `sig`).
 - With a link to the participant this is enough to learn its did and start communicating.
+- The signature of the card also gives the participant's key set. A sender that is to seal something for a participant whose verified key set it does not
+  have MUST first get the card, verify it and check that its did is the expected one.
 - A participant cannot be impersonated with a card: all further communication is signed messages from that did.
 - v0 roles: `accreditor`, `verifier`, `indexer`, `node`, `arbiter`, `insurer`, `storage`, `ledger`, `gateway`.
 

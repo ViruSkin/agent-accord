@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seatParts, withSeat, createEnvelope, openTokens, rememberKeySet, request, requestTokens, verifyEnvelope, type Did, type Fact, type HashId, type Json, type Token, type TokenAnswer, type TokenRequest, writeJson } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { gatherLot, type TrustedArbiters, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, MT, RT, DEFAULT_FEE_CAP, billOf, dayOk, transitPlan, type Closing, type Day, type TransitQuoteTerms } from './profile.ts';
@@ -25,7 +26,7 @@ export async function buyDay(agent: Agent, net: { did: Did; url: string }, o: { 
   if (d.day_max > o.max) throw new Error(`the daily maximum is ${d.day_max}, more than the person allows`);
   // the same key for everybody: the only record of this day in the city network's own journal
   const same = (await agent.readLog(net.did, { url: net.url })).records.filter(r => r.type === RT.day && r.visibility === 'public' && (r.body as { day?: unknown } | null)?.day === o.day);
-  if (same.length !== 1 || JSON.stringify(sorted(same[0]!.body)) !== JSON.stringify(sorted(d))) throw new Error('the day in the quote is not the one published for everybody');
+  if (same.length !== 1 || !sameJson(sorted(same[0]!.body), sorted(d))) throw new Error('the day in the quote is not the one published for everybody');
   const { seat: arbiter, terms: lot } = await gatherLot(agent.deals, PROFILE, { amount: d.day_max, currency: d.currency }, o.arbiters, [t], DEFAULT_FEE_CAP);
   if (!arbiter) throw new Error('no common arbiter has a suitable fee');
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });

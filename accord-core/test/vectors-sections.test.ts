@@ -11,7 +11,7 @@ import {
   verifyDocument, documentDigest, useTag, holdingTag, holderProofErrors, schemaId, schemaErrors, validateBySchema,
   queryErrors, matchRecord, hitDistance, hitSortKey, compareHits, verifySearchResults, seamErrors, omissionProof,
   tariffErrors, tariffFee, arbiterQuoteFee, buildSeat, percentFee, withinCap, combineShares, openAuditShare, openAudit, auditSealedErrors,
-  verifyWarrant, verifyClosureCert, computeReputation, recordId, verifyChain, type Json,
+  verifyWarrant, unseal, verifyClosureCert, computeReputation, recordId, verifyChain, type Json,
 } from '../src/index.ts';
 
 const dir = process.env.ACCORD_VECTORS_DIR ?? fileURLToPath(new URL('../../accord-protocol/test-vectors/v0/', import.meta.url));
@@ -191,4 +191,13 @@ describe('test vectors by section', () => {
     for (const c of v.certs) expect([c.name, verifyClosureCert(c.cert, v.trusted_chains).ok]).toEqual([c.name, c.expected_ok]);
     expect(computeReputation(v.subject, Object.values(v.reviews), { trustedChains: v.trusted_chains })).toEqual(v.expected_reputation);
   });
+});
+
+test('04: sealed data; 01: a root signature', async () => {
+  const s = load('sealed.json'), r = load('root-signature.json'); if (!s || !r) return;
+  for (const [i, k] of s.keys.entries()) expect(await unseal(s.sealed, keyPairFromSeed(fromHex(k.seed_hex))).catch(() => null)).toEqual(s.opens[i] ? s.value : null);
+  const m = fromHex(r.message_hex);
+  expect(keyPairFromSeed(fromHex(r.seed_hex), { root: true }).did).toBe(r.did);
+  expect(verifyBytes(r.did, fromB64u(r.signature), m, { live: true })).toBe(true);
+  for (const x of r.invalid) expect(verifyBytes(r.did, fromB64u(x.signature), m, { live: true })).toBe(false);
 });

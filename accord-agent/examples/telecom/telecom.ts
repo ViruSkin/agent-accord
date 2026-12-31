@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { unseal, seal, HttpChannel, selectDisclosures, verifyCredentialBundle, subscribeStream, request, createEnvelope,
   documentDigest, hashId, verifyEnvelope, type KeyPair, type Did, type Json, type Quote, type HashId, type StreamSubscription,
   type MeetingToken, type ProximityLink, writeJson, seatParts, withSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters, factBy, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Agent, Hit } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, MT, SIM_TYPE, EMERGENCY_CALL, DEFAULT_FEE_CAP, telecomPlan, periodPlan, hasAllowances, periodStart, periodOf, billOf, hoursWithout,
@@ -208,7 +209,7 @@ export async function payPeriod(agent: Agent, id: HashId, k: number): Promise<Ha
   const t = q.terms as unknown as PeriodQuoteTerms;
   if (t.telecom !== id || t.period !== k) throw new Error('the quote is not for this period');
   const mine = ownBill(agent, id, k);
-  if (JSON.stringify(t.bill) !== JSON.stringify(mine)) throw new Error(`the bill does not add up: the operator has ${JSON.stringify(t.bill)}, the agent has ${JSON.stringify(mine)}`);
+  if (!sameJson(t.bill, mine)) throw new Error(`the bill does not add up: the operator has ${JSON.stringify(t.bill)}, the agent has ${JSON.stringify(mine)}`);
   const ref = `telecom-period:${q.id}`;
   const me = agent.dealKey(ref);
   const res = await agent.deals.propose({ profile: PROFILE, roles: { subscriber: agent.did, operator: c.operator },
@@ -284,7 +285,7 @@ async function checkClosing(agent: Agent, id: HashId, data: Record<string, Json>
   const comp = agent.party!.amount(String(data.compensation))?.value, over = data.overage ? agent.party!.amount(String(data.overage))?.value : 0;
   update(agent, id, x => ({ ...x, ended: true, closed: true }));
   subs.get(agent.did + id)?.close();
-  if (comp !== wantComp || over !== wantOver || JSON.stringify(data.hours) !== JSON.stringify(hours)) {
+  if (comp !== wantComp || over !== wantOver || !sameJson(data.hours, hours)) {
     tell({ agreement: id, kind: 'closing', detail: `the act does not add up: compensation ${comp} (should be ${wantComp}), overage ${over} (should be ${wantOver})` });
     await disputeTelecom(agent, id, 'the closing act does not match our own records and measurements');
     return;

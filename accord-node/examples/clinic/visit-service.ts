@@ -5,6 +5,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, seal, unseal, verifyQuote, keyPairFromSeed, fromHex, type Did, type Json, type HashId, type ArbiterFeeCap, type ProximityLink, writeJson, withoutSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { checkLot, seatOf, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -92,7 +93,7 @@ export class ClinicDesk {
         const p = t.payment as unknown as ClinicPayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted network');
         if (!samePlan(withoutSeat(p.plan), clinicPlan({ ...qt.plan, insured }))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.clinic !== qt.deal_key || JSON.stringify(p.pay_to?.clinic) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'the clinic key and address must be from our quote');
+        if (p.keys?.clinic !== qt.deal_key || !sameJson(p.pay_to?.clinic, qt.pay_to)) throw new AccordError('forbidden', 'the clinic key and address must be from our quote');
         const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
         if (p.currency !== price.price.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         if (insured) {

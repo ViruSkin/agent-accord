@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, AUCTION_PROFILE, verifyQuote, presentDocument, selectDisclosures, request, createEnvelope, HttpChannel,
   type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type ProximityLink, type HeldDocument, writeJson, offerId, withoutSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { seatOf, factBy, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -133,7 +134,7 @@ export class Seller {
         let plan;
         try { plan = salePlan(qt, rt, !!offer.roles.creditor); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (!samePlan(withoutSeat(p.plan), plan)) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.seller !== qt.deal_key || JSON.stringify(p.pay_to?.seller) !== JSON.stringify(qt.pay_to) || !p.pay_to?.buyer) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (p.keys?.seller !== qt.deal_key || !sameJson(p.pay_to?.seller, qt.pay_to) || !p.pay_to?.buyer) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         if (this.reserved()[qt.property]) throw new AccordError('conflict', 'a deal for this object is already in progress');
         this.reserve(qt.property, { deal: offerId(offer), until: acceptedUntil(offer) });
       },

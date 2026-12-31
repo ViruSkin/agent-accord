@@ -2,6 +2,7 @@
 // node of their own, their agent (gateway) handles quotes and agreements. The buyer is also a person with their own agent.
 import { gatherLot, checkLot, seatOf, type ArbiterSeat, factBy } from '../../../accord-chain/src/index.ts';
 import { seatParts, withSeat, withoutSeat, type ArbiterFeeCap, AccordError, verifyOffer, type Did, type Json, type HashId, type Quote, type Offer, type SignedRecord, type DealBehavior, type ProximityLink, writeJson, readJson } from 'accord-core';
+import { sameJson } from 'accord-core';
 import type { Agent } from '../../src/agent.ts';
 import { agentAuctioneer } from '../../src/auction.ts';
 import { AUCTION_PROFILE, type Auctioneer } from 'accord-core';
@@ -13,7 +14,7 @@ import type { BondQuoteTerms } from '../bond/profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
 export interface Peer { did: Did; url: string }
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const same = (a: unknown, b: unknown) => sameJson(a, b);
 
 // ---------- listing author ----------
 

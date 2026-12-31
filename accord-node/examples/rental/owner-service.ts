@@ -4,6 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { presentDocument, documentDigest, type HeldDocument, seal, unseal, AccordError, verifyCredentialBundle, replyTo, toHex, fromHex, keyPairFromSeed, type Did, type Json, type HashId, type KeyPair, type TrustFeed, type ArbiterFeeCap, type MessageHandler, type ProximityLink, writeJson, withoutSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { seatOf, commitAmount, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
 import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -84,7 +85,7 @@ export class RentalOwner {
         if (p.currency !== price.total.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         try { checkRentalArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (!samePlan(withoutSeat(p.plan), rentalPlan(qt.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.owner !== qt.deal_key || JSON.stringify(p.pay_to?.owner) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (p.keys?.owner !== qt.deal_key || !sameJson(p.pay_to?.owner, qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         // the renter's driving license — by their passport sealed for us; nobody takes the passport away
         const cred = await unseal(t.renter_credential as never, this.node.keys).catch(() => null) as unknown as BundleT | null;
         if (!this.opts.trust) throw new AccordError('forbidden', 'we have no way to check the renter\'s passport');

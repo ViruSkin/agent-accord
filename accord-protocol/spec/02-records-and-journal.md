@@ -57,6 +57,8 @@ rejected by the verifying party, whatever `created_at` it carries.
   (`limit` defaults to 100, maximum 200: a record with a hybrid signature weighs about 14 KB).
 - Response: `accord.log.records`, body `{ head, records }`. `records` holds the records with
   `seq` starting at `from_seq`, in order.
+- The page MUST fit into the size of a message (section 10), so it MAY be shorter than asked. The reader goes on from the next `seq` until it has the
+  record of `head`; an empty page is the end. `head` is `null` for an empty journal.
 - The reader MUST verify what it received as a chain from the head it already knows.
 - The response includes only records the reader is allowed to see.
   A private record is served to an outsider as a redacted record in its place, so the chain does not break (§Private

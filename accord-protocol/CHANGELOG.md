@@ -1,6 +1,11 @@
 # Specification changes
 
 ## [Unreleased]
+- What a second implementation had to guess (ADR 0175) is written down: the derivation of keys and of the one-time key (01), the additional data of sealing (04), the bodies of `verifier.apply` (09), keys from the
+  card (10), the contents and context of an audit copy (11), Poseidon2 and the proof format, the opening of a line, the state of a deal, events of `/watch`, the answer to `/tx` (12), the exact form of pickup (`commerce/v1`).
+- Terms are compared as data, not as text (spec 04 §Comparing terms). A page of a journal MAY be shorter than asked (spec 02). Every implementation MUST verify SLH-DSA (spec 01).
+- A new record of a journal is signed once for all subscribers: `accord.log.push` with `to: null` (spec 10).
+- Test vectors `sealed.json`, `root-signature.json`, `audit-copies.json`, `commerce-plans.json`.
 - A plan has up to 40 payouts instead of 8, and a condition `payout: { n, is }` on an earlier payout of the same plan (spec 05, ADR 0173); a loan of up to 36 installments fits into one deal.
 - A reserve behind promises (ADR 0169): `backs` in the terms of a stake, transactions `stake.add` and `stake.promise`, `promised` in the leaf of a stake, the message `accord.promise`, the tree of sums (spec 12).
 - Profiles `insurance/v0` (ADR 0170), `savings/v0` (ADR 0171), `care/v0` (ADR 0172).

@@ -1,0 +1,1108 @@
+{
+  "description": "Accord: the plans of commerce/v1. With an arbiter the plan of a deal also has draw (spec 12 §Drawing a role). See spec/domains/commerce",
+  "periods": {
+    "handover_ms": 172800000,
+    "pickup_ms": 432000000,
+    "confirm_ms": 259200000
+  },
+  "cases": [
+    {
+      "fulfillment": "pickup",
+      "arbiter": false,
+      "insurance": false,
+      "plan": {
+        "payer": "buyer",
+        "payouts": [
+          {
+            "to": "seller",
+            "amount_from": [
+              {
+                "fact": "settlement",
+                "by": "buyer",
+                "field": "seller"
+              },
+              {
+                "fact": "picked",
+                "by": "seller",
+                "field": "amount"
+              }
+            ],
+            "release": {
+              "any": [
+                {
+                  "fact": "received",
+                  "by": "buyer"
+                },
+                {
+                  "all": [
+                    {
+                      "cosigned": {
+                        "fact": "collected",
+                        "by": "seller",
+                        "with": "buyer",
+                        "near": true
+                      }
+                    },
+                    {
+                      "after": {
+                        "fact": "collected",
+                        "by": "seller",
+                        "ms": 259200000
+                      }
+                    },
+                    {
+                      "not": {
+                        "fact": "disputed",
+                        "by": "buyer"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "agree": {
+                    "fact": "settlement",
+                    "by": [
+                      "buyer",
+                      "seller"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "dispute_event": "disputed",
+        "settlement_event": "settlement",
+        "refund_all": {
+          "any": [
+            {
+              "all": [
+                {
+                  "deadline": {
+                    "ms": 172800000
+                  }
+                },
+                {
+                  "not": {
+                    "fact": "ready",
+                    "by": "seller"
+                  }
+                },
+                {
+                  "not": {
+                    "cosigned": {
+                      "fact": "collected",
+                      "by": "seller",
+                      "with": "buyer",
+                      "near": true
+                    }
+                  }
+                },
+                {
+                  "not": {
+                    "fact": "received",
+                    "by": "buyer"
+                  }
+                }
+              ]
+            },
+            {
+              "all": [
+                {
+                  "deadline": {
+                    "ms": 432000000
+                  }
+                },
+                {
+                  "not": {
+                    "cosigned": {
+                      "fact": "collected",
+                      "by": "seller",
+                      "with": "buyer",
+                      "near": true
+                    }
+                  }
+                },
+                {
+                  "not": {
+                    "fact": "received",
+                    "by": "buyer"
+                  }
+                }
+              ]
+            },
+            {
+              "all": [
+                {
+                  "fact": "cancel",
+                  "by": "buyer"
+                },
+                {
+                  "not": {
+                    "cosigned": {
+                      "fact": "collected",
+                      "by": "seller",
+                      "with": "buyer",
+                      "near": true
+                    }
+                  }
+                },
+                {
+                  "not": {
+                    "fact": "received",
+                    "by": "buyer"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "plan_hash": "sha256:d2e4b60e49532de0e707e83600e319377135bf54b3880b22d42f7832710b5400"
+    },
+    {
+      "fulfillment": "pickup",
+      "arbiter": true,
+      "insurance": false,
+      "plan": {
+        "payer": "buyer",
+        "payouts": [
+          {
+            "to": "seller",
+            "amount_from": [
+              {
+                "fact": "ruling",
+                "by": "arbiter",
+                "field": "seller"
+              },
+              {
+                "fact": "settlement",
+                "by": "buyer",
+                "field": "seller"
+              },
+              {
+                "fact": "picked",
+                "by": "seller",
+                "field": "amount"
+              }
+            ],
+            "release": {
+              "any": [
+                {
+                  "fact": "received",
+                  "by": "buyer"
+                },
+                {
+                  "all": [
+                    {
+                      "cosigned": {
+                        "fact": "collected",
+                        "by": "seller",
+                        "with": "buyer",
+                        "near": true
+                      }
+                    },
+                    {
+                      "after": {
+                        "fact": "collected",
+                        "by": "seller",
+                        "ms": 259200000
+                      }
+                    },
+                    {
+                      "not": {
+                        "fact": "disputed",
+                        "by": "buyer"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "agree": {
+                    "fact": "settlement",
+                    "by": [
+                      "buyer",
+                      "seller"
+                    ]
+                  }
+                },
+                {
+                  "fact": "ruling",
+                  "by": "arbiter"
+                }
+              ]
+            }
+          },
+          {
+            "to": "arbiter",
+            "release": {
+              "fact": "ruling",
+              "by": "arbiter"
+            },
+            "cancel": {
+              "any": [
+                {
+                  "fact": "received",
+                  "by": "buyer"
+                },
+                {
+                  "all": [
+                    {
+                      "cosigned": {
+                        "fact": "collected",
+                        "by": "seller",
+                        "with": "buyer",
+                        "near": true
+                      }
+                    },
+                    {
+                      "after": {
+                        "fact": "collected",
+                        "by": "seller",
+                        "ms": 259200000
+                      }
+                    },
+                    {
+                      "not": {
+                        "fact": "disputed",
+                        "by": "buyer"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "agree": {
+                    "fact": "settlement",
+                    "by": [
+                      "buyer",
+                      "seller"
+                    ]
+                  }
+                }
+              ]
+            },
+            "from_deposits": true
+          }
+        ],
+        "dispute_event": "disputed",
+        "settlement_event": "settlement",
+        "refund_all": {
+          "any": [
+            {
+              "all": [
+                {
+                  "deadline": {
+                    "ms": 172800000
+                  }
+                },
+                {
+                  "not": {
+                    "fact": "ready",
+                    "by": "seller"
+                  }
+                },
+                {
+                  "not": {
+                    "cosigned": {
+                      "fact": "collected",
+                      "by": "seller",
+                      "with": "buyer",
+                      "near": true
+                    }
+                  }
+                },
+                {
+                  "not": {
+                    "fact": "received",
+                    "by": "buyer"
+                  }
+                }
+              ]
+            },
+            {
+              "all": [
+                {
+                  "deadline": {
+                    "ms": 432000000
+                  }
+                },
+                {
+                  "not": {
+                    "cosigned": {
+                      "fact": "collected",
+                      "by": "seller",
+                      "with": "buyer",
+                      "near": true
+                    }
+                  }
+                },
+                {
+                  "not": {
+                    "fact": "received",
+                    "by": "buyer"
+                  }
+                }
+              ]
+            },
+            {
+              "all": [
+                {
+                  "fact": "cancel",
+                  "by": "buyer"
+                },
+                {
+                  "not": {
+                    "cosigned": {
+                      "fact": "collected",
+                      "by": "seller",
+                      "with": "buyer",
+                      "near": true
+                    }
+                  }
+                },
+                {
+                  "not": {
+                    "fact": "received",
+                    "by": "buyer"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "forfeit_from": {
+          "fact": "ruling",
+          "by": "arbiter",
+          "field": "forfeit"
+        }
+      },
+      "plan_hash": "sha256:6da5165e35219613ad14d40b74f2379cd4601f8e164a597b3cf6e16fbc120e0c"
+    },
+    {
+      "fulfillment": "delivery",
+      "arbiter": false,
+      "insurance": false,
+      "plan": {
+        "payer": "buyer",
+        "payouts": [
+          {
+            "to": "seller",
+            "amount_from": [
+              {
+                "fact": "settlement",
+                "by": "buyer",
+                "field": "seller"
+              },
+              {
+                "fact": "picked",
+                "by": "seller",
+                "field": "amount"
+              }
+            ],
+            "release": {
+              "any": [
+                {
+                  "fact": "received",
+                  "by": "buyer"
+                },
+                {
+                  "all": [
+                    {
+                      "cosigned": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "with": "buyer",
+                        "near": true
+                      }
+                    },
+                    {
+                      "after": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "ms": 259200000
+                      }
+                    },
+                    {
+                      "not": {
+                        "fact": "disputed",
+                        "by": "buyer"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "agree": {
+                    "fact": "settlement",
+                    "by": [
+                      "buyer",
+                      "seller",
+                      "carrier"
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "to": "carrier",
+            "amount_from": [
+              {
+                "fact": "settlement",
+                "by": "buyer",
+                "field": "carrier"
+              }
+            ],
+            "release": {
+              "any": [
+                {
+                  "fact": "received",
+                  "by": "buyer"
+                },
+                {
+                  "all": [
+                    {
+                      "cosigned": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "with": "buyer",
+                        "near": true
+                      }
+                    },
+                    {
+                      "after": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "ms": 259200000
+                      }
+                    },
+                    {
+                      "not": {
+                        "fact": "disputed",
+                        "by": "buyer"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "agree": {
+                    "fact": "settlement",
+                    "by": [
+                      "buyer",
+                      "seller",
+                      "carrier"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "dispute_event": "disputed",
+        "settlement_event": "settlement",
+        "refund_all": {
+          "any": [
+            {
+              "all": [
+                {
+                  "deadline": {
+                    "ms": 172800000
+                  }
+                },
+                {
+                  "not": {
+                    "fact": "handed_over",
+                    "by": "seller"
+                  }
+                }
+              ]
+            },
+            {
+              "all": [
+                {
+                  "fact": "cancel",
+                  "by": "buyer"
+                },
+                {
+                  "not": {
+                    "fact": "handed_over",
+                    "by": "seller"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "plan_hash": "sha256:cb5d21d25e9d7462240c53296cf5cf235baa50baaf9e3b1012e1dedd03c51f68"
+    },
+    {
+      "fulfillment": "delivery",
+      "arbiter": true,
+      "insurance": false,
+      "plan": {
+        "payer": "buyer",
+        "payouts": [
+          {
+            "to": "seller",
+            "amount_from": [
+              {
+                "fact": "ruling",
+                "by": "arbiter",
+                "field": "seller"
+              },
+              {
+                "fact": "settlement",
+                "by": "buyer",
+                "field": "seller"
+              },
+              {
+                "fact": "picked",
+                "by": "seller",
+                "field": "amount"
+              }
+            ],
+            "release": {
+              "any": [
+                {
+                  "fact": "received",
+                  "by": "buyer"
+                },
+                {
+                  "all": [
+                    {
+                      "cosigned": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "with": "buyer",
+                        "near": true
+                      }
+                    },
+                    {
+                      "after": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "ms": 259200000
+                      }
+                    },
+                    {
+                      "not": {
+                        "fact": "disputed",
+                        "by": "buyer"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "agree": {
+                    "fact": "settlement",
+                    "by": [
+                      "buyer",
+                      "seller",
+                      "carrier"
+                    ]
+                  }
+                },
+                {
+                  "fact": "ruling",
+                  "by": "arbiter"
+                }
+              ]
+            }
+          },
+          {
+            "to": "carrier",
+            "amount_from": [
+              {
+                "fact": "ruling",
+                "by": "arbiter",
+                "field": "carrier"
+              },
+              {
+                "fact": "settlement",
+                "by": "buyer",
+                "field": "carrier"
+              }
+            ],
+            "release": {
+              "any": [
+                {
+                  "fact": "received",
+                  "by": "buyer"
+                },
+                {
+                  "all": [
+                    {
+                      "cosigned": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "with": "buyer",
+                        "near": true
+                      }
+                    },
+                    {
+                      "after": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "ms": 259200000
+                      }
+                    },
+                    {
+                      "not": {
+                        "fact": "disputed",
+                        "by": "buyer"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "agree": {
+                    "fact": "settlement",
+                    "by": [
+                      "buyer",
+                      "seller",
+                      "carrier"
+                    ]
+                  }
+                },
+                {
+                  "fact": "ruling",
+                  "by": "arbiter"
+                }
+              ]
+            }
+          },
+          {
+            "to": "arbiter",
+            "release": {
+              "fact": "ruling",
+              "by": "arbiter"
+            },
+            "cancel": {
+              "any": [
+                {
+                  "fact": "received",
+                  "by": "buyer"
+                },
+                {
+                  "all": [
+                    {
+                      "cosigned": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "with": "buyer",
+                        "near": true
+                      }
+                    },
+                    {
+                      "after": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "ms": 259200000
+                      }
+                    },
+                    {
+                      "not": {
+                        "fact": "disputed",
+                        "by": "buyer"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "agree": {
+                    "fact": "settlement",
+                    "by": [
+                      "buyer",
+                      "seller",
+                      "carrier"
+                    ]
+                  }
+                }
+              ]
+            },
+            "from_deposits": true
+          }
+        ],
+        "dispute_event": "disputed",
+        "settlement_event": "settlement",
+        "refund_all": {
+          "any": [
+            {
+              "all": [
+                {
+                  "deadline": {
+                    "ms": 172800000
+                  }
+                },
+                {
+                  "not": {
+                    "fact": "handed_over",
+                    "by": "seller"
+                  }
+                }
+              ]
+            },
+            {
+              "all": [
+                {
+                  "fact": "cancel",
+                  "by": "buyer"
+                },
+                {
+                  "not": {
+                    "fact": "handed_over",
+                    "by": "seller"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "forfeit_from": {
+          "fact": "ruling",
+          "by": "arbiter",
+          "field": "forfeit"
+        }
+      },
+      "plan_hash": "sha256:5879aa46b8a5e4ec3be00b3451f8acdab9361d101c875e4f7da8e956a43819d6"
+    },
+    {
+      "fulfillment": "delivery",
+      "arbiter": true,
+      "insurance": true,
+      "plan": {
+        "payer": "buyer",
+        "payouts": [
+          {
+            "to": "seller",
+            "amount_from": [
+              {
+                "fact": "ruling",
+                "by": "arbiter",
+                "field": "seller"
+              },
+              {
+                "fact": "settlement",
+                "by": "buyer",
+                "field": "seller"
+              },
+              {
+                "fact": "picked",
+                "by": "seller",
+                "field": "amount"
+              }
+            ],
+            "release": {
+              "any": [
+                {
+                  "fact": "received",
+                  "by": "buyer"
+                },
+                {
+                  "all": [
+                    {
+                      "cosigned": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "with": "buyer",
+                        "near": true
+                      }
+                    },
+                    {
+                      "after": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "ms": 259200000
+                      }
+                    },
+                    {
+                      "not": {
+                        "fact": "disputed",
+                        "by": "buyer"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "agree": {
+                    "fact": "settlement",
+                    "by": [
+                      "buyer",
+                      "seller",
+                      "carrier"
+                    ]
+                  }
+                },
+                {
+                  "fact": "ruling",
+                  "by": "arbiter"
+                }
+              ]
+            }
+          },
+          {
+            "to": "carrier",
+            "amount_from": [
+              {
+                "fact": "ruling",
+                "by": "arbiter",
+                "field": "carrier"
+              },
+              {
+                "fact": "settlement",
+                "by": "buyer",
+                "field": "carrier"
+              }
+            ],
+            "release": {
+              "any": [
+                {
+                  "fact": "received",
+                  "by": "buyer"
+                },
+                {
+                  "all": [
+                    {
+                      "cosigned": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "with": "buyer",
+                        "near": true
+                      }
+                    },
+                    {
+                      "after": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "ms": 259200000
+                      }
+                    },
+                    {
+                      "not": {
+                        "fact": "disputed",
+                        "by": "buyer"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "agree": {
+                    "fact": "settlement",
+                    "by": [
+                      "buyer",
+                      "seller",
+                      "carrier"
+                    ]
+                  }
+                },
+                {
+                  "fact": "ruling",
+                  "by": "arbiter"
+                }
+              ]
+            }
+          },
+          {
+            "to": "arbiter",
+            "release": {
+              "fact": "ruling",
+              "by": "arbiter"
+            },
+            "cancel": {
+              "any": [
+                {
+                  "fact": "received",
+                  "by": "buyer"
+                },
+                {
+                  "all": [
+                    {
+                      "cosigned": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "with": "buyer",
+                        "near": true
+                      }
+                    },
+                    {
+                      "after": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "ms": 259200000
+                      }
+                    },
+                    {
+                      "not": {
+                        "fact": "disputed",
+                        "by": "buyer"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "agree": {
+                    "fact": "settlement",
+                    "by": [
+                      "buyer",
+                      "seller",
+                      "carrier"
+                    ]
+                  }
+                }
+              ]
+            },
+            "from_deposits": true
+          },
+          {
+            "to": "insurer",
+            "release": {
+              "any": [
+                {
+                  "fact": "received",
+                  "by": "buyer"
+                },
+                {
+                  "all": [
+                    {
+                      "cosigned": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "with": "buyer",
+                        "near": true
+                      }
+                    },
+                    {
+                      "after": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "ms": 259200000
+                      }
+                    },
+                    {
+                      "not": {
+                        "fact": "disputed",
+                        "by": "buyer"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "agree": {
+                    "fact": "settlement",
+                    "by": [
+                      "buyer",
+                      "seller",
+                      "carrier"
+                    ]
+                  }
+                },
+                {
+                  "fact": "ruling",
+                  "by": "arbiter"
+                }
+              ]
+            },
+            "from_deposit": "seller"
+          },
+          {
+            "to": "seller",
+            "amount_from": {
+              "fact": "ruling",
+              "by": "arbiter",
+              "field": "indemnity"
+            },
+            "release": {
+              "fact": "ruling",
+              "by": "arbiter"
+            },
+            "cancel": {
+              "any": [
+                {
+                  "fact": "received",
+                  "by": "buyer"
+                },
+                {
+                  "all": [
+                    {
+                      "cosigned": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "with": "buyer",
+                        "near": true
+                      }
+                    },
+                    {
+                      "after": {
+                        "fact": "delivered",
+                        "by": "carrier",
+                        "ms": 259200000
+                      }
+                    },
+                    {
+                      "not": {
+                        "fact": "disputed",
+                        "by": "buyer"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "agree": {
+                    "fact": "settlement",
+                    "by": [
+                      "buyer",
+                      "seller",
+                      "carrier"
+                    ]
+                  }
+                }
+              ]
+            },
+            "from_deposit": "insurer"
+          }
+        ],
+        "dispute_event": "disputed",
+        "settlement_event": "settlement",
+        "refund_all": {
+          "any": [
+            {
+              "all": [
+                {
+                  "deadline": {
+                    "ms": 172800000
+                  }
+                },
+                {
+                  "not": {
+                    "fact": "handed_over",
+                    "by": "seller"
+                  }
+                }
+              ]
+            },
+            {
+              "all": [
+                {
+                  "fact": "cancel",
+                  "by": "buyer"
+                },
+                {
+                  "not": {
+                    "fact": "handed_over",
+                    "by": "seller"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "forfeit_from": {
+          "fact": "ruling",
+          "by": "arbiter",
+          "field": "forfeit"
+        }
+      },
+      "plan_hash": "sha256:d0683a85c8ad678d6bbdc89f8a1af0763a99a85134a22cbd5ed60fe70b125bfe"
+    }
+  ]
+}

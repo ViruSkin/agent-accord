@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seal, unseal, AccordError, verifyCredentialBundle, verifyDocumentPresentation, replyTo, presentDocument, draftDocument, signDocument, selectDisclosures, MT_DOCUMENT_FETCH, MT_DOCUMENTS,
   type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type MessageHandler, type ProximityLink, type HeldDocument, writeJson, withoutSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { seatOf, documentRevokeBody, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
 import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -113,7 +114,7 @@ export class Host {
         const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
         if (p.currency !== price.total.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         if (!samePlan(withoutSeat(p.plan), stayPlan(qt.timing, qt.cancel, stayLines(price.total.amount, qt.cancel)))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.host !== qt.deal_key || JSON.stringify(p.pay_to?.host) !== JSON.stringify(qt.pay_to) || !p.pay_to?.guest) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (p.keys?.host !== qt.deal_key || !sameJson(p.pay_to?.host, qt.pay_to) || !p.pay_to?.guest) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         // registration by law: the guest's passport — only the required fields, sealed for us; no passport is needed on site
         if (!this.opts.trust) throw new AccordError('forbidden', 'we have no way to check the guest\'s passport');
         const cred = await unseal(t.guest_credential as never, this.node.keys).catch(() => null) as unknown as BundleT | null;

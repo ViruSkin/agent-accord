@@ -22,6 +22,9 @@ export interface UnsignedEnvelope {
   body: Json;
 }
 export interface Envelope extends UnsignedEnvelope { sig: string }
+/** `to` of a portion of a public journal that is the same for all of its subscribers and is signed once (spec 10 §WebSocket). Accepted only inside a subscription. */
+export const ALL_SUBSCRIBERS = null as unknown as Did;
+const SHARED_TYPE = 'accord.log.push';
 
 const FIELDS = ['v', 'id', 'from', 'to', 'type', 'reply_to', 'created_at', 'expires_at', 'body'] as const;
 const ID_RE = /^[A-Za-z0-9_-]{22}$/;
@@ -68,9 +71,9 @@ export function createEnvelope(keys: KeyPair, input: NewEnvelope): Envelope {
   return { ...u, sig: toB64u(signBytes(keys, envelopeSigningBytes(u))) };
 }
 /** For events to many subscribers: does not hold up the participant while a root key set signs. */
-export async function createEnvelopeApart(keys: KeyPair, input: NewEnvelope): Promise<Envelope> {
+export async function createEnvelopeApart(keys: KeyPair, input: NewEnvelope, urgent = false): Promise<Envelope> {
   const u = unsigned(keys, input);
-  return { ...u, sig: toB64u(await signBytesApart(keys, envelopeSigningBytes(u))) };
+  return { ...u, sig: toB64u(await signBytesApart(keys, envelopeSigningBytes(u), urgent)) };
 }
 
 /** Reply to a message: addressed to the sender, refers to its id. */
@@ -80,6 +83,8 @@ export const replyTo = (keys: KeyPair, request: Envelope, input: Omit<NewEnvelop
 export interface VerifyEnvelopeOptions {
   /** Recipient's identity. If set, `to` must match it. */
   self?: Did;
+  /** We are inside a subscription to the sender's journal: a portion for all subscribers is for us too. */
+  subscribed?: boolean;
   now?: Date;
   maxSkewMs?: number;
   maxTtlMs?: number;
@@ -101,7 +106,7 @@ export function verifyEnvelope(raw: unknown, opts: VerifyEnvelopeOptions = {}): 
   const now = (opts.now ?? new Date()).getTime();
   const created = Date.parse(e.created_at), expires = Date.parse(e.expires_at);
   const skew = opts.maxSkewMs ?? DEFAULT_SKEW_MS;
-  if (opts.self && e.to !== opts.self) errors.push('to: the message is not addressed to us');
+  if (opts.self && e.to !== opts.self && !(e.to === ALL_SUBSCRIBERS && opts.subscribed)) errors.push('to: the message is not addressed to us');
   if (expires <= created) errors.push('expires_at: must be later than created_at');
   if (expires - created > (opts.maxTtlMs ?? MAX_TTL_MS)) errors.push('expires_at: the lifetime is too long');
   if (created > now + skew) errors.push('created_at: from the future');
@@ -159,7 +164,7 @@ function structuralErrors(r: unknown, signed: boolean): string[] {
   if (o.v !== ENVELOPE_VERSION) e.push(`v: expected ${ENVELOPE_VERSION}`);
   if (typeof o.id !== 'string' || !ID_RE.test(o.id)) e.push('id: 16 bytes in base64url');
   if (!isDid(o.from)) e.push('from: not a did:accord');
-  if (!isDid(o.to)) e.push('to: not a did:accord');
+  if (!isDid(o.to) && !(o.to === ALL_SUBSCRIBERS && o.type === SHARED_TYPE && o.reply_to === null)) e.push('to: not a did:accord');
   if (typeof o.type !== 'string' || !TYPE_RE.test(o.type)) e.push('type: a string of [a-z0-9._-]');
   if (o.reply_to !== null && (typeof o.reply_to !== 'string' || !ID_RE.test(o.reply_to))) e.push('reply_to: a message id or null');
   for (const k of ['created_at', 'expires_at'] as const)

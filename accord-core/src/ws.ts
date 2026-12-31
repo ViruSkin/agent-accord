@@ -3,7 +3,7 @@
 import { tap } from './tap.ts';
 import { atTime } from './time.ts';
 import { watch, type FSWatcher } from 'node:fs';
-import { createEnvelope, createEnvelopeApart, verifyEnvelope, ReplayGuard, type Envelope } from './envelope.ts';
+import { ALL_SUBSCRIBERS, createEnvelope, createEnvelopeApart, verifyEnvelope, ReplayGuard, type Envelope } from './envelope.ts';
 import { createMessageServer, errorReply, publicError, MAX_ENVELOPE_BYTES, MESSAGES_PATH, type MessageHandler } from './http.ts';
 import { verifyChain, redactFor, isRedacted, type Log, type LogHead } from './log.ts';
 import type { SignedRecord } from './record.ts';
@@ -18,6 +18,9 @@ export const MT_LOG_PUSH = 'accord.log.push';
 const PUSH_BUDGET = 512 * 1024;
 /** Connections one server holds: beyond them a new one is refused. */
 const MAX_CONNECTIONS = 10_000;
+
+/** For the observer: a portion for all subscribers as it was received by one of them. */
+const copyFor = (e: Envelope, to: Did): Envelope => e.to === ALL_SUBSCRIBERS ? { ...e, to, id: e.id.slice(0, 8) + to.slice(-14) } : e;
 
 /** WebSocket address from a participant's base HTTP address. */
 export const wsUrl = (httpBase: string): string => { const u = new URL(WS_PATH, httpBase); u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'; return u.toString(); };
@@ -104,7 +107,7 @@ function hold(url: string, o: KeepOptions, h: { open(ws: WebSocket): void; messa
   };
 }
 
-interface Sub { did: Did; sendFrom: number; /** id of the subscription envelope: events reply to it (reply_to). */ req: string }
+interface Sub { did: Did; sendFrom: number; /** portions go to one subscriber in order */ pushing: Promise<void>; /** id of the subscription envelope: events reply to it (reply_to). */ req: string }
 type Ws = { send(s: string): unknown; close(): void; data: { sub?: Sub; offs?: (() => void)[] } };
 
 /**
@@ -133,30 +136,41 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
   const subs = new Set<Ws>();
   let connections = 0;
   /** Send an envelope over WebSocket (with a copy to the observer). */
-  const out = (ws: { send(s: string): unknown }, env: Envelope) => { tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: env }); ws.send(JSON.stringify(env)); };
-  let pushing = Promise.resolve();
-  // every subscriber gets an envelope of its own, and the signature of a root set takes a good part of a second: with many subscribers
-  // the participant would answer nobody until all of them are signed, so whatever has come meanwhile goes in between
+  const out = (ws: { send(s: string): unknown }, env: Envelope, to?: Did) => { tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: to ? copyFor(env, to) : env }); ws.send(JSON.stringify(env)); };
+  /** Portions signed for all subscribers, by content: a root signature takes a good part of a second, and a revocation must reach the last subscriber as soon as the first. */
+  const signed = new Map<string, { at: number; e: Promise<Envelope> }>();
+  const shared = (body: Json): Promise<Envelope> => {
+    const k = JSON.stringify(body);
+    const known = signed.get(k);
+    if (known && Date.now() - known.at < 60_000) return known.e;
+    const e = createEnvelopeApart(keys, { to: ALL_SUBSCRIBERS, type: MT_LOG_PUSH, body }, true);
+    signed.delete(k); signed.set(k, { at: Date.now(), e });
+    if (signed.size > 8) signed.delete(signed.keys().next().value!);
+    return e;
+  };
+  // whatever has come to the participant meanwhile goes in between
   const breathe = () => new Promise<void>(r => setImmediate(r));
 
   /** initial — the first portion after a subscription: sent even if empty so that the subscriber knows the history has been received. */
   const push = (ws: Ws, initial = false) => {
     const s = ws.data.sub!;
-    pushing = pushing.then(async () => {
+    s.pushing = s.pushing.then(async () => {
       if (!log) return;
       const recs = await log.list(s.sendFrom);
       if (!recs.length && !initial) return;
       if (!recs.length) { out(ws, await createEnvelopeApart(keys, { to: s.did, type: MT_LOG_PUSH, reply_to: s.req, body: { records: [], head: (await log.head()) as unknown as Json } })); return; }
       // in portions: an envelope is within the limit (MAX_ENVELOPE_BYTES), a long history goes in several frames in order
       const head = (await log.head()) as unknown as Json;
-      let batch: Json[] = [], size = 0;
+      let batch: Json[] = [], size = 0, first = initial;
       const flush = async () => {
         if (!batch.length) return;
         await breathe();
         if (!subs.has(ws)) return;
-        const e = await createEnvelopeApart(keys, { to: s.did, type: MT_LOG_PUSH, reply_to: s.req, body: { records: batch, head } });
+        // the first portion answers the subscriber; after it the records are the same for all and are signed once
+        const own = first; first = false;
+        const e = own ? await createEnvelopeApart(keys, { to: s.did, type: MT_LOG_PUSH, reply_to: s.req, body: { records: batch, head } }) : await shared({ records: batch, head });
         if (!subs.has(ws)) return;
-        out(ws, e);
+        out(ws, e, own ? undefined : s.did);
         batch = []; size = 0;
       };
       for (const r of recs) {
@@ -207,7 +221,7 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
         }
         if (env.type !== MT_LOG_SUBSCRIBE || !log) { out(ws, errorReply(keys, env, 'unknown_type', 'only a journal subscription is available over WebSocket')); return; }
         const from = (env.body as { from_seq?: unknown } | null)?.from_seq;
-        ws.data.sub = { did: env.from, req: env.id, sendFrom: Number.isSafeInteger(from) && (from as number) >= 0 ? from as number : 0 };
+        ws.data.sub = { pushing: Promise.resolve(), did: env.from, req: env.id, sendFrom: Number.isSafeInteger(from) && (from as number) >= 0 ? from as number : 0 };
         subs.add(ws as unknown as Ws);
         push(ws as unknown as Ws, true);
       },
@@ -226,7 +240,7 @@ export interface LogSubscription { close(): void; head(): LogHead | null; ready:
 /**
  * Subscribe to the journal of participant author. Records arrive as soon as they appear.
  * Each portion is verified as a continuation of a known head; on a violation — onError and closing.
- * ready — the first portion (the history from anchor) has been received.
+ * ready — the whole history from anchor has been received, up to the head the author names.
  */
 export function subscribeLog(httpBase: string, keys: KeyPair, author: Did, opts: {
   anchor?: LogHead; onRecords: (records: SignedRecord[]) => void; onError?: (e: Error) => void; onClose?: () => void;
@@ -234,29 +248,31 @@ export function subscribeLog(httpBase: string, keys: KeyPair, author: Did, opts:
   onRaw?: (entries: unknown[], head: LogHead | null) => void;
 } & KeepOptions): LogSubscription {
   let head: LogHead | null = opts.anchor ?? null;
-  let subId = '';
+  let subId = '', answered = false;
   const fail = (e: Error) => { opts.onError?.(e); c.fail(e); };
   // after a break the journal continues from the known head
-  const c = hold(httpBase, opts, { closed: () => opts.onClose?.(), broken: e => fail(e), open: ws => { const e = createEnvelope(keys, { to: author, type: MT_LOG_SUBSCRIBE, body: { from_seq: head ? head.seq + 1 : 0 } }); subId = e.id; tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: e }); ws.send(JSON.stringify(e)); }, message: data => {
+  const c = hold(httpBase, opts, { closed: () => opts.onClose?.(), broken: e => fail(e), open: ws => { const e = createEnvelope(keys, { to: author, type: MT_LOG_SUBSCRIBE, body: { from_seq: head ? head.seq + 1 : 0 } }); subId = e.id; answered = false; tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: e }); ws.send(JSON.stringify(e)); }, message: data => {
     let env: Envelope;
     try {
-      const v = verifyEnvelope(JSON.parse(data), { self: keys.did });
+      const v = verifyEnvelope(JSON.parse(data), { self: keys.did, subscribed: answered });
       if (!v.ok) throw new Error(v.errors.join('; '));
       env = v.envelope;
     } catch (e) { fail(new Error(`the subscription message failed verification: ${(e as Error).message}`)); return; }
-    tap({ seen_by: keys.did, dir: 'in', channel: 'ws', envelope: env });
+    tap({ seen_by: keys.did, dir: 'in', channel: 'ws', envelope: copyFor(env, keys.did) });
     if (env.from !== author) { fail(new Error('the message is not from the one we subscribed to')); return; }
     if (env.type !== MT_LOG_PUSH) { fail(new Error(`subscription rejected: ${JSON.stringify(env.body)}`)); return; }
-    if (env.reply_to !== subId) { fail(new Error('the journal portion is not for our subscription')); return; }
+    if (env.to !== ALL_SUBSCRIBERS && env.reply_to !== subId) { fail(new Error('the journal portion is not for our subscription')); return; }
     const all = (env.body as { records?: unknown[] } | null)?.records ?? [];
     const chk = verifyChain(all, head ?? undefined);
     const recs = all.filter(r => !isRedacted(r)) as SignedRecord[];
     if (!chk.ok) { fail(new Error(`journal ${author} does not continue the known history: ${chk.errors.map(x => x.error).join('; ')}`)); return; }
-    head = chk.head;
+    head = chk.head; answered = true;
     if (recs.some(r => r.author !== author)) { fail(new Error('foreign records in the journal')); return; }
     opts.onRaw?.(all, chk.head);
     opts.onRecords(recs);
-    c.up();
+    // a long history comes in several portions: until its end is here, the latest records (a revocation among them) are not known yet
+    const last = (env.body as { head?: { seq?: unknown } | null }).head?.seq;
+    if (!all.length || !Number.isSafeInteger(last) || (chk.head?.seq ?? -1) >= (last as number)) c.up();
   } });
   return { close: () => c.close(), head: () => head, ready: c.ready };
 }

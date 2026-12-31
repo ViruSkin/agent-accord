@@ -2,6 +2,7 @@
 // the schedule and the plan, locking the collateral. The agent pays the installments itself by a one-shot trigger before each due date (not by polling):
 // exactly the amounts from the schedule, into the same deal. The network releases the loan amount, the installments to the lender and the collateral return.
 import { verifyCredentialBundle, type Did, type Json, type Quote, type HashId, writeJson, atTime } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Agent } from '../../src/agent.ts';
@@ -19,7 +20,7 @@ export async function quoteCredit(agent: Agent, lender: { did: Did; url: string 
   if (v.claims[LENDER_CLAIM] !== true) throw new Error('the lender has no lending license');
   const s = t.schedule, n = s.installments.length;
   if (t.principal.amount !== o.amount.amount || t.principal.currency !== o.amount.currency || n !== o.installments || n > MAX_INSTALLMENTS) throw new Error('the quote is not for this amount or number of installments');
-  if (JSON.stringify(s.installments) !== JSON.stringify(installmentsOf(t.principal.amount, t.rate_bp, n))) throw new Error('the installments do not match the rate');
+  if (!sameJson(s.installments, installmentsOf(t.principal.amount, t.rate_bp, n))) throw new Error('the installments do not match the rate');
   const total = s.installments.reduce((a, b) => a + b, 0);
   if (o.max_total !== undefined && total > o.max_total) throw new Error(`${total} would have to be repaid, more than ${o.max_total}`);
   if (o.max_collateral !== undefined && t.collateral.amount > o.max_collateral) throw new Error(`collateral ${t.collateral.amount}, more than ${o.max_collateral}`);

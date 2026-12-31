@@ -7,6 +7,7 @@
 // fee is secured by another party's deposit — otherwise there may be no ruling on which the indemnity is paid.
 import { join } from 'node:path';
 import { AccordError, isDid, readJson, writeJson, percentFee, seal, unseal, isSealed, type PercentTariff, type Did, type Json, type Cond, type Offer, type HashId } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { seatOf, type DealEvent, type PlanPublic, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 
 interface ChainPayment { mode: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress>; currency: string }
@@ -30,7 +31,7 @@ export type CoverState = { ready: true; claim: number } | { ready: false; reason
 
 /** Condition a implies b: it equals b or one of the branches of b = { any: [...] } (a conservative check). */
 function implies(a: Cond, b: Cond): boolean {
-  if (JSON.stringify(a) === JSON.stringify(b)) return true;
+  if (sameJson(a, b)) return true;
   return 'any' in b && Array.isArray(b.any) && b.any.some(x => implies(a, x));
 }
 
@@ -155,7 +156,7 @@ export class Insurer {
         // the arbiter's fee comes from the parties' deposits, not from ours: without it there may be no ruling (spec 06 §Dispute, §Ruling)
         for (const r of deciders) if (!p.plan.payouts.some(x => x.to === r && (x.from_deposits || (x.from_deposit !== undefined && x.from_deposit !== INSURER_ROLE))))
           throw new AccordError('forbidden', 'the plan does not contain an arbiter\'s fee from the parties\' deposits');
-        if (p.keys?.[INSURER_ROLE] !== qt.deal_key || JSON.stringify(p.pay_to?.[INSURER_ROLE]) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'the insurer\'s key or address is not from our quote');
+        if (p.keys?.[INSURER_ROLE] !== qt.deal_key || !sameJson(p.pay_to?.[INSURER_ROLE], qt.pay_to)) throw new AccordError('forbidden', 'the insurer\'s key or address is not from our quote');
         if (extra.accept) await extra.accept(offer, ctx);
       },
       // the coverage is a deposit into the insured's indemnity line: we make it as soon as the insured has deposited the premium and

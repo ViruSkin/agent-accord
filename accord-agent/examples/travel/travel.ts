@@ -2,6 +2,7 @@
 // that the stations are stations and not the carrier; the next leg depends on the arrival of the previous one, so a missed connection returns its
 // fare by itself, and the agent books the next suitable trip at once.
 import { verifyCredentialBundle, type Did, type HashId, type Json, type MeetingToken, type ProximityLink, type Quote, seatParts, withSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, DEFAULT_FEE_CAP, travelPlan, tiersOk, compTotal, compCommit, callTopic, payoutsOf, boardingHash, type Call, type TravelQuoteTerms } from './profile.ts';
@@ -18,7 +19,7 @@ export async function quoteTrip(agent: Agent, want: Want, o: { arbiters: Arbiter
   const t = quote.terms as unknown as TravelQuoteTerms, p = t.plan, dep = p.departure, arr = p.arrival;
   if (t.trip !== want.trip || dep.call.trip !== want.trip || arr.call.trip !== want.trip || dep.call.station !== want.from || arr.call.station !== want.to || dep.call.what !== 'departure' || arr.call.what !== 'arrival') throw new Error('the quote is for another trip');
   if (!Number.isSafeInteger(t.fare) || t.fare <= 0 || t.fare > want.max) throw new Error(`the fare is ${t.fare}, more than the person is ready to pay`);
-  if (!tiersOk(t.tiers) || JSON.stringify(p.tiers) !== JSON.stringify(t.tiers.map(x => x.late_min)) || p.commit !== compCommit(t.currency, compTotal(t.tiers), t.salt)) throw new Error('the compensation in the plan is not the one in the quote');
+  if (!tiersOk(t.tiers) || !sameJson(p.tiers, t.tiers.map(x => x.late_min)) || p.commit !== compCommit(t.currency, compTotal(t.tiers), t.salt)) throw new Error('the compensation in the plan is not the one in the quote');
   if (!(Date.parse(dep.call.at) < Date.parse(arr.call.at) && Date.parse(arr.call.at) < p.silent_at && p.cancel_until <= Date.parse(dep.call.at))) throw new Error('the times in the quote do not add up');
   // lateness is measured by the stations: each has a passport with its code and is not the carrier
   const view = (await agent.trust()).view;

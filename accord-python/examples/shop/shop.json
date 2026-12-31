@@ -1,0 +1,29 @@
+{
+  "legal_name": "Python Teapot Shop",
+  "shop": { "name": "Python Teapot Shop", "description": "A shop written from the specification alone. Pickup only." },
+  "location": {
+    "code": "counter",
+    "name": "Teapot counter",
+    "kind": "store",
+    "address": "8 Hill Lane",
+    "geo": { "lat_e6": 55758000, "lon_e6": 37636000 },
+    "hours": "Mo-Su 09:00-21:00"
+  },
+  "listings": [
+    {
+      "product_code": "teapot-celadon",
+      "title": "Celadon stoneware teapot",
+      "category": "home.kitchen",
+      "sale_unit": "piece",
+      "fulfillment": ["pickup"],
+      "variants": [
+        {
+          "sku": "teapot-celadon-600",
+          "price": { "amount": 38000, "currency": "RUB" },
+          "stock": [{ "location": "counter", "quantity": 60 }],
+          "package": { "weight_g": 700, "length_mm": 200, "width_mm": 140, "height_mm": 130, "fragile": true }
+        }
+      ]
+    }
+  ]
+}

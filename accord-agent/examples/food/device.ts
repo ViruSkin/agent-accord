@@ -1,6 +1,7 @@
 // Restaurant food for a device agent (ADR 0110): a dish is found near the owner's home, the kitchen and a courier agree to one order
 // (profile food/v0, ADR 0038), and the device at the door receives the bag. With arbiters given, the owner can dispute the order (ADR 0158).
 import { matchRecord, type Did, type Filter, type HashId, type Json } from 'accord-core';
+import { sameJson } from 'accord-core';
 import type { Hit } from '../../src/index.ts';
 import { quoteKitchen, quoteCourier, orderFood, bags, type ChainRef } from './order.ts';
 import { arbiterPayout, bagHash, kitchenRole, kitchensIn, type FoodTiming, type KitchenQuoteTerms } from './profile.ts';
@@ -48,6 +49,6 @@ export const foodForDevice = (o: { chain: ChainRef; timing: FoodTiming; radius_m
     const all = await bags(agent, id), k = all.findIndex(b => b && bagHash(b) === hash), bag = all[k], kitchen: Did | undefined = offer.roles[kitchenRole(k)];
     if (!bag || !kitchen) return false;
     const ordered = (offer.quotes.find(q => q.issuer === kitchen)!.terms as unknown as KitchenQuoteTerms).items;
-    return bag.part === k && bag.kitchen === kitchen && JSON.stringify(bag.items) === JSON.stringify(ordered);
+    return bag.part === k && bag.kitchen === kitchen && sameJson(bag.items, ordered);
   },
 });

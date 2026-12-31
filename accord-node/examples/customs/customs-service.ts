@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seal, AccordError, verifyDocumentPresentation, draftDocument, signDocument, selectDisclosures, replyTo, documentDigest, offerId,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type TrustView, type MessageHandler, type HeldDocument, writeJson } from 'accord-core';
+import { sameJson } from 'accord-core';
 import type { DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -66,7 +67,7 @@ export class Customs {
         const p = (offer.terms as Record<string, Json>).payment as unknown as { chain: Did; currency: string; plan: unknown; keys: Record<string, Did>; pay_to: Record<string, unknown> } | undefined;
         if (!p || !this.opts.chains.includes(p.chain) || !samePlan(p.plan, customsPlan(qt.term_ms))) throw new AccordError('forbidden', `the plan must follow profile ${PROFILE}`);
         if (p.currency !== qt.duty.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
-        if (p.keys?.customs !== qt.deal_key || JSON.stringify(p.pay_to?.customs) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
+        if (p.keys?.customs !== qt.deal_key || !sameJson(p.pay_to?.customs, qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
         const { fields, digest } = this.invoice((offer.terms as { invoice?: unknown }).invoice, offer.roles.importer!);
         if (digest !== qt.invoice) throw new AccordError('forbidden', 'the invoice is not the one in the quote');
         this.saveDecl(offerId(offer), { importer: offer.roles.importer!, invoice: digest, order: fields.order, duty: qt.duty.amount });

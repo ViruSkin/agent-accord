@@ -3,6 +3,7 @@
 // having made a proof by a deadline, it reports it as the fact held_k with the proof's hash (the payout for that deadline). All driven by network events.
 import { join } from 'node:path';
 import { AccordError, ProviderDeals, withoutSeat, MAX_BLOB_BYTES, type Did, type Json, type HashId, type MessageHandler, type DealBehavior, type PossessionProof } from 'accord-core';
+import { sameJson } from 'accord-core';
 import type { Storage } from '../../src/index.ts';
 import { checkLot, type Party, type DealEvent, type ShieldedAddress } from '../../../accord-chain/src/index.ts';
 import { STORAGE_PROFILE, MAX_CHECKS, PAYOUT, ev, proofHash, storagePlan, samePlan, type Money, type StorageQuoteTerms } from '../../../accord-agent/examples/storage/profile.ts';
@@ -65,10 +66,10 @@ export class StorageDesk {
         if (JSON.stringify(roles) !== '["storage"]' || myQuotes.length !== 1 || offer.roles.owner !== offer.author) throw new AccordError('forbidden', 'roles owner, storage and our quote are required');
         const q = myQuotes[0]!, t = q.terms as unknown as StorageQuoteTerms;
         const ot = offer.terms as { storage?: unknown; payment?: Payment };
-        if (JSON.stringify(ot.storage) !== JSON.stringify({ blob: t.blob, size: t.size })) throw new AccordError('forbidden', 'the file is not from our quote');
+        if (!sameJson(ot.storage, { blob: t.blob, size: t.size })) throw new AccordError('forbidden', 'the file is not from our quote');
         const p = ot.payment;
         if (p?.mode !== 'chain-escrow' || !this.o.chains.includes(p.chain as Did) || p.currency !== t.price_per_check.currency) throw new AccordError('forbidden', 'payment must go through a trusted network, in our currency');
-        if (!samePlan(withoutSeat(p.plan as object), storagePlan(t)) || p.keys?.storage !== t.deal_key || JSON.stringify(p.pay_to?.storage) !== JSON.stringify(t.pay_to)) throw new AccordError('forbidden', 'the storage\'s plan, key or address is not ours');
+        if (!samePlan(withoutSeat(p.plan as object), storagePlan(t)) || p.keys?.storage !== t.deal_key || !sameJson(p.pay_to?.storage, t.pay_to)) throw new AccordError('forbidden', 'the storage\'s plan, key or address is not ours');
         if (!checkLot(offer, [t], t.arbiters, t.arbiter_fee_cap)) throw new AccordError('forbidden', 'we do not store without an arbiter in common');
       },
     };

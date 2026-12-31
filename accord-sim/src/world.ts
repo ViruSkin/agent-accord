@@ -320,6 +320,9 @@ export async function startSimWorld(spec: WorldSpec, o: {
       const decided = v.awaitAccreditation();
       await accreditor.approve(accreditor.applications().find(a => a.verifier === v.did)!.id);
       await decided;
+      // the services learn of the accreditation from the accreditor's journal: before that they would refuse the passports of this registry
+      const seen = () => !!powerFeed.view.accreditationFor(v.did, kinds[0]!, new Date());
+      await new Promise<void>(ok => { const off = powerFeed.onChange(() => { if (seen()) { off(); ok(); } }); if (seen()) { off(); ok(); } });
       add({ id, role: 'verifier', name, did: v.did, url: url(s) }, v.keys);
       return { v, url: url(s) };
     },

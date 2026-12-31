@@ -6,6 +6,7 @@ import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters } from
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { presentDocument, request, createEnvelope, type Did, type Json, type Quote, type HashId, type HeldDocument, writeJson, seatParts, withSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, METER_FIELDS, utilityPlan, periodPlan, checkTariff, checkMeter, billOf, nextBase, renewBase, finalDebt, depositOf,
   started, periodEnd, type Resource, type Reading, type Tariff, type SupplierQuoteTerms, type PeriodQuoteTerms, type Money } from './profile.ts';
@@ -29,7 +30,7 @@ export async function quoteUtility(agent: Agent, supplier: { did: Did; url: stri
   const t = quote.terms as unknown as SupplierQuoteTerms;
   const tr = checkTariff(t.tariff, supplier.did, view, { resource: o.resource, zone: o.zone });
   if (!tr.ok) throw new Error(`the tariff is not confirmed: ${tr.errors.join('; ')}`);
-  if (t.point !== o.point || t.meter !== o.device.did || t.until !== m.meter.until || JSON.stringify(t.base) !== JSON.stringify(reading)) throw new Error('the quote is not for our metering point, meter or reading');
+  if (t.point !== o.point || t.meter !== o.device.did || t.until !== m.meter.until || !sameJson(t.base, reading)) throw new Error('the quote is not for our metering point, meter or reading');
   if (t.deposit.amount !== depositOf(tr.tariff) || t.deposit.currency !== tr.tariff.currency) throw new Error('the deposit does not follow the tariff');
   const { seat: arbiter, terms: lot } = await gatherLot(agent.deals, PROFILE, t.deposit, o.arbiters, [t], DEFAULT_FEE_CAP);
   if (!arbiter) throw new Error('no common arbiter has a suitable fee: a contract is impossible without an arbiter');
@@ -99,7 +100,7 @@ export async function payPeriod(agent: Agent, id: HashId, k: number): Promise<Ha
   const url = await agent.at(u.supplier, u.url, id), q = await agent.deals.requestQuote(u.supplier, url, { utility: id, period: k, reading: r as unknown as Json,
     ...(u.renewal ? { meter: presentDocument(u.renewal, METER_FIELDS) as unknown as Json } : {}) });
   const t = q.terms as unknown as PeriodQuoteTerms;
-  if (t.utility !== id || t.period !== k || JSON.stringify(t.reading) !== JSON.stringify(r)) throw new Error('the quote is not for this period or reading');
+  if (t.utility !== id || t.period !== k || !sameJson(t.reading, r)) throw new Error('the quote is not for this period or reading');
   const tr = checkTariff(t.tariff, u.supplier, (await agent.trust()).view, { resource: u.resource, zone: u.zone });
   if (!tr.ok || tr.tariff.currency !== u.currency) throw new Error(`the tariff is not confirmed: ${tr.ok ? 'currency' : tr.errors.join('; ')}`);
   let { base, until } = u;
@@ -109,7 +110,7 @@ export async function payPeriod(agent: Agent, id: HashId, k: number): Promise<Ha
     base = renewBase(base, until, r.at); until = m.meter.until;
   }
   const bill = billOf(tr.tariff, base, r, u.meter, until);
-  if (JSON.stringify(bill) !== JSON.stringify(t.bill)) throw new Error(`the bill does not add up: the supplier has ${t.bill.total}, by the tariff ${bill.total}`);
+  if (!sameJson(bill, t.bill)) throw new Error(`the bill does not add up: the supplier has ${t.bill.total}, by the tariff ${bill.total}`);
   const ref = `utility-period:${q.id}`;
   const res = await agent.deals.propose({ profile: PROFILE, roles: { subscriber: agent.did, supplier: u.supplier },
     terms: { utility: id, period: k, payment: { mode: 'chain-escrow', chain: u.chain.did, chain_url: u.chain.url, currency: u.currency, plan: periodPlan(),
@@ -176,7 +177,7 @@ export async function closeUtility(agent: Agent, id: HashId): Promise<{ debt: nu
   const tr = checkTariff(act.tariff, u.supplier, (await agent.trust()).view, { resource: u.resource, zone: u.zone });
   const unpaid = Math.max(0, started(u.from, { period_ms: u.period_ms } as never, r.at) - u.paid.length);
   const want = tr.ok ? finalDebt(tr.tariff, u.base, r, u.meter, u.until, unpaid) : NaN;
-  if (JSON.stringify(act.reading) !== JSON.stringify(r) || act.unpaid !== unpaid || act.debt !== want) {
+  if (!sameJson(act.reading, r) || act.unpaid !== unpaid || act.debt !== want) {
     await disputeUtility(agent, id, `closing act: debt ${act.debt} for ${act.unpaid}, by the meter and the tariff ${want} for ${unpaid}`);
     throw new Error(`the debt does not add up: ${act.debt} instead of ${want}, a dispute is with the arbiter`);
   }

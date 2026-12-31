@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seal, unseal, AccordError, verifyCredentialBundle, verifyDocumentPresentation, draftDocument, signDocument, selectDisclosures, replyTo, hashId, statusTag, documentDigest,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type TrustFeed, type MessageHandler, type HeldDocument, type Document, writeJson, offerId } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { documentRevocation, revokes, documentRevokeBody, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -86,7 +87,7 @@ export class Agency {
         if (p.currency !== qt.fee.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         if (!samePlan(p.plan, govPlan(s.term_ms, cq ? (cq.terms as unknown as CourtQuoteTerms).rules : undefined))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (cq && p.keys?.court !== (cq.terms as unknown as CourtQuoteTerms).deal_key) throw new AccordError('forbidden', 'the court key must be from its quote');
-        if (p.keys?.agency !== qt.deal_key || JSON.stringify(p.pay_to?.agency) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
+        if (p.keys?.agency !== qt.deal_key || !sameJson(p.pay_to?.agency, qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
         const app = await unseal(t.application as never, this.node.keys).catch(() => null) as unknown as Application | null;
         if (!app) throw new AccordError('forbidden', 'no application');
         const view = this.opts.trust.view, applicant = offer.roles.applicant!;
