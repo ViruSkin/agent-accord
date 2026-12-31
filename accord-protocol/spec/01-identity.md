@@ -44,19 +44,25 @@ A signature over bytes `M` (each kind of object has its own prefix, for example 
   bytes. A signature by classical keys alone MUST NOT be accepted;
 - the signature itself proves that the current set belongs to this did: there is no need to ask anyone. Whether the set
   was in force at the time of the signature is a separate question (§Signatures by a former set).
+- Every implementation MUST be able to verify all three algorithms, whatever its own set is: accreditors and issuers have root key sets;
 - Ed25519 — RFC 8032; ML-DSA-87 — FIPS 204; SLH-DSA-SHA2-256f — FIPS 205 (pure mode, empty context).
   ML-DSA and SLH-DSA signatures SHOULD be made with randomness (hedged): the same signature never repeats.
 
 ## Key agreement for encryption
-The sender takes the recipient's `kem` keys from its set (from any verified signature of the recipient):
+The sender takes the recipient's `kem` keys from its set (from any verified signature of the recipient; for one it has not heard from — from the
+signature of its card, section 10 §Introduction by link):
 ephemeral X25519 → `epk`, ML-KEM-1024 encapsulate → `kct`; the key is
 HKDF-SHA256(ikm = X25519 shared secret ‖ ML-KEM secret, salt = epk ‖ kct ‖ recipient's did,
 info = `accord/kem/v1 ` + purpose), 32 bytes.
 
 ## Master secret (recommendation for implementations)
-All keys of the set are derived from a 32-byte secret: HKDF-SHA256(seed, info = `accord/key/v1 ` + algorithm name).
+All keys of the set are derived from a 32-byte secret: HKDF-SHA256(ikm = seed, empty salt, info = `accord/key/v1 ` + algorithm name as in `alg`). The
+length and the meaning of the output: `ed25519` — 32 bytes, the private key of RFC 8032; `ml-dsa-87` — 32 bytes, the seed ξ of FIPS 204; `slh-dsa-sha2-256f`
+— 96 bytes, `SK.seed ‖ SK.prf ‖ PK.seed` of FIPS 205; `x25519` — 32 bytes, the scalar of RFC 7748; `ml-kem-1024` — 64 bytes, `d ‖ z` of FIPS 203.
 The **next-key secret** is another random 32 bytes, created together with the did. Two independent secrets are derived
 from it: `accord/key/v1 set` — the secret of the next set, `accord/key/v1 rotation` — the secret of the one-time key.
+- The private values of the one-time key come from its secret in the same way: `I` — 16 bytes with info `accord/ots/v1 id`, `x[0…33]` — 34 × 32 bytes with
+  info `accord/ots/v1 x`.
 - It MUST NOT be derived from the secret of the current set, and MUST be kept apart from it, preferably off the machine
   where the participant runs. Whoever steals the working keys can then neither rotate them nor stop the owner from it.
 - After a rotation only the secret of the set is kept. The next-key secret MUST be destroyed: a one-time key that signs

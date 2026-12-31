@@ -68,6 +68,9 @@ conclusion is then the time of the block that opened the deal.
 the network by then, the issuer of the quote MAY release what it has reserved, and it is not obliged to fulfil a deal opened later. An
 agent MUST NOT lock money after the earliest `pay_by` of the offer's quotes.
 
+## Comparing terms
+Terms, plans, keys and addresses are compared as data: by their canonical form (JCS). The order of fields in a message means nothing, and a party MUST NOT refuse because of it.
+
 ## Private terms — sealed data (v1)
 Some of the terms are not visible to all parties (for example, the exact address is only for the carrier).
 Such a part is put in `terms` in sealed form:
@@ -76,8 +79,8 @@ Such a part is put in `terms` in sealed form:
   data MUST check it. All recipients have thus been given the same thing under the signature, and a recipient whose capsule
   does not open MAY be shown the content key by another one (for example, an arbiter by a party) and be sure that these are
   the signed terms.
-- The content key is random, AES-256-GCM. For each recipient it is wrapped with a key from
-  the hybrid X25519 + ML-KEM-1024 agreement (spec 01 §Key agreement, purpose `sealed`).
+- The contents are the JCS of the value. The content key is random, AES-256-GCM. For each recipient it is wrapped (`nonce`, `key`), also by AES-256-GCM, with a key from
+  the hybrid X25519 + ML-KEM-1024 agreement (spec 01 §Key agreement, purpose `sealed`). In both operations the AAD is `accord/sealed/v1`.
 - The offer's signature covers the sealed data. It cannot be substituted unnoticed.
 - **Hidden recipients.** `to` MAY be absent in all capsules — then whoever stores the ciphertext does not know whom it
   is for; the order of the capsules is random. The recipient tries to open each capsule with its own key (someone else's

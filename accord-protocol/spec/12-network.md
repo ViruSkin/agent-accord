@@ -343,10 +343,13 @@ Under a signed agreement with a payment plan (section 05); the network sees the 
 
 ## Shielded wallets
 Money in a shielded wallet is **notes**; the network stores only their hashes in a tree. The proofs are UltraHonk (circuits
-in Noir, `accord-chain/circuits/`) with zero knowledge.
+in Noir, `accord-chain/circuits/`; the compiled ones are `circuits/<name>/target/<name>.json`) with zero knowledge.
+A proof is made by Barretenberg of the version in `accord-chain/package.json`, with the Poseidon2 transcript (`noir-recursive` target), and is sent as base64url without
+the public values. In `inputs`, numbers (`index`, `mode`, `drawn`, amounts) are integers, field elements are hexadecimal.
 
 **Field and hash.** The field is BN254 Fr (modulus `0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001`).
-The hash `H(xs, tag)` is a sponge on the Poseidon2 permutation of width 4: the state is `[0, 0, 0, tag]`; the j-th element
+The permutation is Poseidon2 as in Noir and Barretenberg: t = 4, d = 5, 8 full and 56 partial rounds, their constants for BN254 (`poseidon2_permutation` in the
+standard library of Noir). The hash `H(xs, tag)` is a sponge on this permutation of width 4: the state is `[0, 0, 0, tag]`; the j-th element
 is added to `s[j mod 3]`, the permutation is applied after every third and after the last one; the result is `s[0]`.
 
 | Tag | Value | What |
@@ -442,6 +445,8 @@ nor people; it only marks which line can be claimed.
 - **A payout line** is `H([cap, asset, escrow, index, recipient, payer, blind], LINE)`: the ceiling, currency, deal,
   payout number in the plan, receiving owner, paying owner, randomness. The paying side passes the opening of the line to
   the recipient encrypted (the `openings` field), and the recipient checks it before fulfilling.
+  The opening is the JSON `{ escrow, index, cap, currency, blind, recipient: { did, owner, view? }, payer: { did, owner, view? }, cm, tax? }`, encrypted like a note (purpose
+  `note`, no AAD). The recipient MUST compute the line from these numbers and compare it with `cm` of the line in the network.
   `copies` (optional, one per line, `null` — none) in `shield.escrow.open` and `shield.escrow.deposit` is the same opening encrypted for one more reader: a side of the deal
   whose money goes to somebody else (a principal, a joint purse; ADR 0147). It gives no right to the money. The network keeps it in the line as `copy` and returns it together with `opening`.
 - **The lock circuit** (`lock`) spends up to two of one's own notes and creates change and four lines (an empty line has
@@ -454,6 +459,9 @@ nor people; it only marks which line can be claimed.
   a payout is `{ to, release, cancel?, amount_from?, from_deposit?, from_deposits? }`; `keys` are the role keys. The plan
   MUST pass the checks of section 05; the sender is the payer's key; the payer locks exactly its own payouts
   (without `from_deposit` and `from_deposits`). There must be no other escrow for the deal.
+- **The state of a deal** (the leaf `["pescrow", id]`): `{ id, plan, keys, funded_at, facts: [{ fact, received_at }], lines, deposits, done, state, closure, ops, … }`; `state` is
+  `locked` or `closed`; `done` — payout number → `released`, `cancelled`, `refunded` or `moved`. A line is `{ payout, funder, cm, state, src_cm, at, mode, opening, pay, copy?, … }`; its `state`:
+  `locked`; `released` — to be paid out (`mode` 0); `refundable` — to be refunded (`mode` 1); `claimed`.
 - **Checking against the agreement.** The network does not see the agreement: each party MUST check the `plan` and `keys` of
   the shielded escrow against `terms.payment` of its agreement (the `opened` event). If they do not match (someone else's key
   in the arbiter role, a different plan), this is not its deal: the party does not fulfill it and makes no deposit. Only the
@@ -870,7 +878,13 @@ decided block with a time not earlier than T. Before T nobody knows it, after T 
   time, account, pool, members, keys, pescrows }`, then `{ t: "events", height, time, events, account? }` for each
   block — only the events that concern the participant, and the common ones (pool notes, the list of participants, shielded
   deals, results of anonymous transactions). `since` — resend the events of missed blocks. The participant learns the result of
-  its transaction here too, not by polling.
+  its transaction here too, not by polling. `POST /tx` answers `202 { ok: true, id }` when the transaction is in the queue (`id` — hashId of the whole transaction) or
+  `400 { ok: false, error }`; `error` begins with the refusal code where there is one.
+- **Events** (`events` of a block), the main ones: `{ kind: "tx", id, from, type, ok, error }` — the result of one's own transaction; `{ kind: "pool", outputs: [{ index, cm, note }],
+  nullifiers }` — new notes, everyone tries to open them; `{ kind: "pescrow", id, change }` — a shielded deal. `change.kind`: `opened` (`plan`, `keys`, `funded_at`, `lines`), `deposit`
+  (`role`, `min`, `lines`), `fact` (`fact`, `openings`), `released` and `refundable` (lines to be claimed), `claimed` (`index`, `cm`, `pay`), `closed` (`closure`). A participant
+  MUST ignore the kinds it does not know.
+- A participant that acts only by the role keys of shielded deals (a shop that sells) does not need a bound passport.
 - Read-only: `/proof?key=` (a state leaf with a proof, §State root), `/tickets?subject=` (review tickets), `/status` (height, validators), `/closure?id=` (the closure certificate), `/closed?ids=` (outcomes of closed deals in batches of up to 100, for a party that was switched off when the deal closed: once at startup, not polling), `/hidden?cm=` (hidden move leaves by line hashes), `/uses?tags=` (document
   uses), `/holding?issuer=&tag=` (the holder of a transferable document), `/revocations?tags=` (document revocations: tag → who → when),
   `/audit` (auditors and copies).

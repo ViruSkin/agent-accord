@@ -160,12 +160,15 @@ document number: the input is blinded (VOPRF, RFC 9497, suite `ristretto255-SHA5
 
 ## Applications and decisions (v0)
 - Application: `verifier.apply` (for a passport), `accreditor.apply` (for accreditation).
+- `verifier.apply { kind, claims }` → `verifier.application { id, status, reason, sealed? }`; `status` is `pending`, `approved` or `rejected`. With `approved`, `sealed` holds
+  `{ credential, disclosures }`. The decision MAY already be in the answer to the application.
 - **The decision comes by itself:** the applicant subscribes with the stream `verifier.watch` /
   `accreditor.watch` `{ id }`. First comes the current state, then the decision
   (`verifier.application` with `sealed` — the passport and claims sealed for the applicant, or `accreditor.application`) at
   the moment the operator made it. The protocol has no request for the state of an application: after
   reconnecting, the subscription immediately sends the current state.
 
+- An applicant needs the verifier's keys before its first message: it takes them from the card (section 10 §Introduction by link).
 - `claims` in an application MAY be sealed for the verifier (section 04 §Private terms) and SHOULD be: an envelope is signed, not
   encrypted. The request for copies and its answer are sealed in the same way (`{ sealed }`).
 - A verifier MUST limit the size and number of applications and the number of copies on one passport (500 as a guideline).

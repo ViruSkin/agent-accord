@@ -193,6 +193,47 @@ same sphere, not a separate sphere.
 
   Both deadlines are one-shot triggers of the network. "Handed over" without the buyer's code does not prevent a refund.
 
+### The exact form
+**The request** is the body of `node.quote.request`: `{ items: [{ product_code, sku, quantity }], fulfillment?: "delivery" | "pickup", near?: { lat_e6, lon_e6 }, ship_from? }`; without `fulfillment` —
+delivery. `quantity` is in pieces, for goods by weight — in units of `measure`.
+
+**The terms of the quote:**
+
+| Field | What |
+|---|---|
+| `goods` | sealed for the buyer and the shop: `{ items: [{ product_code, sku, title, sale_unit, quantity, unit_price, total, max_total, tax? }], goods_total, goods_max_total, tax? }`; a price is `{ amount, currency }` |
+| `fulfillment` | `delivery` or `pickup` |
+| `pickup_at` | pickup: `{ code, name, geo, address?, hours? }` |
+| `ship_from`, `parcel` | delivery: `{ code, name, geo }` and the parcel |
+| `reserved_until`, `hold` | until when the goods are kept; the `id` of the request |
+| `deal_key`, `pay_to` | the key of the role and the shielded address `{ did, owner, view? }` |
+| `arbiters`, `require_arbiter`, `arbiter_fee_cap` | `[]`, `false` and the ceiling if the shop names no arbiters |
+| `pay_by?`, `returns?`, `insurance?`, `tax?` | by when to pay (section 04), returns, cargo insurance, the hash of the terms of tax |
+
+**The terms of the offer** for pickup without an arbiter: `seller_quote` (the `id` of the shop's quote), `fulfillment`, `goods`, `pickup: { at }`, `total_max` (sealed for the buyer), `payment`, and the empty lot:
+`arbiter_pool: []`, `arbiter_fee_cap`, `arbiter_quotes: []`, `arbiter_urls: {}`. `goods` is the same contents sealed **anew** by the author of the offer: the shop MUST open them and compare the items and
+`goods_max_total` with those of its own quote; comparing the ciphertexts would refuse everyone.
+
+**The plan** is the same for all, and the parties compare it as a whole. A party MUST refuse a plan with any other condition: an extra branch may take the goods and the money. For pickup without an
+arbiter, with `C` = `{ "cosigned": { "fact": "collected", "by": "seller", "with": "buyer", "near": true } }` and `R` = `{ "fact": "received", "by": "buyer" }`:
+
+```json
+{ "payer": "buyer",
+  "payouts": [{ "to": "seller",
+    "amount_from": [{ "fact": "settlement", "by": "buyer", "field": "seller" }, { "fact": "picked", "by": "seller", "field": "amount" }],
+    "release": { "any": [R,
+      { "all": [C, { "after": { "fact": "collected", "by": "seller", "ms": 259200000 } }, { "not": { "fact": "disputed", "by": "buyer" } }] },
+      { "agree": { "fact": "settlement", "by": ["buyer", "seller"] } }] } }],
+  "dispute_event": "disputed", "settlement_event": "settlement",
+  "refund_all": { "any": [
+    { "all": [{ "deadline": { "ms": 172800000 } }, { "not": { "fact": "ready", "by": "seller" } }, { "not": C }, { "not": R }] },
+    { "all": [{ "deadline": { "ms": 432000000 } }, { "not": C }, { "not": R }] },
+    { "all": [{ "fact": "cancel", "by": "buyer" }, { "not": C }, { "not": R }] }] } }
+```
+
+The periods in v1: `confirm_ms` 3 days, `handover_ms` 2 days, `pickup_ms` 5 days. A shop MAY work with others only if the buyer knows them beforehand; the quote does not carry them yet. The plans for delivery, with an
+arbiter and with insurance are in [../../../test-vectors/v0/commerce-plans.json](../../../test-vectors/v0/commerce-plans.json).
+
 ## Listings that require a document (v1)
 ADR 0014. A listing MAY be sold only against a holder document (spec 09 §Holder documents) — for example, a prescription
 in a pharmacy. In the listing: `requires_document: { type, fields, quantity_field? }`.

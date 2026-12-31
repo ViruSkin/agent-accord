@@ -79,6 +79,7 @@ so the protocol hardly depends on the HTTP version.
   (`200`). If the reply will come later — `202` without a body.
 - **WebSocket** (`/accord/v0/ws`). One text frame is one envelope in JSON. A participant that offers subscriptions MUST
   accept WebSocket over HTTP/1.1: over HTTP/2 (RFC 8441) and HTTP/3 (RFC 9220) it is not supported everywhere.
+  - A frame that fails verification closes the connection (code 1008).
   - **Journal subscription:** the subscriber sends `accord.log.subscribe` `{ from_seq }`. The participant
     immediately answers `accord.log.push` `{ records, head }` with the history from `from_seq` (the batch
     may be empty), and then sends `accord.log.push` with **each new record** at the moment it
@@ -119,6 +120,8 @@ Every participant serves a signed card at `GET /.well-known/accord.json`:
 `{ v: 0, did, role, name, endpoints: { messages, ws }, docs, sig }`.
 Signature: `"accord/info/v0\n"` ‖ JCS(without `sig`).
 - With a link to the participant this is enough to learn its did and start communicating.
+- The signature of the card also gives the participant's key set. A sender that is to seal something for a participant whose verified key set it does not
+  have MUST first get the card, verify it and check that its did is the expected one.
 - A participant cannot be impersonated with a card: all further communication is signed messages from that did.
 - v0 roles: `accreditor`, `verifier`, `indexer`, `node`, `arbiter`, `insurer`, `storage`, `ledger`, `gateway`.
 

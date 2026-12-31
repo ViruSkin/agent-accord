@@ -44,8 +44,8 @@ thresholds; `GET /audit/tags?from=&to=` — the tags of the copies.
 ## Audit copy
 `{ v: 1, alg: "shamir-gf256+x25519-mlkem1024+aes256gcm", k, shares, nonce, ct }`:
 - the content (JCS) is encrypted with AES-256-GCM with a key `K` (32 bytes, distinct for each copy), AAD
-  `accord/audit/v2\n` ‖ context. **The context** is the JCS of the list of commitments of the transaction the copy belongs to: a
-  copy moved to another transaction does not open;
+  `accord/audit/v2\n` ‖ context. **The context** is the string hashId(`{ "cms": [...] }`), where `cms` is the list of commitments of the
+  transaction the copy belongs to, in the order of §The content: a copy moved to another transaction does not open;
 - `K` is split by Shamir over GF(256) (polynomial 0x11b) into `n` shares, `x` = 1…n in the order of the jurisdiction's
   auditors, any `k` of which recover `K`;
 - share `i` goes to auditor `i`: `{ to, x, h, epk, kct, nonce, ct }`, the key is by hybrid agreement (spec 01, info
@@ -56,12 +56,17 @@ thresholds; `GET /audit/tags?from=&to=` — the tags of the copies.
 There is no master key. To open one copy means to collect `k` shares of that very copy; the shares of one copy do not
 open others.
 
-**The content** (`AuditPayload`) is who made the transaction (`by`, the did of the wallet owner — not named in the
-network) and the numbers from which its commitments are computed:
-- `pool` — outputs: to whom (`to` did, `owner`), how much, `rho`; the open `pub_in`, `pub_out`;
-- `lock` — the change and the escrow lines: to whom, `cap`, payout number, blinding;
-- `claim` — the payout and the remainder: to whom, how much, `rho`; for a taxable payout also the tax note and `tax_terms` — what the payout was for (section 12 §Tax in deal), whose hash is among the commitments;
-- `move`, `spend`, `moveout` — the lines or notes that appear at the destination and the remainder (`rem`), with their blindings.
+**The content** (`AuditPayload`) is who made the transaction (`by`, the did of the wallet owner — not named in the network) and the numbers from which its
+commitments are computed. Hashes are `0x` + 64 hexadecimal digits, amounts are integers. A note is `{ to, owner, value, rho }`, a line is
+`{ to, owner, cap, index, blind }` (`to` — did, `owner` — section 12, `index` — the payout number). Every content has `v: 0`, `kind`, `by`, `currency`, and:
+
+| `kind` | Other fields | `cms`, in this order |
+|---|---|---|
+| `pool` | `pub_in`, `pub_out`, `outs: [note]` | the notes |
+| `lock` | `owner` (of the paying side), `escrow`, `change: { value, rho }`, `lines: [line]` | the change, the lines without the empty slots |
+| `claim` | `escrow`, `pay: note`, `rest: note`, for a taxable payout `tax: note`, `tax_terms` (section 12 §Tax in deal) | `pay`, `rest`, `tax`, the hash of `tax_terms` |
+| `move`, `spend` | `owner`, `escrow`, `from: { escrow, cm }`, `rem: line`, `lines` | the remainder (a line of the source deal), the lines |
+| `moveout` | `owner`, `escrow` (`null` — taken back), `from: { escrow, cm }`, `change`, `lines` | the change, the lines |
 
 **Checking a copy.** The network does not see the content. Whoever opened a copy MUST recompute the commitments from its
 numbers and check them against `cms` in the network: if they do not match, the copy is false. **All** commitments of the
