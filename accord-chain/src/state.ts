@@ -5,7 +5,7 @@ import { HOLDER_ROLE, shareProxyOk, shareTag, shareVoteError } from './ballot.ts
 import { MAX_HEIRS, sealFits, willErrors, type TakeInputs, type WillState, type WillTerms } from './will.ts';
 import { genesisRandom, nextRandom, type Commitment, type Turn, drawKey } from './random.ts';
 import {
-  canonicalString, verifyAgreement, concludedLate, planErrors, isAssetCode, issuerRoleOf, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
+  canonicalString, verifyAgreement, concludedLate, planErrors, MAX_PAYOUTS, type PayoutOutcome, isAssetCode, issuerRoleOf, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
    planTotal, verifyFact, evalCond, groupRefs, postedRefs, type PostedFact, type GroupOutcomes, payoutAmount, forfeitedRoles, amountFieldErrors, namesAmount, cosignedSumsErrors, rolesOf, isDid, isAppealTimes, hashId,
   credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, sigRotations, rotationId, parseTime, type KeyTimeline, type Anchored, meetingErrors, linkedRoleKey, auditSealedErrors, auditTagErrors, type AuditTag, type AuditSealed, type KeySet,
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
@@ -1406,7 +1406,7 @@ export class Machine {
 
   /** The plan of a new deal: structure, roles, groups; signed by the payer's key. Returns the payouts the payer locks. */
   private checkPlan(tx: Tx, plan: PlanPublic, keys: Record<string, Did>, o: { anyOpener?: boolean } = {}): number[] {
-    if (!plan || !Array.isArray(plan.payouts) || plan.payouts.length < 1 || plan.payouts.length > 8) fail('bad_request', 'plan: from 1 to 8 payouts');
+    if (!plan || !Array.isArray(plan.payouts) || plan.payouts.length < 1 || plan.payouts.length > MAX_PAYOUTS) fail('bad_request', `plan: from 1 to ${MAX_PAYOUTS} payouts`);
     const pe = planErrors({ mode: 'escrow', ledger: this.s.ledger, payer: plan.payer, currency: 'XXX', payouts: plan.payouts.map(x => ({ ...x, cap: 0 })), refund_all: plan.refund_all,
       ...(plan.forfeit_from ? { forfeit_from: plan.forfeit_from } : {}) } as EscrowPlan, { roles: keys } as unknown as Offer);
     if (pe.length) fail('bad_request', `plan: ${pe.join('; ')}`);
@@ -2123,13 +2123,14 @@ export class Machine {
   evaluateP(e: PEscrow, now = this.time) {
     if (e.state !== 'locked' || e.standing) return;
     const deps = e.deposits.map(d => ({ role: d.role, amount: d.amount, ...(d.cond ? { cond: d.cond } : {}) })), groups = this.groupsFor(e);
+    const decided = (n: number): PayoutOutcome | null => { const d = e.done[n]; return d === 'released' || d === 'cancelled' ? d : null; };
     if (!Object.values(e.done).includes('released') && evalCond(e.plan.refund_all, e.facts, e.funded_at, now, deps, groups, this.posted)) {
       e.plan.payouts.forEach((_, i) => { if (!e.done[i]) e.done[i] = 'refunded'; });
     } else {
       e.plan.payouts.forEach((po, i) => {
         if (e.done[i]) return;
-        if (evalCond(po.release, e.facts, e.funded_at, now, deps, groups, this.posted)) e.done[i] = 'released';
-        else if (po.cancel && evalCond(po.cancel, e.facts, e.funded_at, now, deps, groups, this.posted)) e.done[i] = 'cancelled';
+        if (evalCond(po.release, e.facts, e.funded_at, now, deps, groups, this.posted, decided)) e.done[i] = 'released';
+        else if (po.cancel && evalCond(po.cancel, e.facts, e.funded_at, now, deps, groups, this.posted, decided)) e.done[i] = 'cancelled';
       });
     }
     const forfeit = e.plan.forfeit_from ? forfeitedRoles(e.plan as unknown as EscrowPlan, e.facts) : [];
@@ -2296,11 +2297,12 @@ export class Machine {
       this.change(e, { kind: 'closed', state: e.state });
       return;
     }
+    const decided = (n: number): PayoutOutcome | null => e.paid[n] ? 'released' : e.cancelled[n] !== undefined ? 'cancelled' : null;
     const paidSum = () => Object.values(e.paid).reduce((s, x) => s + x.amount, 0);
     e.plan.payouts.forEach((po, i) => {
       if (e.paid[i] || e.cancelled[i] !== undefined) return;
-      if (!evalCond(po.release, e.facts, e.funded_at, now, e.deposits, {}, this.posted)) {
-        if (po.cancel && evalCond(po.cancel, e.facts, e.funded_at, now, e.deposits, {}, this.posted)) { e.cancelled[i] = now; this.change(e, { kind: 'cancelled', role: po.to }); }
+      if (!evalCond(po.release, e.facts, e.funded_at, now, e.deposits, {}, this.posted, decided)) {
+        if (po.cancel && evalCond(po.cancel, e.facts, e.funded_at, now, e.deposits, {}, this.posted, decided)) { e.cancelled[i] = now; this.change(e, { kind: 'cancelled', role: po.to }); }
         return;
       }
       let amount = Math.min(payoutAmount(po, e.facts), e.locked + depositsTotal - paidSum());
