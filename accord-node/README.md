@@ -137,6 +137,10 @@ Specification: `accord-protocol/spec/02`, `03`, `04`, `05`, `09`, profile `comme
 - [examples/payroll](examples/payroll/employer-payroll.ts) — wages: contracts, the pay locked at the start of a period, shares, leave, notice (profile payroll/v0, ADR 0123).
 - [examples/benefits](examples/benefits/agency-service.ts) — state payments by a document, in money or in shares, and a public total (profile benefits/v0, ADR 0124).
 - [examples/appointment](examples/appointment/salon-service.ts) — a salon: free times, bookings, moves, a replaced master (profile appointment/v0, ADR 0125).
+- [examples/savings](examples/savings/savings-service.ts) — a bank with deposits and a guarantee fund (profile savings/v0, ADR 0171).
+- [examples/childcare](examples/childcare/carer-service.ts) — a nursery or a nanny (profile care/v0, ADR 0172).
+
+`Reserve` (`src/promises.ts`) — the reserve behind promises of whoever owes to many people at once (spec 12, ADR 0169): the stake, the statements in time, a proof for each holder.
 
 An organization's people buy and sell in its name: `grantPower(did, { profiles, roles }, { ttlMs })`, `powersGranted()`, `revokePower(id)` (spec 04, ADR 0128).
 - [examples/fund](examples/fund/organizer-service.ts) — a fundraising campaign organizer (profile fund/v0, ADR 0089).

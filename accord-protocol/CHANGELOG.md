@@ -1,6 +1,8 @@
 # Specification changes
 
 ## [Unreleased]
+- A reserve behind promises (ADR 0169): `backs` in the terms of a stake, transactions `stake.add` and `stake.promise`, `promised` in the leaf of a stake, the message `accord.promise`, the tree of sums (spec 12).
+- Profiles `insurance/v0` (ADR 0170), `savings/v0` (ADR 0171), `care/v0` (ADR 0172).
 - Rules of tenders (ADR 0168): the auction has `one_per_group` with `group` in the result, `parts`, `judges` and judged criteria, the fact `judged` (spec 05 §Auction). **Breaking** in `supply/v0`: quantities are lists by items, `per_prices` in the
   price of a contract, `evidence` is `{ passport, deals?, proposal? }`; new `items`, `stages`, `experience`, `low`, `ask_ms`, `extra_bp`, `index`, `subcontract`, `buyers`, `owners`.
 - **Breaking:** identity and key rotation (spec 01, ADR 0115): the did is the hash of the head of the first set, signatures `AXS3`, a rotation is

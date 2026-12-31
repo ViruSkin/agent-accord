@@ -186,3 +186,7 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0166. A vote given to somebody else, votes by securities](0166-votes-given-and-by-shares.md) — accepted
 - [0167. Purchases between enterprises and public procurement](0167-domain-supply.md) — accepted
 - [0168. Rules of tenders](0168-tender-rules.md) — accepted
+- [0169. A reserve behind promises](0169-reserve-behind-promises.md) — accepted
+- [0170. Insurance](0170-domain-insurance.md) — accepted
+- [0171. Savings and a guarantee fund](0171-domain-savings.md) — accepted
+- [0172. A nursery and a nanny](0172-domain-care.md) — accepted

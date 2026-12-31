@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { sealForAudit, makeAuditTag, auditTagKey, generateKeyPair, keyPairFromSeed, rememberKeySet, knownGen, rotateKeys, forgetKeySet, createOffer, acceptOffer, offerId, signFact, type KeyPair, type Json, type EscrowPlan } from 'accord-core';
-import { TAG_GRACE_MS, buildBlock, verifyBlock, execute, stateHash, genesisState, Machine, nextDeadline, signTx, signVote, validatorsOf, type State, type TxType } from '../src/index.ts';
+import { sealForAudit, makeAuditTag, auditTagKey, generateKeyPair, keyPairFromSeed, rememberKeySet, knownGen, rotateKeys, forgetKeySet, createOffer, acceptOffer, offerId, signFact, hashId, type KeyPair, type Json, type EscrowPlan } from 'accord-core';
+import { promiseTree, promiseProofError, reserveError, NO_PROMISES, TAG_GRACE_MS, buildBlock, verifyBlock, execute, stateHash, genesisState, Machine, nextDeadline, signTx, signVote, validatorsOf, type State, type TxType } from '../src/index.ts';
 import { world, passport } from './helpers.ts';
 
 const T0 = Date.parse('2026-11-24T10:00:00Z');
@@ -202,6 +202,48 @@ describe('a stake under judges (spec 12 §Judged stake, ADR 0165)', () => {
     new Machine(s, until).begin(); now = until; s.time = until;
     expect(mine()).toMatchObject({ state: 'released', last: { outcome: 'lapsed' } });
     expect(bal(owner)).toBe(had + 600_00);
+  });
+});
+
+describe('a reserve behind promises (spec 12 §Reserve behind promises, ADR 0169)', () => {
+  const owner = generateKeyPair(), regulator = generateKeyPair(), judge = generateKeyPair();
+  const terms = { judges: [judge.did], need: 1, answer_ms: 1000, decide_ms: 1000, hold_ms: 1000, backs: { min_bp: 2_000, every_ms: 3_600_000 } };
+  const trust = { regulators: [regulator.did], judges: [judge.did], min_bp: 2_000, max_every_ms: 3_600_000 };
+  const mine = () => Object.values(s.stakes).find(x => x.party === owner.did)!;
+  const deal = (n: number) => hashId({ n }), promises = [100_00, 250_00, 0, 700_00, 50_00].map((amount, n) => ({ deal: deal(n), amount }));
+
+  test('the network does not take a statement the stake cannot bear; it does not return while there are promises', () => {
+    expect(run(W.verifier, 'reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000_00, until: now + 1e9 }).ok).toBe(true);
+    expect(run(W.issuerA, 'issue', { to: owner.did, currency: 'THB', amount: 500_00 }).ok).toBe(true);
+    const lock = (backs: object) => run(owner, 'stake.lock', { currency: 'THB', amount: 200_00, beneficiary: regulator.did, purpose: 'reserve', terms: { ...terms, backs } }, 60_000);
+    expect(lock({ min_bp: 0, every_ms: 1 }).code).toBe('bad_request');
+    expect(lock(terms.backs).ok).toBe(true);
+    const id = mine().id, t = promiseTree(promises);
+    expect(t.total).toBe(1_100_00);
+    expect(reserveError(mine(), { owner: owner.did, currency: 'THB', trust, now })).toContain('overdue');
+    expect(run(owner, 'stake.promise', { id, root: t.root, total: t.total }, 60_000).code).toBe('conflict');
+    expect(run(judge, 'stake.add', { id, amount: 1 }, 60_000).code).toBe('forbidden');
+    expect(run(owner, 'stake.add', { id, amount: 50_00 }, 60_000).ok).toBe(true);
+    expect(run(owner, 'stake.promise', { id, root: t.root, total: t.total }, 60_000).ok).toBe(true);
+    const ask = (extra: number, at = now) => reserveError(mine(), { owner: owner.did, currency: 'THB', trust, now: at, extra });
+    expect(ask(150_00)).toBeNull();
+    expect(ask(150_01)).toContain('too small');
+    expect(ask(0, now + 3_700_000)).toContain('overdue');
+    expect(run(owner, 'stake.resolve', { id, action: 'release' }, 60_000).code).toBe('conflict');
+    expect(run(owner, 'stake.promise', { id, root: NO_PROMISES, total: 0 }, 60_000).ok).toBe(true);
+    expect(run(owner, 'stake.resolve', { id, action: 'release' }, 60_000).ok).toBe(true);
+    expect(run(owner, 'stake.promise', { id, root: t.root, total: 1 }, 60_000).code).toBe('conflict');
+  });
+  test('everybody finds their own promise; a smaller one, a stranger and a negative neighbour do not pass', () => {
+    const t = promiseTree(promises);
+    for (const p of promises) expect(promiseProofError(t.proofs[p.deal], p, t)).toBeNull();
+    const p = promises[1]!, proof = t.proofs[p.deal]!;
+    expect(promiseProofError(proof, { ...p, amount: 260_00 }, t)).toContain('instead of');
+    expect(promiseProofError({ ...proof, amount: 260_00 }, { ...p, amount: 260_00 }, t)).toContain('not in the statement');
+    expect(promiseProofError(proof, { deal: deal(9), amount: 1 }, t)).toContain('not in the statement');
+    expect(promiseProofError(proof, p, { ...t, total: 1 })).toContain('not in the statement');
+    expect(promiseProofError({ ...proof, path: proof.path.map(x => ({ ...x, sum: -x.sum })) }, p, t)).toContain('damaged');
+    expect(promiseProofError(undefined, p, t)).toContain('no proof');
   });
 });
 

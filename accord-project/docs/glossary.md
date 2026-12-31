@@ -136,6 +136,10 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Reputation | An assessment of a participant that each agent computes itself from verified reviews. | ✅ |
 | Closure (closure certificate) | The closing of a deal on the Accord Network, signed by more than 2/3 of the validators: the roles' one-time keys and the outcome (refund, dispute, ruling, losing sides), without amounts. The basis for a review. | ✅ |
 | Stake (guarantee deposit) | An amount locked in the ledger in favor of a recipient (for example, an arbiter's stake with an accreditor); the recipient returns it or seizes it for a violation. Confirmed by a ledger receipt. | ✅ |
+| Reserve behind promises | A stake under judges that covers a share of everything its owner has promised to many people: the owner states the sum on the network, and everybody checks that their own promise is in it (ADR 0169). | ✅ |
+| Statement of promises | The sum of all promises of an insurer, a bank or a fund and the root of the tree they are in; the network refuses one the reserve cannot bear (ADR 0169). | ✅ |
+| Guarantee fund | A party to a deposit in a bank that pays the saver by itself if the bank has not (ADR 0171). | ✅ |
+| Assessor | An independent participant whose signed document says what the damage is; the policy names it beforehand (ADR 0170). | ✅ |
 | Judged stake | A stake that names its judges when it is locked: only their votes take it, after an accusation and an answer; the money goes to whoever has suffered (ADR 0165). | ✅ |
 | Claim | A demand after a deal is closed: the other side does not keep what outlives the deal (a return, a warranty). It is heard by an arbiter from the first deal; an unpaid ruling is seen in the reputation (ADR 0138). | ✅ |
 | Review | A record in the author's journal about a party to a closed deal: a rating of 1–5 and a text, with the closure certificate. | ✅ |

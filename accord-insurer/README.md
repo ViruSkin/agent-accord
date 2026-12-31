@@ -9,6 +9,9 @@ An insurer is an organization, built on the node framework (`accord-node`).
 Specification: `accord-protocol/spec/06-arbitration.md` (insurer), `05` (payouts from a role's deposit).
 Decision: `accord-project/decisions/0008-insurer-collateralized.md`.
 
+An insurer of many people at once cannot lock everything. For it there is a **reserve behind promises** (spec 12, ADR 0169): the example
+[examples/policy](examples/policy/policy-insurer.ts) insures things, homes and trips (profile insurance/v0, ADR 0170).
+
 ## How it works
 1. **Quote** `{ coverage, insured }` → a premium under the tariff (a percentage of the coverage, from min to max),
    for no more than `max_coverage`. The coverage and the premium are sealed for the buyer, the insured

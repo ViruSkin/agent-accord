@@ -32,7 +32,7 @@ export function BehindDeal({ store, o, d }: { store: WorldStore; o: Order; d: Ch
     add(ps.find(p => p.id === 'bank'), 'put the money on the network')
     add(ps.find(p => p.role === 'ledger'), d.closed ? 'kept the money and paid it out' : 'keeps the money locked')
   }
-  for (const s of sides) { const p = by(s); if (p?.role === 'arbiter') add(p, d?.facts.some(f => f.role === 'arbiter') ? 'ruled on the dispute' : 'is ready to judge, was not needed'); if (p?.role === 'insurer') add(p, 'insured the goods') }
+  for (const s of sides) { const p = by(s); if (p?.role === 'arbiter') add(p, d?.facts.some(f => f.role === 'arbiter') ? 'ruled on the dispute' : 'is ready to judge, was not needed'); if (p?.role === 'insurer') add(p, p.id === 'guarantee-fund' ? 'guaranteed the deposit' : p.id === 'policy-insurer' ? 'gave the insurance' : 'insured the goods') }
   const opened = ps.filter(p => p.role === 'auditor' && ((p.profile?.cases as { deal: string }[] | undefined) ?? []).some(c => c.deal === o.id))
   if (opened.length) add(opened[0], 'opened this deal under a warrant'); else if (d) add(ps.find(p => p.role === 'auditor'), 'could open it, but only with another authority and a warrant')
   if (!rows.length) return null

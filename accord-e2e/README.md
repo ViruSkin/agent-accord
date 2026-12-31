@@ -85,6 +85,9 @@ All organizations get passports from the verifier and register with the indexers
     - `payroll.test.ts` — the "wages" sphere (ADR 0123, profile payroll/v0): several people at once, tax, shares, leave, severance, an employer without money, a dispute
     - `benefits.test.ts` — the "state payments" sphere (ADR 0124, profile benefits/v0): money and shares, a second account, a revoked document, a pretend agency
     - `appointment.test.ts` — the "booking a master" sphere (ADR 0125, profile appointment/v0): free times, a move, a replaced master, a no-show, a dispute
+    - `insurance.test.ts` — the "insurance" sphere (ADR 0170, 0169, profile insurance/v0): a late train is paid by itself, damage by an assessor's document, no room in the reserve, a dispute, money from the reserve
+    - `savings.test.ts` — the "savings" sphere (ADR 0171, profile savings/v0): interest at the term, an early withdrawal, a bank that is gone and the guarantee fund
+    - `childcare.test.ts` — the "nursery and nanny" sphere (ADR 0172, profile care/v0): a hand-over by a power of attorney, a revoked one, payment by the days, an inflated bill
     - `food.test.ts` — the "food delivery" sphere (ADR 0038, profile food/v0)
     - `fund.test.ts` — the "fundraising" sphere (ADR 0089, profile fund/v0)
     - `gov.test.ts` — the "government services" sphere (ADR 0039, profile gov/v0)

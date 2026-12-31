@@ -218,20 +218,26 @@ export interface Stake { id: string; party: Did; beneficiary: Did; amount: numbe
   /** Who decides about the stake and how (spec 12 §Judged stake, ADR 0165). Without it the beneficiary alone does. */ terms?: StakeTerms;
   /** The return has been asked for: it happens at this time, if there is no open accusation then. */ leaving?: number;
   /** The open accusation. */ accused?: Accusation;
-  /** What has been taken in all, and how the last accusation ended. */ taken?: number; last?: { id: string; outcome: 'taken' | 'dismissed' | 'lapsed'; at: number } }
+  /** What has been taken in all, and how the last accusation ended. */ taken?: number; last?: { id: string; outcome: 'taken' | 'dismissed' | 'lapsed'; at: number };
+  /** What the owner owes to many people under this stake (spec 12 §Reserve behind promises, ADR 0169): the root of the sum tree, the sum, when it was stated. */ promised?: { root: string; total: number; at: number } }
 /** judges — whose votes take the stake; need — how many of them, more than a half; answer_ms — for the answer of the accused, decide_ms — then for the votes, hold_ms — from asking for the return to the return. */
-export interface StakeTerms { judges: Did[]; need: number; answer_ms: number; decide_ms: number; hold_ms: number }
+export interface StakeTerms { judges: Did[]; need: number; answer_ms: number; decide_ms: number; hold_ms: number;
+  /** The stake is a reserve behind promises: at least min_bp of their sum in basis points, a new statement at least every every_ms. */ backs?: { min_bp: number; every_ms: number } }
 /** id — the operation of the accusation; to — who has suffered: the money goes there. */
 export interface Accusation { id: string; by: Did; amount: number; to: Did; reason: string; at: number; answer_until: number; decide_until: number; answer?: string; votes: Record<Did, boolean> }
 export const MAX_JUDGES = 16, MAX_STAKE_MS = 366 * 86_400_000, MAX_REASON = 2000;
 /** What is wrong with the terms of a stake; null — nothing. */
 export function stakeTermsError(x: unknown, party: Did, beneficiary: Did): string | null {
   const t = x as StakeTerms | null;
-  if (!t || typeof t !== 'object' || Object.keys(t).sort().join() !== 'answer_ms,decide_ms,hold_ms,judges,need') return 'terms: { judges, need, answer_ms, decide_ms, hold_ms }';
+  if (!t || typeof t !== 'object' || Object.keys(t).filter(k => k !== 'backs').sort().join() !== 'answer_ms,decide_ms,hold_ms,judges,need') return 'terms: { judges, need, answer_ms, decide_ms, hold_ms, backs? }';
   if (!Array.isArray(t.judges) || !t.judges.length || t.judges.length > MAX_JUDGES || !t.judges.every(isDid) || new Set(t.judges).size !== t.judges.length) return `terms.judges: from 1 to ${MAX_JUDGES} different participants`;
   if (t.judges.includes(party) || t.judges.includes(beneficiary)) return 'terms.judges: neither the owner of the stake nor its beneficiary can judge';
   if (!Number.isSafeInteger(t.need) || t.need * 2 <= t.judges.length || t.need > t.judges.length) return 'terms.need: more than a half of the judges';
   if (![t.answer_ms, t.decide_ms, t.hold_ms].every(n => Number.isSafeInteger(n) && n > 0 && n <= MAX_STAKE_MS)) return 'terms: the times are from 1 ms to 366 days';
+  if (t.backs !== undefined) {
+    const k = t.backs as StakeTerms['backs'] | null;
+    if (!k || typeof k !== 'object' || Object.keys(k).sort().join() !== 'every_ms,min_bp' || !Number.isSafeInteger(k.min_bp) || k.min_bp < 1 || k.min_bp > 10_000 || !Number.isSafeInteger(k.every_ms) || k.every_ms < 1 || k.every_ms > MAX_STAKE_MS) return 'terms.backs: { min_bp: from 1 to 10000, every_ms: up to 366 days }';
+  }
   return null;
 }
 
@@ -1085,12 +1091,34 @@ export class Machine {
         if (st!.terms) {
           if (b.action === 'slash') fail('forbidden', 'the stake is taken only by its judges: stake.accuse');
           if (st!.leaving !== undefined) fail('conflict', 'the return has already been asked for');
+          if (st!.promised?.total) fail('conflict', 'there are promises behind this stake');
           st!.leaving = this.time + st!.terms.hold_ms;
           this.tellStake(st!);
           return;
         }
         st!.state = b.action === 'release' ? 'released' : 'slashed';
         this.move(null, b.action === 'release' ? st!.party : st!.beneficiary, st!.amount, st!.currency);
+        this.tellStake(st!);
+        return;
+      }
+      case 'stake.add': case 'stake.promise': {
+        const st = typeof b.id === 'string' ? this.s.stakes[b.id] : undefined, backs = st?.terms?.backs;
+        if (!st) fail('not_found', 'no such stake');
+        if (st!.party !== from) fail('forbidden', 'only the owner of the stake');
+        if (!backs) fail('conflict', 'the stake is not a reserve behind promises');
+        if (st!.state !== 'locked' || st!.leaving !== undefined) fail('conflict', 'the stake has been resolved or is being returned');
+        if (tx.type === 'stake.add') {
+          const amount = posInt(b.amount, 'amount');
+          if (!Number.isSafeInteger(st!.amount + amount)) fail('bad_request', 'amount');
+          this.move(from, null, amount, st!.currency);
+          st!.amount += amount;
+        } else {
+          if (typeof b.root !== 'string' || !HASH_ID_RE.test(b.root)) fail('bad_request', 'root: the root of the sum tree');
+          if (!Number.isSafeInteger(b.total) || (b.total as number) < 0) fail('bad_request', 'total: a whole number ≥ 0');
+          // the network does not see the promises, but it does not let anybody state more of them than the stake can bear
+          if (BigInt(st!.amount) * 10_000n < BigInt(b.total as number) * BigInt(backs!.min_bp)) fail('conflict', 'the stake is too small for these promises');
+          st!.promised = { root: b.root as string, total: b.total as number, at: this.time };
+        }
         this.tellStake(st!);
         return;
       }

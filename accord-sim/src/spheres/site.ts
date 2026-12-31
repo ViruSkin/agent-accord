@@ -3,10 +3,10 @@
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import type { CallResult, Did, HashId, Json, KeyPair, MessageHandler, TrustFeed, StreamHandler } from 'accord-core';
-import type { DealEvent, Party } from '../../../accord-chain/src/index.ts';
+import type { DealEvent, Party, ReserveTrust } from '../../../accord-chain/src/index.ts';
 import type { Verifier, VerifierPolicy } from '../../../accord-verifier/src/index.ts';
 import type { Indexer } from '../../../accord-indexer/src/index.ts';
-import type { Node, startServer } from '../../../accord-node/src/index.ts';
+import type { Node, Reserve, startServer } from '../../../accord-node/src/index.ts';
 import type { Agent } from '../../../accord-agent/src/index.ts';
 import type { ArbiterChoice } from '../../../accord-agent/examples/commerce/buy.ts';
 import type { Rand } from '../random.ts';
@@ -41,6 +41,8 @@ export interface Site {
   member(o: { id: string; role: string; name: string; from: Registry; kind?: 'person' | 'organization' | 'vehicle'; claims: Record<string, Json>; funds?: number; cash?: Cash; /** The service needs the network from its very beginning. */ connected?: true; serve(n: Node): Serve; where?: Pick<Participant, 'places' | 'zone' | 'profile'> }): Promise<Member>;
   /** A person with an agent, a passport of the sphere and money in the bank. */
   person(o: { id: string; name: string; from: Registry; claims?: Record<string, Json>; area: string; funds?: number; cash?: Cash; indexers?: { did: Did; url: string }[] }): Promise<Agent>;
+  /** The regulator of those who owe to many people at once (ADR 0169): their stake is in its favor under judges, and the people check it by trust. */
+  supervision: { trust: ReserveTrust; back(r: Reserve, amount: number): Promise<void> };
   add(p: Participant, keys?: KeyPair): Participant;
   /** Tell the screen who lives here now (it is told by itself when a sphere is ready). */
   introduce(): void;

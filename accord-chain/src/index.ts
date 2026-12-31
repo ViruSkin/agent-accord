@@ -24,6 +24,7 @@ export * from './review-person.ts';
 export * from './search-person.ts';
 export * from './review-hidden.ts';
 export * from './seat.ts';
+export * from './promises.ts';
 export * from './claim.ts';
 export * from './claims.ts';
 export * from './moved.ts';
