@@ -298,7 +298,15 @@ export async function startSimWorld(spec: WorldSpec, o: {
   // the other spheres: the world gives them places, passports and money, and does not know what they do
   const siteStops: (() => void)[] = [];
   const cash = async (p: Party, units: Record<string, number> = {}) => { for (const [unit, n] of Object.entries(units)) { await mint(p.address, n, unit); await p.wallet.waitBalance(unit, n); } };
+  const regulator = generateKeyPair(), judges = [generateKeyPair(), generateKeyPair(), generateKeyPair()].map(k => k.did), HOUR = 3_600_000;
   const site: Site = { prices: new Map(),
+    supervision: { trust: { regulators: [regulator.did], judges, min_bp: 1_000, max_every_ms: HOUR },
+      async back(r, amount) {
+        if (!participants.some(p => p.id === 'supervision')) add({ id: 'supervision', role: 'office', name: 'Financial Supervision Office', did: regulator.did, url: '', profile: { description: 'Watches the reserves behind insurance and bank deposits' } }, regulator);
+        const bound = await r.node.bindPassport(); if (!bound.ok) throw new Error(`passport in the network: ${bound.error}`);
+        await issuer.client.must('issue', { to: r.node.did, currency: cur, amount });
+        await r.lock({ amount, currency: cur, regulator: regulator.did, terms: { judges, need: 2, answer_ms: 24 * HOUR, decide_ms: 24 * HOUR, hold_ms: 24 * HOUR, backs: { min_bp: 1_000, every_ms: HOUR } } });
+      } },
     dir: o.dir, currency: cur, chain, trustedChains, accreditor: { did: accreditor.did, url: url(as) }, arbiters: { get trusted() { return sharedFeed.arbiters(); } }, accepted, feed: powerFeed,
     notary: { v: verifier, url: url(vs) }, add, introduce: () => introduce(), who: k => participants.find(p => p.did.startsWith(`did:accord:${k}`))?.name, onStop: fn => { siteStops.push(fn); },
     async registry(id, name, policy, kinds) {
