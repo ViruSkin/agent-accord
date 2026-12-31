@@ -267,7 +267,8 @@ const backends = new Map<CircuitName, Promise<UltraHonkBackend>>();
 const OPTS = { verifierTarget: 'noir-recursive' as const };      // with zero knowledge
 
 function getBackend(n: CircuitName): Promise<UltraHonkBackend> {
-  api ??= Barretenberg.new({ backend: BackendType.Wasm, crsPath: CRS_PATH, threads: 4 });
+  // in a worker: a proof takes seconds, and in the main thread the participant would answer nobody all that time
+  api ??= Barretenberg.new({ backend: BackendType.WasmWorker, crsPath: CRS_PATH, threads: 4 });
   let b = backends.get(n);
   if (!b) { b = api.then(a => new UltraHonkBackend(circuits[n].bytecode, a)); backends.set(n, b); }
   return b;
