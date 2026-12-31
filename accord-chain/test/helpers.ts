@@ -1,6 +1,6 @@
 import { generateKeyPair, issueCredential, type KeyPair, type Did } from 'accord-core';
 import { sha512 } from '@noble/hashes/sha2.js';
-import { bindGenesis, DEFAULT_PARAMS, type Genesis } from '../src/index.ts';
+import { bindGenesis, DEFAULT_PARAMS, type ChainNode, type Genesis } from '../src/index.ts';
 
 export const YEAR = 365 * 24 * 3600_000;
 export function world(n = 4, time = Date.now()) {
@@ -25,3 +25,10 @@ export function passport(verifier: KeyPair, subject: Did, kind: 'person' | 'orga
   const { credential, disclosures } = issueCredential(verifier, { subject, kind, claims: { human: true, ...claims } as never, ttlMs: YEAR, now });
   return { credential, disclosures };
 }
+
+/** The node has taken every block the others have decided: a node may be a moment behind, and its file with it. */
+export const caughtUp = (n: ChainNode, others: ChainNode[]): Promise<void> => new Promise(ok => {
+  const height = Math.max(...others.map(x => x.height)), done = () => { if (n.height < height) return false; off(); ok(); return true; };
+  const off = n.onBlock(() => { done(); });
+  done();
+});

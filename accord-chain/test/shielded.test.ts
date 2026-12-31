@@ -2,7 +2,7 @@ import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { generateKeyPair, type KeyPair } from 'accord-core';
 import { ChainNode, ChainClient, Wallet, stateHash, shutdownZk, signTx, type Peer } from '../src/index.ts';
-import { world, passport } from './helpers.ts';
+import { world, passport, caughtUp } from './helpers.ts';
 
 const dir = new URL('../.test-data/shielded/', import.meta.url).pathname;
 rmSync(dir, { recursive: true, force: true });
@@ -46,6 +46,7 @@ describe('shielded wallets', () => {
     expect(B.w.balance('THB')).toBe(1_250_00);
     expect(A.w.balance('THB')).toBe(3_750_00);
     // what the nodes see: an operation from Alice, but without the amount and recipient
+    await caughtUp(nodes[0]!, nodes);
     const blocks = (await Bun.file(dir + 'n0/blocks.jsonl').text()).trim().split('\n').map(l => JSON.parse(l));
     const tx = blocks.flatMap(b => b.block.txs).find((t: { type: string; from: string }) => t.type === 'shield.transfer' && t.from === alice.did);
     const text = JSON.stringify(tx);
@@ -57,6 +58,7 @@ describe('shielded wallets', () => {
 
   test('a double spend and a forged proof are rejected', async () => {
     // repeat the same operation with a new signature: the nullifiers are already on the network
+    await caughtUp(nodes[0]!, nodes);
     const blocks = (await Bun.file(dir + 'n0/blocks.jsonl').text()).trim().split('\n').map(l => JSON.parse(l));
     const old = blocks.flatMap(b => b.block.txs).find((t: { type: string; from: string }) => t.type === 'shield.transfer' && t.from === alice.did);
     const again = await A.c.send('shield.transfer', old.body);

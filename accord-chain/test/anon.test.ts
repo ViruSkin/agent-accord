@@ -2,7 +2,7 @@ import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { generateKeyPair, type KeyPair } from 'accord-core';
 import { ChainNode, ChainClient, Wallet, stateHash, shutdownZk, type Peer } from '../src/index.ts';
-import { world, passport } from './helpers.ts';
+import { world, passport, caughtUp } from './helpers.ts';
 
 const dir = new URL('../.test-data/anon/', import.meta.url).pathname;
 rmSync(dir, { recursive: true, force: true });
@@ -14,7 +14,7 @@ const clients: ChainClient[] = [];
 afterAll(async () => { clients.forEach(c => c.close()); nodes.forEach(n => n.stop()); await shutdownZk(); rmSync(dir, { recursive: true, force: true }); });
 const connect = async (k: KeyPair, i = 0) => { const c = await ChainClient.connect(nodes[i]!.url, k, W.g.chain); clients.push(c); return c; };
 const wallet = async (k: KeyPair, i = 0) => { const c = await connect(k, i); const w = new Wallet(k); await w.attach(c); return { c, w }; };
-const txsOf = async () => (await Bun.file(dir + 'n0/blocks.jsonl').text()).trim().split('\n').flatMap(l => JSON.parse(l).block.txs) as { type: string; from: string; body: Record<string, unknown> }[];
+const txsOf = async () => (await caughtUp(nodes[0]!, nodes), await Bun.file(dir + 'n0/blocks.jsonl').text()).trim().split('\n').flatMap(l => JSON.parse(l).block.txs) as { type: string; from: string; body: Record<string, unknown> }[];
 
 const alice = generateKeyPair(), bob = generateKeyPair();
 let A: Awaited<ReturnType<typeof wallet>>, B: Awaited<ReturnType<typeof wallet>>;
