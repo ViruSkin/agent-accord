@@ -59,6 +59,7 @@ agreement.
 | `{ time: { at } }` | the moment `at` (ms since the epoch) has come by the network's clock — a deadline shared by many deals (ADR 0088) |
 | `{ group: { id, outcome } }` | the outcome of a threshold group (section 12 §Groups): `reached` — the group is decided, the threshold is met and the deal is admitted to it; `failed` — the group is decided, and either the threshold is not met or the deal is not admitted. Before the decision, neither. A plan MAY refer to no more than one group (ADR 0088) |
 | `{ posted: { by, topic, field?, min?, max?, ms? } }` | the common fact `topic` is posted on the network by the participant `by` (section 12 §Common facts); `field` — the value exists and is within `min`…`max`; `ms` — this much time has passed since it was posted |
+| `{ payout: { n, is } }` | the payout number `n` of this plan is decided: `is` — `released` or `cancelled`. Only a payout with a smaller number than the one with the condition; not in `refund_all` (ADR 0173) |
 | `{ deposited: { by, min, commit? } }` | the role has made deposits into the deal for an amount of at least `min`; with `commit` (the hash of a hidden condition: minimum amount, currency, salt — section 12 §Shielded escrow) only deposits whose proof answers this hash count: the currency and amount are checked by the network but not visible to it (ADR 0087) |
 | `{ agree: { fact, by: [roles] } }` | all the roles have signed a fact with **identical** data (latest signatures) — an amicable settlement |
 | `{ cosigned: { fact, by, with, near? } }` | the fact of role `by` carries a **meeting proof** of role `with` (`data.cosign`): a signature with the key of role `with` in this deal: `"accord/meeting/v0\n"` ‖ JCS(`{ role, escrow, nonce, at, about?, challenge?, peer? }`). A token without `challenge` must be no older than 5 minutes; a near channel token (with `challenge` and `peer`) has no time limit, but its `at` must be no earlier than the deal's lock (minus a minute for clocks) and no later than network time plus a minute: a meeting without connectivity reaches the network later (ADR 0090). The network MUST verify the signature when accepting the fact and reject a fact with an invalid signature; if the token has `peer`, it MUST be the key of role `by` (ADR 0012). `near: true` — only a token obtained over the near channel qualifies (with `challenge`, §Meeting over the near channel, ADR 0026) |
@@ -74,7 +75,7 @@ Conditions are evaluated by network time; a contractual deadline fires exactly b
 - **Open escrow** — amounts and parties are visible to the network; for deals where privacy is not needed.
 - **Shielded escrow** — the network sees the plan's conditions, the one-time role keys and the hashes of the lines, but
   neither amounts nor people; "whoever is entitled collects": the payee collects the line itself with a proof (section
-  12). A plan has up to 8 payouts.
+  12). A plan has up to 40 payouts and is no longer than 64 KB in canonical form.
 - The parties learn of every change through a subscription to a network node (section 12 §Node and participants): there
   are no state queries.
 - The network does not see agreements: each party MUST check the plan and role keys of a deal opened in the network
