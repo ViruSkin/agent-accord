@@ -70,6 +70,7 @@ code — is part of executing the block.
 | `issuer.assume` `{ id }` | successor | the position is transferred, the reserve covers it |
 | `transfer` `{ currency, amount, to }` | anyone | transfer |
 | `stake.lock` `{ currency, amount, beneficiary, purpose, terms? }` (`purpose` — a string of up to 64 characters), `stake.resolve` `{ id, action }` | owner / beneficiary | stake |
+| `stake.add` `{ id, amount }`, `stake.promise` `{ id, root, total }` | owner | §Reserve behind promises |
 | `stake.accuse` `{ id, amount, to, reason }`, `stake.answer` `{ id, accusation, text }`, `stake.vote` `{ id, accusation, guilty }` | beneficiary or judge / owner / judge | §Judged stake |
 | `validator.equivocation` `{ votes: [vote, vote] }` | anyone | proof of a validator's equivocation (§Equivocation) |
 | `escrow.open` `{ agreement }`, `escrow.fact` `{ fact }`, `escrow.deposit` `{ agreement, amount, role? }` | parties | open escrow (section 05) |
@@ -283,13 +284,29 @@ national currency itself, outside the network. The messages are envelopes to the
   depositor, `slash` gives it to the beneficiary. With `terms` — §Judged stake.
 
 ## Judged stake (ADR 0165)
-`terms: { judges, need, answer_ms, decide_ms, hold_ms }` in `stake.lock`: from 1 to 16 different participants, neither the owner nor the beneficiary among them; `need` — more than a half of them; the times are up to 366 days. A stake with `purpose: "validator"` MUST NOT have `terms`.
+`terms: { judges, need, answer_ms, decide_ms, hold_ms, backs? }` in `stake.lock`: from 1 to 16 different participants, neither the owner nor the beneficiary among them; `need` — more than a half of them; the times are up to 366 days. A stake with `purpose: "validator"` MUST NOT have `terms`.
 - **Accusation**: `stake.accuse` by the beneficiary or a judge; `amount` — how much to take (no more than is there), `to` — whoever has suffered, not the owner, `reason` — up to 2000 characters. One at a time.
 - **Answer**: `stake.answer` by the owner, once, within `answer_ms`; `text` — up to 2000 characters. `accusation` — the id of the operation of the accusation.
 - **Votes**: `stake.vote` by a judge, once, after the answer or after `answer_ms`. As soon as `need` judges say `guilty: true`, the amount goes to `to` and the rest stays locked; if nothing is left, the state is `slashed`. As soon as `need` can no longer be
   gathered, the accusation is dismissed. `answer_ms` + `decide_ms` after the accusation it lapses.
 - **Return**: `stake.resolve` with `release` by the owner or the beneficiary starts `hold_ms`; then the rest goes back to the owner, but not before the end of an open accusation. `slash` MUST be refused.
 - Every change is the event `stake` for the owner, the beneficiary, the judges and whoever has suffered. The deadlines are one-shot triggers.
+
+## Reserve behind promises (ADR 0169)
+Whoever owes to many at once — an insurer, a bank, a guarantee fund — does not lock the whole sum for each: `backs: { min_bp, every_ms }` in `terms` makes the stake a reserve. `min_bp` — from 1 to 10000, the share of all
+promises in basis points that it covers at least; `every_ms` — how often the owner states them.
+- `stake.add` tops the stake up from the owner's open account.
+- `stake.promise { root, total }`: the sum of all promises in the currency of the stake and the root of the tree below. The network MUST refuse it if `amount × 10000 < total × min_bp`. It keeps `promised { root, total, at }`.
+- Both MUST be refused without `backs`, from anybody but the owner, and once the return has been asked for. `stake.resolve` MUST be refused while `promised.total` is above zero.
+- **Tree.** A leaf is `hash({ promise: { deal, amount, salt } })` with the sum `amount`: `deal` — the id of the deal with the promise, `salt` — 16 random bytes, new in each statement. The leaves are in the order of their hashes.
+  A node of `l` and `r` is `hash({ promises: [l.hash, l.sum, r.hash, r.sum] })` with the sum `l.sum + r.sum`; an odd last one goes up as it is. Without promises the root is `hash({ promises: [] })`.
+- **Proof.** `accord.promise { deal }` from a party of the deal → `{ proof: { root, total, amount, salt, path: [{ side, hash, sum }] } | null }`. The holder checks that `amount` is not less than what it was promised, that every `sum` is a
+  whole number not below zero, and that the path leads to `promised` of the stake, taken by a proof of the state.
+- **Before a deal** the agent MUST check the stake by a proof of the state: the owner, the currency, that it trusts the beneficiary and all the judges, that `min_bp` and `every_ms` are not weaker than it requires, that it is locked and not
+  being returned, that `promised.at + every_ms` has not passed, and that `amount` less an open accusation covers `total` with the new promise.
+- The owner MUST NOT take the money for a promise before the network has accepted a statement with it. The agent MUST check its promise after that and once more when `every_ms` of the statement runs out.
+- A statement without the promise, or no statement in time, is a ground to accuse: the deal and the statement are the evidence.
+- The path shows the sums of the neighbours without saying whose they are; `total` after each deal shows its size. An owner SHOULD state several changes together.
 
 ## Open escrow
 Under a signed agreement with a payment plan (section 05); the network sees the amounts and the parties.
@@ -901,7 +918,7 @@ how an implementation stores data, and it makes it possible to prove a single le
 | `["reserve", currency, did]` | `{ amount, until, by, at }` |
 | `["redemption", id]` | `{ holder, claim, issuer, currency, amount, at, paid_at }` |
 | `["escrow", id]` | open escrow: agreement, plan, payer, lock, facts, payouts, deposits, outcome, certificate |
-| `["stake", id]` | `{ id, party, beneficiary, amount, currency, purpose, at, state, terms?, leaving?, accused?, taken?, last? }`: `leaving` — when it returns, `accused` — the open accusation with the votes, `taken` — how much has been taken in all, `last: { id, outcome, at }` — how the last accusation ended |
+| `["stake", id]` | `{ id, party, beneficiary, amount, currency, purpose, at, state, terms?, leaving?, accused?, taken?, last?, promised? }`: `promised: { root, total, at }` — §Reserve behind promises, `leaving` — when it returns, `accused` — the open accusation with the votes, `taken` — how much has been taken in all, `last: { id, outcome, at }` — how the last accusation ended |
 | `["equivocation", "validator:height:round:step"]` | `{ validator, height, round, kind, at, by, slashed }` |
 | `["pescrow", id]` | shielded escrow: plan without amounts, role keys, facts, lines, deposits, outcomes, certificate, transaction allowance; `drawing: true` — a draw is due in the next block, `drawn` — the key it fell on; `standing: { at, until, by? }` — a ruling waits; `appeal: { key, ruling, outcome }` |
 | `["audit_copy", transaction id]` | the audit copy (section 11) |

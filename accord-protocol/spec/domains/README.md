@@ -37,4 +37,7 @@ Each sphere is a folder `<name>/` with a description of the profile according to
 | [benefits](benefits/README.md) | State payments by a document, in money or in shares | draft v0, implemented |
 | [appointment](appointment/README.md) | Booking a master: free times, a no-show fee, a move, a replaced master | draft v0, implemented |
 | [credit](credit/README.md) | Secured credit: disbursement, installments by schedule, the collateral goes by the network plan | draft v0, implemented |
+| [insurance](insurance/README.md) | Insurance of a thing, a home, a trip: a posted fact or an assessor's document, a reserve behind promises | draft v0, implemented |
+| [savings](savings/README.md) | A deposit in a bank with interest, a guarantee fund that pays by itself | draft v0, implemented |
+| [care](care/README.md) | A nursery and a nanny: the child is given only to those allowed, only the days are paid | draft v0, implemented |
 | [search-pass](search-pass/README.md) | A search subscription at an indexer: payment for a period, unlinkable (a common core profile) | draft v0, implemented |
