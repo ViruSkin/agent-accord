@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, replyTo, presentDocument, type Did, type Json, type HashId, type ArbiterFeeCap, type MessageHandler, type HeldDocument, type TrustView, writeJson, withoutSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { seatOf, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -100,7 +101,7 @@ export class UtilitySupplier {
           if (!c || c.closed || c.subscriber !== offer.roles.subscriber || c.paid.includes(pq.period)) throw new AccordError('conflict', 'this period does not need to be paid');
           if (p.currency !== (this.node.deals().deal(pq.utility as HashId)?.agreement.offer.terms as unknown as { payment: UtilityPayment } | undefined)?.payment.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the agreement');
           if (!samePlan(p.plan, periodPlan())) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-          if (p.keys?.supplier !== pq.deal_key || JSON.stringify(p.pay_to?.supplier) !== JSON.stringify(pq.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
+          if (p.keys?.supplier !== pq.deal_key || !sameJson(p.pay_to?.supplier, pq.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
           return;
         }
         const qt = q.terms as unknown as SupplierQuoteTerms;
@@ -108,7 +109,7 @@ export class UtilitySupplier {
         if (p.currency !== qt.deposit.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the tariff');
         try { checkArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (!samePlan(withoutSeat(p.plan), utilityPlan(qt.timing))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.supplier !== qt.deal_key || JSON.stringify(p.pay_to?.supplier) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (p.keys?.supplier !== qt.deal_key || !sameJson(p.pay_to?.supplier, qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         if (this.busy()[qt.point]) throw new AccordError('conflict', 'the point already has an agreement');
         this.take(qt.point, { quote: q.id, until: acceptedUntil(offer) });
       },

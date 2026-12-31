@@ -3,12 +3,13 @@
 // the buyer and the courier, the address — the courier. Payment is a shielded escrow of the Accord network (ADR 0009 item 21): the plan has no amounts,
 // the amounts are in lines whose openings only their recipients get.
 import { AccordError, withoutSeat, withinCap, seal, unseal, isSealed, type TrustFeed, type Json, type Did, type Cond, type AmountSource, type Offer, type Quote, type ArbiterFeeCap, type KeyPair } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { checkLot, seatOf, type ArbiterRules, type ArbiterSeat, type PlanPublic, type ShieldedAddress, type TaxTerms } from '../../accord-chain/src/index.ts';
 
 export const PROFILE = 'commerce/v1';
 export interface Money { amount: number; currency: string }
 export const money = (amount: number, currency: string): Money => ({ amount, currency });
-export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+export const same = (a: unknown, b: unknown) => sameJson(a, b);
 export type Body = Record<string, Json>;
 
 export interface PlanPolicy {

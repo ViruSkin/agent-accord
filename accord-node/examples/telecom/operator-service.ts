@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { seal, unseal, AccordError, verifyEnvelope, request, HttpChannel, type Envelope, verifyCredentialBundle, replyTo, createEnvelope, draftDocument, signDocument, selectDisclosures, documentDigest, hashId,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type MessageHandler,
   type StreamHandler, type HeldDocument, type ProximityLink, writeJson, atTime, withoutSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { seatOf, documentRevokeBody, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -177,7 +178,7 @@ export class Operator {
           if (!d || d.subscriber !== offer.roles.subscriber || d.paid.includes(pq.period)) throw new AccordError('conflict', 'this period does not need to be paid');
           if (d.closed || p.currency !== d.currency) throw new AccordError('forbidden', 'the payment must be in the currency of an agreement in force');
           if (!samePlan(p.plan, periodPlan())) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-          if (p.keys?.operator !== pq.deal_key || JSON.stringify(p.pay_to?.operator) !== JSON.stringify(pq.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
+          if (p.keys?.operator !== pq.deal_key || !sameJson(p.pay_to?.operator, pq.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
           return;
         }
         const qt = q.terms as unknown as OperatorQuoteTerms;
@@ -185,7 +186,7 @@ export class Operator {
         if (p.currency !== qt.plan.fee.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the plan');
         try { checkArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (!samePlan(withoutSeat(p.plan), telecomPlan(qt.timing, { overage: hasAllowances(qt.plan), home: qt.plan.kind === 'home' }))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.operator !== qt.deal_key || JSON.stringify(p.pay_to?.operator) !== JSON.stringify(qt.pay_to) || !p.pay_to?.subscriber) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (p.keys?.operator !== qt.deal_key || !sameJson(p.pay_to?.operator, qt.pay_to) || !p.pay_to?.subscriber) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         const cap = Number(t.cap ?? 0);
         if (!Number.isSafeInteger(cap) || cap < 0 || cap > (hasAllowances(qt.plan) ? qt.plan.max_cap ?? 0 : 0)) throw new AccordError('forbidden', 'the overage cap must be no more than the plan\'s max_cap');
         if (typeof t.device !== 'string') throw new AccordError('forbidden', 'device (the device key) is required');

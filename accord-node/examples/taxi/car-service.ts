@@ -4,6 +4,7 @@
 import { withoutSeat, offerId, seal, unseal, subscribeStream, request, createEnvelope, HttpChannel, AccordError, selectDisclosures, distanceM,
   type Did, type Json, type Offer, type StreamSubscription, type HashId, type StreamHandler, type ArbiterFeeCap,
 type MeetingToken, type ProximityLink, atTime } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { seatOf, type ArbiterSeat, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { payBy, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -184,7 +185,7 @@ export class Car {
         let seat: ArbiterSeat | null;
         try { seat = checkRideArbiter(offer, q, { arbiters: this.opts.arbiters ?? [], ...(this.opts.require_arbiter ? { require: true } : {}) }); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (!samePlan(withoutSeat(p.plan), taxiPlan({ eta_s: qt.eta_s, policy, arbiter: !!seat, ...(qt.paid_wait_ms ? { paid_wait_ms: qt.paid_wait_ms } : {}), ...(qt.meter ? { meter: true } : {}) }))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.car !== qt.deal_key || JSON.stringify(p.pay_to?.car) !== JSON.stringify(qt.pay_to) || !p.keys?.passenger || !p.pay_to?.passenger) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
+        if (p.keys?.car !== qt.deal_key || !sameJson(p.pay_to?.car, qt.pay_to) || !p.keys?.passenger || !p.pay_to?.passenger) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
         if (this.status !== 'free' && !qt.at) throw new AccordError('conflict', 'the car is already busy');
       },
       concluded: async a => {

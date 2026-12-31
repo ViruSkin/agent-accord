@@ -3,6 +3,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, answerTokens, keySetOf, offerId, replyTo, tokenKey, tokenValid, type ArbiterFeeCap, type Did, type Envelope, type HashId, type Json, type KeySet, type MessageHandler, type Token, type TokenAnswer, writeJson, withoutSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { seatOf, type DealEvent, type ShieldedAddress } from '../../../accord-chain/src/index.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import type { Node } from '../../src/node.ts';
@@ -80,7 +81,7 @@ export class TransitNetwork {
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain) || p.currency !== qt.day.currency) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
         try { checkArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (!samePlan(withoutSeat(p.plan), transitPlan(qt.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.network !== qt.deal_key || JSON.stringify(p.pay_to?.network) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (p.keys?.network !== qt.deal_key || !sameJson(p.pay_to?.network, qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
       },
       concluded: async a => { const id = offerId(a.offer); if (!this.passes[id]) this.savePass(id, { day: this.termsOf(id)!.day.day }); },
       replay: true,
@@ -118,7 +119,7 @@ export class TransitNetwork {
           let answer: TokenAnswer;
           try { answer = answerTokens(this.key(d), blinded); } catch (e) { throw new AccordError('bad_request', (e as Error).message); }
           this.savePass(id, { ...p, asked: blinded, answer });
-        } else if (JSON.stringify(p.asked) !== JSON.stringify(blinded)) throw new AccordError('conflict', 'the tokens of this day are already issued');
+        } else if (!sameJson(p.asked, blinded)) throw new AccordError('conflict', 'the tokens of this day are already issued');
         return replyTo(this.node.keys, env, { type: MT.tokens, body: this.passes[id]!.answer as unknown as Json });
       },
       /** A gate asks to use a token: once across all operators. The same ride again — the same answer. */

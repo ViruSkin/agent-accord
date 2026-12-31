@@ -3,6 +3,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, offerId, type ArbiterFeeCap, type Did, type HashId, type Json, type ProximityLink, writeJson, withoutSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { seatOf, hex, randomField, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
@@ -75,7 +76,7 @@ export class Carrier {
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain) || p.currency !== qt.currency) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
         try { checkArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (!samePlan(withoutSeat(p.plan), travelPlan(qt.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.carrier !== qt.deal_key || JSON.stringify(p.pay_to?.carrier) !== JSON.stringify(qt.pay_to) || !p.pay_to?.passenger) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (p.keys?.carrier !== qt.deal_key || !sameJson(p.pay_to?.carrier, qt.pay_to) || !p.pay_to?.passenger) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         this.trip(qt.trip);
         this.save({ ...this.sold(), [offerId(offer)]: { trip: qt.trip, until: acceptedUntil(offer) } });
       },

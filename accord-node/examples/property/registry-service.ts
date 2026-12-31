@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seal, unseal, AccordError, verifyCredentialBundle, draftDocument, signDocument, selectDisclosures, replyTo, documentDigest,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, verifyWarrant, type Offer, type Quote, type Did, type Json, type HashId, type TrustFeed, type MessageHandler, type HeldDocument, writeJson, offerId, withoutSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { documentRevokeBody, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -126,7 +127,7 @@ export class Registry {
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
         if (p.currency !== qt.fee.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         if (!samePlan(withoutSeat(p.plan), salePlan(st, qt, !!creditor))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.registry !== qt.deal_key || JSON.stringify(p.pay_to?.registry) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'the registry key and address must be from the quote');
+        if (p.keys?.registry !== qt.deal_key || !sameJson(p.pay_to?.registry, qt.pay_to)) throw new AccordError('forbidden', 'the registry key and address must be from the quote');
         // buyer — only the fields for the record, sealed for us
         const cred = await unseal(t.buyer_credential as never, this.node.keys).catch(() => null) as unknown as BundleT | null;
         const v = verifyCredentialBundle(cred, offer.roles.buyer!, this.opts.trust.view);
@@ -187,11 +188,11 @@ export class Registry {
     if (other.length) throw new AccordError('forbidden', `encumbrance: ${other.map(e => e.kind).join(', ')}`);
     if (ft.price.amount !== qt.price.amount || ft.price.currency !== qt.price.currency) throw new AccordError('forbidden', 'the price is not the one the state fee was calculated from');
     const own = this.ownerOf(r.property), t = offer.terms as Record<string, Json>, p = t.payment as unknown as SalePayment | undefined;
-    if (!own || own.did !== r.owner || ft.owner !== r.owner || JSON.stringify(own.pay_to) !== JSON.stringify(ft.owner_pay_to)) throw new AccordError('forbidden', 'the remainder does not go to the owner\'s address');
+    if (!own || own.did !== r.owner || ft.owner !== r.owner || !sameJson(own.pay_to, ft.owner_pay_to)) throw new AccordError('forbidden', 'the remainder does not go to the owner\'s address');
     if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
     if (p.currency !== qt.fee.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the quotes');
     if (!samePlan(p.plan, foreclosureSalePlan(ft, qt))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-    if (p.keys?.registry !== qt.deal_key || p.keys?.owner !== r.owner || JSON.stringify(p.pay_to?.registry) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+    if (p.keys?.registry !== qt.deal_key || p.keys?.owner !== r.owner || !sameJson(p.pay_to?.registry, qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
     const cred = await unseal(t.buyer_credential as never, this.node.keys).catch(() => null) as unknown as BundleT | null;
     const v = verifyCredentialBundle(cred, offer.roles.buyer!, this.opts.trust.view);
     if (!v.ok) throw new AccordError('forbidden', `buyer passport: ${v.errors.join('; ')}`);

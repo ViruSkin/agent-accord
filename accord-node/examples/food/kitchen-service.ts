@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seal, unseal, AccordError, replyTo, selectDisclosures, toB64u, type Did, type Json, type HashId, type MessageHandler, type TrustView, type ArbiterFeeCap, writeJson, withoutSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { seatOf, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -81,7 +82,7 @@ export class Kitchen {
         let seat;
         try { seat = checkArbiter(offer, this.opts.arbiters ?? [], this.opts.claim_ms ?? DEFAULT_CLAIM_MS); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (!samePlan(seat ? withoutSeat(p.plan) : p.plan, foodPlan(kitchensIn(offer.roles), timing, !!seat))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.[roles[0]!] !== qt.deal_key || JSON.stringify(p.pay_to?.[roles[0]!]) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
+        if (p.keys?.[roles[0]!] !== qt.deal_key || !sameJson(p.pay_to?.[roles[0]!], qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
       },
       replay: true,
       escrow: async (e: DealEvent) => {

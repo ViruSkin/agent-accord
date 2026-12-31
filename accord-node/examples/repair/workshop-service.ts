@@ -4,6 +4,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, replyTo, type Did, type Json, type HashId, type ArbiterFeeCap, type MessageHandler, type ProximityLink, type TrustView, writeJson, withoutSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { seatOf, commitAmount, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -56,7 +57,7 @@ export class Workshop {
         if (p.currency !== qt.limit.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         try { checkArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (!samePlan(withoutSeat(p.plan), repairPlan(qt.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.workshop !== qt.deal_key || JSON.stringify(p.pay_to?.workshop) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (p.keys?.workshop !== qt.deal_key || !sameJson(p.pay_to?.workshop, qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         if (!p.pay_to?.customer) throw new AccordError('forbidden', 'no address to return the item\'s value to');
       },
       replay: true,

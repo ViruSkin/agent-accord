@@ -3,6 +3,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, createEnvelope, replyTo, request, unseal, type ArbiterFeeCap, type Did, type HashId, type Json, type MessageHandler, type Offer, type ProximityLink, writeJson, withoutSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { seatOf, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import type { Node } from '../../src/node.ts';
@@ -58,7 +59,7 @@ export class Holder {
         const own = qs[i]!, p = t.payment;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain) || p.currency !== own.currency) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
         if (t.plan.legs[i] !== own.hold_ms || t.plan.claim_ms !== own.claim_ms || (i === n - 1 && t.plan.storage_ms !== own.storage_ms) || !samePlan(withoutSeat(p.plan), parcelPlan(t.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.[role] !== own.deal_key || JSON.stringify(p.pay_to?.[role]) !== JSON.stringify(own.pay_to) || !p.pay_to[payerOf(t.plan)]) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (p.keys?.[role] !== own.deal_key || !sameJson(p.pay_to?.[role], own.pay_to) || !p.pay_to[payerOf(t.plan)]) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         try { checkArbiter(offer, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
       },
       replay: true,

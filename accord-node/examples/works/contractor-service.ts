@@ -6,6 +6,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seal, unseal, offerId, AccordError, replyTo, toB64u, blobId, selectDisclosures, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type MessageHandler, type ProximityLink, writeJson, withoutSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { seatOf, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -153,7 +154,7 @@ export class Contractor {
         const price = await unseal(qt.prices as never, this.node.keys) as unknown as PricePart;
         if (p.currency !== price.total.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         if (!earnestOk(qt, price) || !samePlan(withoutSeat(p.plan), contractPlan(qt, price.total.amount))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.contractor !== qt.deal_key || JSON.stringify(p.pay_to?.contractor) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (p.keys?.contractor !== qt.deal_key || !sameJson(p.pay_to?.contractor, qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
       },
       // the continuation of long works is concluded — name it in the first deal: the client moves the continuation line there
       concluded: async a => {

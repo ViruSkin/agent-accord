@@ -8,6 +8,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, AUCTION_PROFILE, verifyQuote, selectDisclosures, request, createEnvelope, type Did, type Json, type HashId, type Quote, writeJson, atTime, reconnectPause, withoutSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { factBy, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import { nodeAuctioneer } from '../../src/auction.ts';
@@ -108,7 +109,7 @@ export class Lender {
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
         if (p.currency !== lt.payoff.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the debt');
         if (!samePlan(withoutSeat(p.plan), salePlan(st, rt, !!offer.roles.creditor))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.lender !== lt.deal_key || JSON.stringify(p.pay_to?.lender) !== JSON.stringify(lt.pay_to)) throw new AccordError('forbidden', 'the bank key and address must be from the quote');
+        if (p.keys?.lender !== lt.deal_key || !sameJson(p.pay_to?.lender, lt.pay_to)) throw new AccordError('forbidden', 'the bank key and address must be from the quote');
       },
       replay: true,
       escrow: async (e: DealEvent) => {
@@ -176,7 +177,7 @@ export class Lender {
     if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
     if (p.currency !== ct.amount.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the quotes');
     if (!samePlan(withoutSeat(p.plan), salePlan(st!, rt!, true))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-    if (p.keys?.creditor !== ct.deal_key || JSON.stringify(p.pay_to?.creditor) !== JSON.stringify(ct.pay_to) || JSON.stringify(p.pay_to?.seller) !== JSON.stringify(st!.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+    if (p.keys?.creditor !== ct.deal_key || !sameJson(p.pay_to?.creditor, ct.pay_to) || !sameJson(p.pay_to?.seller, st!.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
   }
   /** The deal is open — deposit the credit on the seller's line; the transfer is recorded — the credit is on the buyer, the item is pledged to us. */
   private async creditEvent(e: DealEvent, offer: { roles: Record<string, Did>; quotes: Quote[]; terms: Json }) {
@@ -254,7 +255,7 @@ export class Lender {
     if (!rq) throw new AccordError('forbidden', 'no registry quote');
     const p = (offer.terms as Record<string, Json>).payment as unknown as SalePayment | undefined;
     if (!p || !this.opts.chains.includes(p.chain) || p.currency !== ft.price.currency || !samePlan(p.plan, foreclosureSalePlan(ft, rq.terms as unknown as RegistryQuoteTerms))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-    if (p.keys?.seller !== ft.deal_key || JSON.stringify(p.pay_to?.seller) !== JSON.stringify(ft.pay_to)) throw new AccordError('forbidden', 'the bank key and address must be from the quote');
+    if (p.keys?.seller !== ft.deal_key || !sameJson(p.pay_to?.seller, ft.pay_to)) throw new AccordError('forbidden', 'the bank key and address must be from the quote');
   }
   /** The debt is locked on our line — an application to the registry; the transfer is recorded — the credit is closed by foreclosure. */
   private async saleEvent(e: DealEvent, offer: { quotes: Quote[] }) {
@@ -308,7 +309,7 @@ export class Lender {
     if (!l?.credit || l.repaid || l.borrower !== offer.roles.borrower || (it.k !== 'rest' && l.credit.paid.includes(it.k))) throw new AccordError('conflict', 'this payment is not needed');
     const p = t.payment as unknown as SalePayment | undefined;
     if (!p || !this.opts.chains.includes(p.chain) || p.currency !== it.amount.currency || !samePlan(p.plan, installmentPlan())) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-    if (p.keys?.creditor !== it.deal_key || JSON.stringify(p.pay_to?.creditor) !== JSON.stringify(it.pay_to)) throw new AccordError('forbidden', 'the bank key and address must be from the quote');
+    if (p.keys?.creditor !== it.deal_key || !sameJson(p.pay_to?.creditor, it.pay_to)) throw new AccordError('forbidden', 'the bank key and address must be from the quote');
   }
   private async installmentEvent(e: DealEvent, offer: { quotes: Quote[]; terms: Json }) {
     if (e.kind !== 'line' || e.line?.payout !== 0 || !e.line.opening || !this.node.paysUs(e.line.opening.recipient.owner)) return;
