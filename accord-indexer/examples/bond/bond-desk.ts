@@ -7,11 +7,12 @@ import {
   AccordError, ProviderDeals, replyTo, withoutSeat,
   type Did, type Json, type HashId, type DealBehavior, type MessageHandler,
 } from 'accord-core';
+import { sameJson } from 'accord-core';
 import type { Indexer } from '../../src/index.ts';
 import { checkLot, disputeWithDrawn, rulingInForce, seatOf, type Party, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { BOND_PROFILE, BOND_PAYOUT, MT_BOND_COMPLAINT, MT_BOND_COMPLAINT_OK, bondPlan, type BondRules, type BondQuoteTerms, type Complaint } from '../../../accord-agent/examples/bond/profile.ts';
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const same = (a: unknown, b: unknown) => sameJson(a, b);
 type Payment = { mode?: string; chain?: Did; currency?: string; plan?: unknown; keys?: Record<string, Did>; pay_to?: Record<string, unknown> };
 
 export interface BondDeskOptions {
