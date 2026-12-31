@@ -15,7 +15,7 @@ export interface Money { amount: number; currency: string }
 
 /** Payout numbers: 0 — the collateral (to the lender on default), 1 — the loan amount to the borrower, 2 + k — installment k to the lender. */
 export const PAYOUT = { collateral: 0, principal: 1, installment: (k: number) => 2 + k } as const;
-/** One loan never has more installments than this. */
+/** One loan never has more installments than this: with the collateral and the loan amount they fit into one plan of the network (spec 05 §Network). */
 export const MAX_INSTALLMENTS = 36;
 
 /** Hidden deposit condition: at least amount in the currency currency; the salt comes from the quote. */
@@ -34,7 +34,7 @@ export function creditPlan(s: Schedule, commits: { principal: string; installmen
       { to: 'lender', release: { all: [funded, { any: missed }] }, cancel: { all: commits.installments.map((_, k) => paid(k)) } },
       { to: 'borrower', from_deposit: 'lender', release: funded },
       // the collateral is claimed — the unpaid installments are no longer needed: the payouts are cancelled, the deal closes
-      ...commits.installments.map((_, k) => ({ to: 'lender', from_deposit: 'borrower', release: paid(k), cancel: { all: [{ any: missed }, { not: paid(k) }] } })),
+      ...commits.installments.map((_, k) => ({ to: 'lender', from_deposit: 'borrower', release: paid(k), cancel: { payout: { n: PAYOUT.collateral, is: 'released' } } satisfies Cond as Cond })),
     ],
     refund_all: { all: [{ deadline: { ms: s.fund_ms } }, { not: funded }] } };
 }
