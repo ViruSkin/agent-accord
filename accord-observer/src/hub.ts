@@ -29,7 +29,7 @@ export interface HubOptions {
   /** How many of the latest events to give a screen on connection. Default: 30,000. */
   snapshotEvents?: number;
   /** Also show everything to anybody, reading only: a second port of this machine for a tunnel to the internet (public.ts). Only for an invented world. */
-  public?: { port: number; /** Where it listens: this machine by default, or an address of a private network the proxy comes from. */ hostname?: string; /** The built screen (web/dist/client). */ web?: string; maxViewers?: number; snapshotEvents?: number };
+  public?: { port: number; /** Where it listens: this machine by default, or an address of a private network the proxy comes from. */ hostname?: string; /** The built screen (web/dist/client). */ web?: string; maxViewers?: number; snapshotEvents?: number; /** The service that gives visitors an agent of their own, on this machine: requests to /visit go there. */ visit?: string };
 }
 
 const isLoopback = (host: string) => host === 'localhost' || host === '::1' || host === '[::1]' || /^127(\.\d+){3}$/.test(host);

@@ -15,6 +15,7 @@ import { Route as ChainRouteImport } from './routes/chain'
 import { Route as DealsRouteImport } from './routes/deals'
 import { Route as NetworkRouteImport } from './routes/network'
 import { Route as NewsRouteImport } from './routes/news'
+import { Route as TryRouteImport } from './routes/try'
 import { Route as DealIdRouteImport } from './routes/deal/$id'
 import { Route as InfraIdRouteImport } from './routes/infra/$id'
 import { Route as PurseIdRouteImport } from './routes/purse/$id'
@@ -55,6 +56,11 @@ const NetworkRoute = NetworkRouteImport.update({
 const NewsRoute = NewsRouteImport.update({
   id: '/news',
   path: '/news',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TryRoute = TryRouteImport.update({
+  id: '/try',
+  path: '/try',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DealIdRoute = DealIdRouteImport.update({
@@ -120,6 +126,7 @@ export interface FileRoutesByFullPath {
   '/deals': typeof DealsRoute
   '/network': typeof NetworkRoute
   '/news': typeof NewsRoute
+  '/try': typeof TryRoute
   '/deal/$id': typeof DealIdRoute
   '/infra/$id': typeof InfraIdRoute
   '/purse/$id': typeof PurseIdRoute
@@ -139,6 +146,7 @@ export interface FileRoutesByTo {
   '/deals': typeof DealsRoute
   '/network': typeof NetworkRoute
   '/news': typeof NewsRoute
+  '/try': typeof TryRoute
   '/deal/$id': typeof DealIdRoute
   '/infra/$id': typeof InfraIdRoute
   '/purse/$id': typeof PurseIdRoute
@@ -159,6 +167,7 @@ export interface FileRoutesById {
   '/deals': typeof DealsRoute
   '/network': typeof NetworkRoute
   '/news': typeof NewsRoute
+  '/try': typeof TryRoute
   '/deal/$id': typeof DealIdRoute
   '/infra/$id': typeof InfraIdRoute
   '/purse/$id': typeof PurseIdRoute
@@ -180,6 +189,7 @@ export interface FileRouteTypes {
     | '/deals'
     | '/network'
     | '/news'
+    | '/try'
     | '/deal/$id'
     | '/infra/$id'
     | '/purse/$id'
@@ -199,6 +209,7 @@ export interface FileRouteTypes {
     | '/deals'
     | '/network'
     | '/news'
+    | '/try'
     | '/deal/$id'
     | '/infra/$id'
     | '/purse/$id'
@@ -218,6 +229,7 @@ export interface FileRouteTypes {
     | '/deals'
     | '/network'
     | '/news'
+    | '/try'
     | '/deal/$id'
     | '/infra/$id'
     | '/purse/$id'
@@ -238,6 +250,7 @@ export interface RootRouteChildren {
   DealsRoute: typeof DealsRoute
   NetworkRoute: typeof NetworkRoute
   NewsRoute: typeof NewsRoute
+  TryRoute: typeof TryRoute
   DealIdRoute: typeof DealIdRoute
   InfraIdRoute: typeof InfraIdRoute
   PurseIdRoute: typeof PurseIdRoute
@@ -293,6 +306,13 @@ declare module '@tanstack/react-router' {
       path: '/news'
       fullPath: '/news'
       preLoaderRoute: typeof NewsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/try': {
+      id: '/try'
+      path: '/try'
+      fullPath: '/try'
+      preLoaderRoute: typeof TryRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/deal/$id': {
@@ -382,6 +402,7 @@ const rootRouteChildren: RootRouteChildren = {
   DealsRoute: DealsRoute,
   NetworkRoute: NetworkRoute,
   NewsRoute: NewsRoute,
+  TryRoute: TryRoute,
   DealIdRoute: DealIdRoute,
   InfraIdRoute: InfraIdRoute,
   PurseIdRoute: PurseIdRoute,
