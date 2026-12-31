@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { join } from 'node:path';
 import { ChainClient, stakeTermsError, type StakeTerms } from '../../accord-chain/src/index.ts';
 import {
-  MT_ACCREDITOR_ADDRESS, canonicalString, Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AccordError, RT, MT_LOG_GET, isDid, recordId, toB64u, fromB64u, evaluateAnchor, type AnchorValue, anchorKey, ANCHOR_SPHERE_RE,
+  MT_ACCREDITOR_ADDRESS, canonicalString, Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyToApart, AccordError, RT, MT_LOG_GET, isDid, recordId, toB64u, fromB64u, evaluateAnchor, type AnchorValue, anchorKey, ANCHOR_SPHERE_RE,
   TrustView, CREDENTIAL_KINDS, readJson, writeJson, withFileLock, MT_ANCHOR_REQUEST, MT_ANCHOR,
   type StreamHandler, type KeyPair, type Envelope, type MessageHandler, type CredentialKind, type Did, type RecordId, type Json,
 } from 'accord-core';
@@ -366,7 +366,7 @@ export class Accreditor {
   }
 
   private body(a: Application): Record<string, Json> { return { id: a.id, status: a.status, accreditation: a.accreditation, reason: a.reason }; }
-  private reply(req: Envelope, a: Application): Envelope { return replyTo(this.keys, req, { type: MT_APPLICATION, body: this.body(a) }); }
+  private reply(req: Envelope, a: Application): Promise<Envelope> { return replyToApart(this.keys, req, { type: MT_APPLICATION, body: this.body(a) }); }
 
   /** The accreditor.watch stream: a verifier gets the state of the application at once, then the decision at the moment it is made. */
   streams(): Record<string, StreamHandler> {
@@ -384,9 +384,9 @@ export class Accreditor {
     return {
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
       [MT_APPLY]: async env => this.reply(env, await this.decideOnArrival(await this.apply(env.from, env.body))),
-      [MT_STAKE_TERMS]: async env => { const { chain, ...c } = this.config(); return replyTo(this.keys, env, { type: MT_STAKE_TERMS, body: { chain: chain && { did: chain.did, chain: chain.chain }, arbiter_min_stake: c.arbiter_min_stake, verifier_min_stake: c.verifier_min_stake, stake_terms: c.stake_terms } as unknown as Json }); },
-      [MT_ACCREDITOR_ADDRESS]: async env => replyTo(this.keys, env, { type: MT_ACCREDITOR_ADDRESS, body: await this.address(env.from, env.body) }),
-      [MT_ANCHOR_REQUEST]: async env => replyTo(this.keys, env, { type: MT_ANCHOR, body: await this.anchor(env.from, env.body) as unknown as Json }),
+      [MT_STAKE_TERMS]: async env => { const { chain, ...c } = this.config(); return replyToApart(this.keys, env, { type: MT_STAKE_TERMS, body: { chain: chain && { did: chain.did, chain: chain.chain }, arbiter_min_stake: c.arbiter_min_stake, verifier_min_stake: c.verifier_min_stake, stake_terms: c.stake_terms } as unknown as Json }); },
+      [MT_ACCREDITOR_ADDRESS]: async env => replyToApart(this.keys, env, { type: MT_ACCREDITOR_ADDRESS, body: await this.address(env.from, env.body) }),
+      [MT_ANCHOR_REQUEST]: async env => replyToApart(this.keys, env, { type: MT_ANCHOR, body: await this.anchor(env.from, env.body) as unknown as Json }),
     };
   }
 }
