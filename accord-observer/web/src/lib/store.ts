@@ -476,6 +476,9 @@ function titled(offer: Body): string | undefined {
     case 'fund': return String(obj(q[0]?.campaign).title ?? '') || undefined
     case 'property': return String(q.find(x => x.description)?.description ?? '') || undefined
     case 'credit': return `A loan of ฿${(Number(obj(q[0]?.principal).amount) / 100).toLocaleString('en-US')}`
+    case 'insurance': return q[0]?.what === 'payout' ? 'An insurance payment' : `Insurance: ${String(q[0]?.object ?? 'a policy')}`
+    case 'savings': return `A deposit of ฿${(Number(obj(q[0]?.principal).amount) / 100).toLocaleString('en-US')}`
+    case 'care': { const n = list(q[0]?.days).length; return `A nursery, ${n} ${n === 1 ? 'day' : 'days'}` }
     case 'exchange': return `${fmt(Number(obj(q[0]?.give).amount), String(obj(q[0]?.give).currency))} to ${obj(q[0]?.get).currency === 'THB' ? 'baht' : String(obj(q[0]?.get).currency)}`
     case 'stocks': return `Shares of ${COMPANY[String(q[0]?.asset)] ?? String(q[0]?.asset ?? 'a company')}, a sealed order`
     case 'payroll': return t.period === undefined ? `Work: ${String(q[0]?.position ?? '')}` : `The salary for month ${Number(t.period) + 1}`
