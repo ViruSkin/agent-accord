@@ -5,6 +5,7 @@
 // the buyer — the money to the seller (opens the settlement deal), the seller — the securities as a deposit with a hidden condition.
 import { seatParts, withSeat, verifyCredentialBundle, verifyCallResult, orderCommit, sendEvidence, HttpChannel, toB64u,
   type Did, type Json, type Quote, type HashId, type CallOrder, type CallResult, writeJson, atTime } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { gatherLot, type TrustedArbiters, encryptFor, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -135,7 +136,7 @@ function follow(agent: Agent, rec: OrderRec): Promise<OrderOutcome> {
           let errs = !v.ok ? v.errors : f.event === 'unfilled' ? (v.mine?.qty ? ['by the result the order was filled, but the venue marked "unfilled"'] : [])
             : legErrors(t.market, (v as { result: CallResult }).result, id, f.data?.legs ?? [], v.mine?.fills ?? []);
           // the settlement deals to move into are exactly those derived from the result (plan, keys)
-          if (!errs.length && v.ok && f.event === 'filled' && JSON.stringify(movesOf(t, v.result, f.data!.legs!)) !== JSON.stringify(f.data?.moves ?? null)) errs = ['the settlement deals in the mark do not follow the result'];
+          if (!errs.length && v.ok && f.event === 'filled' && !sameJson(movesOf(t, v.result, f.data!.legs!), f.data?.moves ?? null)) errs = ['the settlement deals in the mark do not follow the result'];
           if (errs.length) {
             // the mark does not follow the result: we do not move the cover; until the penalty is taken — a dispute, with the result and our order as evidence
             contested = errs;

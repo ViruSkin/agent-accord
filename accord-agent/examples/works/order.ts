@@ -4,6 +4,7 @@
 import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters } from '../../../accord-chain/src/index.ts';
 import { seal, unseal, verifyCredentialBundle, request, createEnvelope, HttpChannel, fromB64u,
   type Did, type Json, type Quote, type HashId, type MeetingToken, type ProximityLink, seatParts, withSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import type { Agent } from '../../src/index.ts';
 import { PROFILE, MAX_STAGES, LONG_HEAD, nextMax, continueTerms, PERMIT, DEFAULT_FEE_CAP, contractPlan, arbiterPayout, earnestOk, stageLines, sameArbiters, actHash, fileOk, ev, pricesOk,
   type Trade, type Act, type Money, type ContractorQuoteTerms, type PricePart } from './profile.ts';
@@ -64,8 +65,8 @@ export async function continueWorks(agent: Agent, id: HashId, o: { arbiters: Arb
   if (!pt.next) throw new Error('this work has no continuation');
   const pp = await unseal((a.offer.terms as Record<string, Json>).prices as never, agent.keys) as unknown as PricePart;
   const w = await quoteWorks(agent, { author: a.offer.roles.contractor!, url: await agent.at(a.offer.roles.contractor!, String((a.offer.terms as Record<string, Json>).contractor_url), id) }, { trade: pt.trade, job: pt.job, arbiters: o.arbiters, continues: id });
-  if (JSON.stringify(w.terms.stages) !== JSON.stringify(pt.next) || JSON.stringify(w.price.stages) !== JSON.stringify(pp.next)
-    || JSON.stringify(w.terms.warranty ?? null) !== JSON.stringify(pt.warranty ?? null) || (w.price.retention?.amount ?? 0) !== (pp.retention?.amount ?? 0)) throw new Error('the continuation estimate does not have the stages, prices and warranty of the first deal');
+  if (!sameJson(w.terms.stages, pt.next) || !sameJson(w.price.stages, pp.next)
+    || !sameJson(w.terms.warranty ?? null, pt.warranty ?? null) || (w.price.retention?.amount ?? 0) !== (pp.retention?.amount ?? 0)) throw new Error('the continuation estimate does not have the stages, prices and warranty of the first deal');
   const party = agent.party!;
   const line = (party.deal(id)?.lines ?? []).findIndex(l => l?.payout === arbiterPayout(pt) - 1 && l.state === 'locked' && !!l.opening);
   if (line < 0) throw new Error('there is no continuation line');

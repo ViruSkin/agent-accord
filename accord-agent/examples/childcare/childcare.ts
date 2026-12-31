@@ -1,6 +1,7 @@
 // A nursery or a nanny at the parent's agent (profile care/v0, ADR 0172): the license, the places and the price; whom the child is given to — by a power
 // of attorney that can be taken back at once; every hand-over is checked at that very moment, and the bill is counted by the facts of the days.
 import { answerMeeting, createEnvelope, meetingErrors, presentPower, request, seal, seatParts, verifyCredentialBundle, withSeat, type Did, type DocumentPresentation, type HashId, type Json, type MeetingToken, type PowerFields, type ProximityLink, type Quote } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { documentRevocation, gatherLot, type ArbiterSeat, type DealEvent, type LotTerms, type TrustedArbiters } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
 import { CARER_CLAIM, DEFAULT_FEE_CAP, GUARDIAN, MT, PAYOUT, PROFILE, actHash, billOf, carePlan, limitOf, type CareAct, type CareTerms, type Child, type Day, type DayFact, type Kind, type Payment, type SignedAct } from './profile.ts';
@@ -13,7 +14,7 @@ export async function quoteCare(agent: Agent, carer: Place, o: { days: Day[]; ma
   const quote = await agent.deals.requestQuote(carer.did, carer.url, { days: o.days } as unknown as Json), t = quote.terms as unknown as CareTerms, x = t.tariff;
   const v = verifyCredentialBundle(t.credential, carer.did, (await agent.trust()).view);
   if (!v.ok || v.claims[CARER_CLAIM] !== true) throw new Error('there is no license to look after children');
-  if (JSON.stringify(t.days) !== JSON.stringify(o.days) || t.currency !== o.currency || t.until !== Date.parse(o.days.at(-1)!.to)) throw new Error('the quote is not for these days');
+  if (!sameJson(t.days, o.days) || t.currency !== o.currency || t.until !== Date.parse(o.days.at(-1)!.to)) throw new Error('the quote is not for these days');
   if (![x.day, x.absent, x.late_step, x.max_late, t.notice_ms, t.plan.bill_ms, t.plan.claim_ms].every(n => Number.isSafeInteger(n) && n >= 0) || x.late_ms < 1 || x.absent > x.day) throw new Error('the prices are not acceptable');
   if (limitOf(t) > o.max) throw new Error(`up to ${limitOf(t)} would be locked, more than ${o.max}`);
   const { seat, terms: lot } = await gatherLot(agent.deals, PROFILE, { amount: limitOf(t), currency: t.currency }, o.arbiters, [t], DEFAULT_FEE_CAP);

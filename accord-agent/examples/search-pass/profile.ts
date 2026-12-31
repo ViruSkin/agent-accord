@@ -2,6 +2,7 @@
 // ADR 0055). Roles: subscriber (pays), indexer. The indexer is paid on its "pass issued" fact; not issued in time —
 // everything comes back. Not part of the framework: an indexer may accept payment in its own way.
 import type { Did, Json, SearchPlan } from 'accord-core';
+import { sameJson } from 'accord-core';
 import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
 export const PASS_PROFILE = 'search-pass/v0';
@@ -13,4 +14,4 @@ export function passPlan(): PlanPublic {
 /** The indexer's quote: the whole tariff, which key the pass will be issued to, the deal key and the payment address. */
 export interface PassQuoteTerms { plan: SearchPlan; holder: Did; after: string | null; deal_key: Did; pay_to: ShieldedAddress }
 export interface PassPayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
-export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b as Json);
+export const same = (a: unknown, b: unknown) => sameJson(a, b as Json);

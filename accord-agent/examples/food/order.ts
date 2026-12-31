@@ -3,6 +3,7 @@
 // Atomicity comes from confirmation: if not everyone confirms by the deadline, all the money comes back (spec 04 §Composite order).
 // The buyer confirms receipt of each bag by a meeting over the near channel, only for a bag of its own kitchen with its own items.
 import { unseal, seal, verifyCredentialBundle, request, createEnvelope, type Did, type Json, type Quote, type HashId, type MeetingToken, type ProximityLink, seatParts, withSeat } from 'accord-core';
+import { sameJson } from 'accord-core';
 import { gatherLot, type TrustedArbiters } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, MAX_KITCHENS, FOOD_LICENSE, latePayout, arbiterPayout, DEFAULT_CLAIM_MS, DEFAULT_FEE_CAP, foodPlan, kitchenRole, kitchensIn, bagHash, committed, ev,
@@ -22,7 +23,7 @@ export async function quoteKitchen(agent: Agent, k: Provider, items: Item[]): Pr
   if (!v.ok) throw new Error(`kitchen's passport: ${v.errors.join('; ')}`);
   if (v.claims[FOOD_LICENSE] !== true) throw new Error('the kitchen has no food license');
   const price = await unseal(t.price as never, agent.keys) as unknown as KitchenPrice;
-  if (JSON.stringify(t.items) !== JSON.stringify(items.map(x => ({ code: x.code, qty: x.qty })))) throw new Error('the quote has the wrong items');
+  if (!sameJson(t.items, items.map(x => ({ code: x.code, qty: x.qty })))) throw new Error('the quote has the wrong items');
   if (price.total.amount !== price.lines.reduce((s, l) => s + l.each.amount * l.qty, 0)) throw new Error('the total does not equal the sum of the items');
   return { did: k.author, url: k.url, quote, terms: t, price, name: String(v.claims.legal_name ?? '') };
 }
@@ -97,7 +98,7 @@ export async function signBag(agent: Agent, id: HashId, k: number, bag: Bag, ord
   const a = agent.deals.agreement(id);
   if (!a) throw new Error('no such order');
   if (bag.part !== k || bag.kitchen !== a.offer.roles[kitchenRole(k)]) throw new Error('the bag is from the wrong kitchen');
-  if (JSON.stringify(bag.items) !== JSON.stringify(ordered.map(x => ({ code: x.code, qty: x.qty })))) throw new Error('the bag does not contain what was ordered');
+  if (!sameJson(bag.items, ordered.map(x => ({ code: x.code, qty: x.qty })))) throw new Error('the bag does not contain what was ordered');
   const h = bagHash(bag);
   return agent.answerMeeting(link, q => q.escrow === id && q.peerRole === 'courier' && q.about === h);
 }

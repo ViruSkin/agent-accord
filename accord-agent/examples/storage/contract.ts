@@ -3,6 +3,7 @@
 // the held_k fact and the proof itself have arrived — check it against the network beacon and the root from the receipt; if valid, accept it (the payout for
 // the period), if not, tell the person (a dispute goes to the arbiter). Not proven in time — the network itself returns the money for the period.
 import { seatParts, withSeat, putBlob, subscribePossession, possessionErrors, blobId, type Did, type Json, type HashId, type PossessionProof, type StorageReceipt } from 'accord-core';
+import { sameJson } from 'accord-core';
 import type { Agent } from '../../src/agent.ts';
 import { beaconAt, gatherLot } from '../../../accord-chain/src/index.ts';
 import { STORAGE_PROFILE, ev, proofHash, storagePlan, type Money, type StorageQuoteTerms, type StorageTimes } from './profile.ts';
@@ -19,7 +20,7 @@ export async function hireStorage(agent: Agent, st: Peer, bytes: Uint8Array, o: 
   const blob = blobId(bytes), times: StorageTimes = { checks_ms: o.checks_ms, window_ms: o.window_ms, review_ms: o.review_ms };
   const quote = await agent.deals.requestQuote(st.did, st.url, { blob, size: bytes.length, ...times });
   const t = quote.terms as unknown as StorageQuoteTerms;
-  if (t.blob !== blob || JSON.stringify(t.checks_ms) !== JSON.stringify(o.checks_ms)) throw new Error('the quote is not for our file or not for our deadlines');
+  if (t.blob !== blob || !sameJson(t.checks_ms, o.checks_ms)) throw new Error('the quote is not for our file or not for our deadlines');
   if (t.price_per_check.amount > o.maxPerCheck) throw new Error(`price ${t.price_per_check.amount / 100} per period is above the approved ${o.maxPerCheck / 100}`);
   const total = { amount: t.price_per_check.amount * t.checks_ms.length, currency: t.price_per_check.currency };
   // the lot is among the arbiters common with the storage whose fee is within the storage's cap
