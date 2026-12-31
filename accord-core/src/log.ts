@@ -1,6 +1,6 @@
 // Participant's journal. spec: 02 §Journal
 import { tap } from './tap.ts';
-import { headerId, headerSigningBytes, recordHeader, recordId, signRecord, verifyRecord, type NewRecord, type RecordHeader, type RecordId, type SignedRecord } from './record.ts';
+import { headerId, headerSigningBytes, recordHeader, recordId, signRecordApart, verifyRecord, type NewRecord, type RecordHeader, type RecordId, type SignedRecord } from './record.ts';
 import { HASH_ID_RE } from './canonical.ts';
 import { isTime } from './time.ts';
 import { isDid, knownGen, sigGen, verifyBytes, verifyRotation, type Did, type KeyPair } from './identity.ts';
@@ -95,7 +95,7 @@ export class Log {
       // another process (the operator's command line) may write to the same journal: if it was first, take the next place
       for (let attempt = 0; ; attempt++) {
         const head = await this.storage.head();
-        record = signRecord(this.keys, { ...entry, seq: head ? head.seq + 1 : 0, prev: head ? head.id : null });
+        record = await signRecordApart(this.keys, { ...entry, seq: head ? head.seq + 1 : 0, prev: head ? head.id : null });
         try { await this.storage.append(record, recordId(record)); break; } catch (e) { if (!(e instanceof SeqTaken) || attempt >= 20) throw e; }
       }
       tap({ seen_by: record.author, dir: 'record', channel: 'log', record });
