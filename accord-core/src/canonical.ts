@@ -38,3 +38,10 @@ export const HASH_ID_RE = /^sha256:[0-9a-f]{64}$/;
 
 /** Hash identifier: "sha256:" + hex(SHA-256(canonical bytes)). */
 export const hashId = (value: unknown): HashId => `sha256:${toHex(sha256(canonicalBytes(value)))}`;
+
+/** The same data, whatever order its fields came in: another implementation writes them in its own order. */
+export function sameJson(a: unknown, b: unknown): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  const text = (x: unknown) => canonicalString(JSON.parse(JSON.stringify(x)));
+  return JSON.stringify(a) === JSON.stringify(b) || text(a) === text(b);
+}
