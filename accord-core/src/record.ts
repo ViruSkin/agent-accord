@@ -1,6 +1,6 @@
 // Records. spec: 02
 import { canonicalBytes, hashId, HASH_ID_RE, type HashId, type Json, assertAccordJson } from './canonical.ts';
-import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
+import { isDid, signBytes, signBytesApart, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
 import { isTime } from './time.ts';
 
@@ -62,7 +62,7 @@ export interface NewRecord {
   salt?: string;
 }
 
-export function signRecord(keys: KeyPair, input: NewRecord): SignedRecord {
+function unsignedRecord(keys: KeyPair, input: NewRecord) {
   const visibility = input.visibility ?? 'public';
   const unsigned = {
     v: RECORD_VERSION as 0,
@@ -78,8 +78,16 @@ export function signRecord(keys: KeyPair, input: NewRecord): SignedRecord {
   };
   const errors = structuralErrors(unsigned, false);
   if (errors.length) throw new TypeError(`invalid record: ${errors.join('; ')}`);
-  const sig = toB64u(signBytes(keys, recordSigningBytes(unsigned)));
-  return { ...unsigned, sig };
+  return unsigned;
+}
+export function signRecord(keys: KeyPair, input: NewRecord): SignedRecord {
+  const u = unsignedRecord(keys, input);
+  return { ...u, sig: toB64u(signBytes(keys, recordSigningBytes(u))) };
+}
+/** The same without holding up the participant while a root key set signs. */
+export async function signRecordApart(keys: KeyPair, input: NewRecord): Promise<SignedRecord> {
+  const u = unsignedRecord(keys, input);
+  return { ...u, sig: toB64u(await signBytesApart(keys, recordSigningBytes(u), true)) };
 }
 
 export type VerifyResult = { ok: true; id: RecordId } | { ok: false; errors: string[] };

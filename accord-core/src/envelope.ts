@@ -80,6 +80,10 @@ export async function createEnvelopeApart(keys: KeyPair, input: NewEnvelope, urg
 export const replyTo = (keys: KeyPair, request: Envelope, input: Omit<NewEnvelope, 'to' | 'reply_to'>): Envelope =>
   createEnvelope(keys, { ...input, to: request.from, reply_to: request.id });
 
+/** The same for a participant with a root key set: it goes on answering others while it signs. */
+export const replyToApart = (keys: KeyPair, request: Envelope, input: Omit<NewEnvelope, 'to' | 'reply_to'>): Promise<Envelope> =>
+  createEnvelopeApart(keys, { ...input, to: request.from, reply_to: request.id });
+
 export interface VerifyEnvelopeOptions {
   /** Recipient's identity. If set, `to` must match it. */
   self?: Did;
