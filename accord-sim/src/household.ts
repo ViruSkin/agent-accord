@@ -113,10 +113,12 @@ export class HouseholdLife {
   }
 
   /** The refrigerator is out of something: it orders it; the delivery goes like any other in this world. */
-  async eat(what = this.r.pick(['food.dairy', 'food.eggs', 'food.bakery', 'food.drinks', 'food.seafood', 'food.meat', 'food.dairy']), story?: 'silent' | 'lost'): Promise<HashId | null> {
+  async eat(what = this.r.pick(['food.dairy', 'food.eggs', 'food.bakery', 'food.drinks', 'food.seafood', 'food.meat', 'food.dairy']), story?: 'silent' | 'lost', again = false): Promise<HashId | null> {
     const { fridge } = this.h, id = `food-${++this.n}`;
     fridge.need({ id, service: 'commerce', want: { filters: [category(what)] as unknown as Json, quantity: what === 'food.seafood' || what === 'food.meat' ? 500 : 1 }, reason: this.r.pick(['the shelf is empty', 'less than a day left', 'it expires today']) });
     const n = await fridge.until(id);
+    // an arbiter lost its accreditation while the person was thinking: the seller refuses the former lot, a new order gathers a new one
+    if (n.state === 'failed' && !again && /an arbiter in the lot is not on our trusted list/.test(n.reason ?? '')) { this.log(`refrigerator, ${what}: an arbiter has just lost its accreditation, ordering again`); return this.eat(what, story, true); }
     if (n.state !== 'done') { this.log(`refrigerator, ${what}: ${n.state} — ${n.reason}`); return null; }
     this.log(`refrigerator bought ${n.title}`);
     const deal = n.agreement as HashId, judged = !!fridge.agent.arbiterSeat(deal);
