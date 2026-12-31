@@ -9,7 +9,7 @@ export interface AccountView {
   roles: string[];
   escrows: { id: string; state: string; currency: string; locked: number; payouts: { role: string; paid: number | null }[]; closure: Json | null }[];
   /** Ours, in our favor, and those we are a judge of. */
-  stakes: ({ id: string; beneficiary: Did; party: Did; amount: number; currency: string; state: string } & Pick<Stake, 'terms' | 'leaving' | 'accused' | 'taken' | 'last'>)[];
+  stakes: ({ id: string; beneficiary: Did; party: Did; amount: number; currency: string; state: string } & Pick<Stake, 'terms' | 'leaving' | 'accused' | 'taken' | 'last' | 'promised'>)[];
   /** claim — sha256 of the secret of a shielded redemption: the issuer checks the secret presented by the holder against it. */
   redemptions: { id: string; issuer: Did; currency: string; amount: number; claim: string | null; paid_at: number | null }[];
   /** For an issuer: its positions by currency. */
@@ -29,7 +29,7 @@ export function accountView(s: State, did: Did): AccountView {
       id: e.id, state: e.state, currency: e.plan.currency, locked: e.locked,
       payouts: e.plan.payouts.map((po, i) => ({ role: po.to, paid: e.paid[i]?.amount ?? null })), closure: e.closure })),
     stakes: Object.values(s.stakes).filter(x => x.party === did || x.beneficiary === did || x.terms?.judges.includes(did)).map(x => ({ id: x.id, beneficiary: x.beneficiary, party: x.party, amount: x.amount, currency: x.currency, state: x.state,
-      ...(x.terms ? { terms: x.terms } : {}), ...(x.leaving !== undefined ? { leaving: x.leaving } : {}), ...(x.accused ? { accused: x.accused } : {}), ...(x.taken ? { taken: x.taken } : {}), ...(x.last ? { last: x.last } : {}) })),
+      ...(x.terms ? { terms: x.terms } : {}), ...(x.leaving !== undefined ? { leaving: x.leaving } : {}), ...(x.accused ? { accused: x.accused } : {}), ...(x.taken ? { taken: x.taken } : {}), ...(x.last ? { last: x.last } : {}), ...(x.promised ? { promised: x.promised } : {}) })),
     redemptions: Object.entries(s.redemptions).filter(([, r]) => r.holder === did || r.issuer === did).map(([id, r]) => ({ id, issuer: r.issuer, currency: r.currency, amount: r.amount, claim: r.claim, paid_at: r.paid_at })),
     positions,
   };
