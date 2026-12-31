@@ -5,7 +5,7 @@ import {
   keepTrying, refusedByIndexer, readJson, createKeyFile, loadKeyFile, rotateParticipantKeys, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, RT_REVIEW_HIDDEN, dealKeyBinding, generateKeyPair,
   partiesOf, signActing, requestCredentialCopies, requestUserCredential, createPresentation, keyPairFromSeed, fromB64u, toB64u as b64u, type Envelope as CopyEnvelope, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, principalsOf, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, nextPageQuery, seamErrors, hitSortKey, compareHits, type SortValue,
-  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, MT_INDEXER_FREE, MT_INDEXER_PASS_ISSUED, verifySearchPass, toHex, requestMeeting, answerMeeting, askMirror, keepMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
+  applyForCredential, learnKeys, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, MT_INDEXER_FREE, MT_INDEXER_PASS_ISSUED, verifySearchPass, toHex, requestMeeting, answerMeeting, askMirror, keepMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
   ARBITER_SCHEMA, RT_ARBITER_LISTING, listedTariff, tariffErrors, tariffFee, schemaId, type ArbiterListing, issuePower, presentPower, powerCovers, hashId, statusTag, type PowerCheck, POWER_TYPE, type PowerScope, type PowerFields, type DocumentPresentation, type Offer,
@@ -1083,6 +1083,7 @@ export class Agent {
   private saveCredential(s: PersonCredentialState) { writeJson(Agent.paths(this.dir).credential, s); }
 
   async applyCredential(verifier: Did, url: string, claims: Record<string, Json>): Promise<PersonCredentialState> {
+    await learnKeys(verifier, url);
     const a = await applyForCredential(this.channel(url), this.keys, verifier, { kind: 'person', claims });
     const s: PersonCredentialState = { verifier, verifier_url: url, application_id: a.id, status: a.status, credential: null, disclosures: null };
     this.saveCredential(s);

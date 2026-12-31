@@ -1,6 +1,6 @@
 // Introduction by link: a participant serves a signed card at /.well-known/accord.json. spec: 10 §Introduction by link
 import { canonicalBytes } from './canonical.ts';
-import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
+import { isDid, keySetOf, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
 
 export const INFO_PATH = '/.well-known/accord.json';
@@ -40,4 +40,9 @@ export async function discover(url: string, o: { signal?: AbortSignal } = {}): P
   const res = await fetch(new URL(INFO_PATH, url), { keepalive: false, ...o });
   if (!res.ok) throw new Error(`${url}: no Accord participant card (HTTP ${res.status})`);
   return verifyInfo(await res.json());
+}
+
+/** Before sealing something for a participant we have not heard from: its keys come from its card, and the card must be of this did. */
+export async function learnKeys(did: Did, url: string): Promise<void> {
+  if (!keySetOf(did) && (await discover(url)).did !== did) throw new Error(`${url}: another participant is at this address`);
 }
