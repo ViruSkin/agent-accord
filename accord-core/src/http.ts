@@ -78,6 +78,8 @@ export function createMessageServer(keys: KeyPair, handlers: Record<string, Mess
     const url = new URL(req.url);
     if (url.pathname !== MESSAGES_PATH) return new Response('not found', { status: 404 });
     if (req.method !== 'POST') return new Response('method not allowed', { status: 405 });
+    // early data can be replayed by anyone who has seen it (spec 10 §Channels): the client repeats after the handshake
+    if (req.headers.get('early-data') === '1') return new Response('too early', { status: 425 });
     const text = await readCapped(req, MAX_ENVELOPE_BYTES);
     if (text === null) return Response.json({ errors: ['the envelope is too large'] }, { status: 413 });
     let raw: unknown;
