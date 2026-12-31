@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { keepTrying, refusedByIndexer, rotateParticipantKeys,
   requestMeeting, answerMeeting as answerMeetingCore, type MeetingRequest, type MeetingDeal, type MeetingToken, type ProximityLink, askMirror, keepMirror, mirrorsOf, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester,
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
-  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, applyForCredential, awaitCredential as awaitVerifierDecision, type Envelope, rolesOf, type ArbiterUrl,
+  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, applyForCredential, learnKeys, awaitCredential as awaitVerifierDecision, type Envelope, rolesOf, type ArbiterUrl,
   writeReview, sendReview, type Closure,
   type HashId, type StreamSubscription, MT_INDEXER_RECEIPT, recordId,
   type KeyPair, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord, type Receipt,
@@ -115,6 +115,7 @@ export class Node {
 
   /** Apply to a verifier for an organization (or car — the taxi sphere) passport. claims — what the participant states about itself. */
   async applyCredential(verifier: Did, verifierUrl: string, claims: Record<string, Json>, kind: 'organization' | 'vehicle' | 'person' = 'organization'): Promise<CredentialState> {
+    await learnKeys(verifier, verifierUrl);
     const b = await applyForCredential(this.channel(verifierUrl), this.keys, verifier, { kind, claims });
     const s: CredentialState = { verifier, verifier_url: verifierUrl, application_id: b.id, status: b.status, credential: null, disclosures: null };
     this.saveCredential(s);
