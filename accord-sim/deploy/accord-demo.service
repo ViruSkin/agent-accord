@@ -7,7 +7,7 @@ StartLimitIntervalSec=0
 
 [Service]
 WorkingDirectory=%h/app/accord-sim
-ExecStart=%h/.bun/bin/bun src/run.ts --public-port 7960 --calm 12 --duration 86400
+ExecStart=%h/.bun/bin/bun src/run.ts --public-port 7960 --calm 12 --duration 21600
 Restart=always
 RestartSec=5
 CPUQuota=170%
