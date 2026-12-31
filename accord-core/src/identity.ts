@@ -367,11 +367,11 @@ const signatureHead = (keys: KeyPair): Uint8Array => {
   return concat(MAGIC, u32(h.length), h);
 };
 /** The same, but the slow signature of a root set is made in another thread: for those who sign for many at once. */
-export async function signBytesApart(keys: KeyPair, msg: Uint8Array): Promise<Uint8Array> {
+export async function signBytesApart(keys: KeyPair, msg: Uint8Array, urgent = false): Promise<Uint8Array> {
   if (!keys.root) return signBytes(keys, msg);
   // the set as it is now: the keys may be rotated while the signature is being made
   const head = signatureHead(keys), set = keys.keyset, s = secretsOf(keys), m = input(keys.did, msg);
-  return concat(head, partsBytes(set, s, m, await slhSignApart(m, s.slh!)));
+  return concat(head, partsBytes(set, s, m, await slhSignApart(m, s.slh!, urgent)));
 }
 
 const headBytes = (sig: Uint8Array): Uint8Array | null => {

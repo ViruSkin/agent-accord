@@ -3,21 +3,31 @@
 import { slh_dsa_sha2_256f } from '@noble/post-quantum/slh-dsa.js';
 
 type Job = { m: Uint8Array; sk: Uint8Array; done: (sig: Uint8Array) => void };
-const jobs = new Map<number, Job>();
-let worker: Worker | null | undefined, next = 0;
+/** One signature at a time; the urgent ones first: an event for everybody does not wait for those who have just subscribed. */
+const waiting: { urgent: Job[]; usual: Job[] } = { urgent: [], usual: [] };
+let worker: Worker | null | undefined, now: Job | null = null;
+const here = (j: Job) => j.done(slh_dsa_sha2_256f.sign(j.m, j.sk));
 /** No thread, or it has failed: what is waiting is signed here. */
-function here() { worker = null; for (const j of jobs.values()) j.done(slh_dsa_sha2_256f.sign(j.m, j.sk)); jobs.clear(); }
+function failed() { worker = null; for (const j of [...(now ? [now] : []), ...waiting.urgent.splice(0), ...waiting.usual.splice(0)]) here(j); now = null; }
+function take() {
+  const w = worker as Worker & { ref?(): void; unref?(): void };
+  now = waiting.urgent.shift() ?? waiting.usual.shift() ?? null;
+  if (now) { w.ref?.(); w.postMessage({ m: now.m, sk: now.sk }); } else w.unref?.();
+}
 function thread(): Worker | null {
   if (worker !== undefined) return worker;
   try {
     const w = new Worker(new URL('./slh-worker.ts', import.meta.url), { type: 'module' });
-    w.onmessage = e => { const { id, sig } = e.data as { id: number; sig: Uint8Array }; jobs.get(id)?.done(sig); jobs.delete(id); if (!jobs.size) (w as { unref?(): void }).unref?.(); };
-    w.onerror = here;
+    w.onmessage = e => { const j = now; take(); j?.done((e.data as { sig: Uint8Array }).sig); };
+    w.onerror = failed;
     return worker = w;
   } catch { return worker = null; }
 }
-export function slhSignApart(m: Uint8Array, sk: Uint8Array): Promise<Uint8Array> {
-  const w = thread();
-  if (!w) return Promise.resolve(slh_dsa_sha2_256f.sign(m, sk));
-  return new Promise(done => { const id = next++; jobs.set(id, { m, sk, done }); (w as { ref?(): void }).ref?.(); w.postMessage({ id, m, sk }); });
+export function slhSignApart(m: Uint8Array, sk: Uint8Array, urgent = false): Promise<Uint8Array> {
+  return new Promise(done => {
+    const j = { m, sk, done };
+    if (!thread()) return here(j);
+    waiting[urgent ? 'urgent' : 'usual'].push(j);
+    if (!now) take();
+  });
 }
