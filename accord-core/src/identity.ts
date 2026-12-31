@@ -7,6 +7,7 @@ import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import { slh_dsa_sha2_256f } from '@noble/post-quantum/slh-dsa.js';
 import { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
+import { slhSignApart } from './slh.ts';
 import { nativeDsa, nativeKem, nativeX25519 } from './native.ts';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -329,12 +330,12 @@ const MAX_SIG = 256 * 1024;
 const u32 = (n: number) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n); return b; };
 const input = (did: Did, msg: Uint8Array) => concat(SIG_DOMAIN, utf8(did), utf8('\n'), msg);
 
-function partsBytes(ks: KeySet, s: Secrets, m: Uint8Array): Uint8Array {
+function partsBytes(ks: KeySet, s: Secrets, m: Uint8Array, slh?: Uint8Array): Uint8Array {
   const parts = ks.sign.map(k => {
     switch (k.alg) {
       case 'ed25519': return ed25519.sign(m, s.ed);
       case 'ml-dsa-87': return (s.sign === undefined ? s.sign = nativeDsa(s.dsaSeed) : s.sign)?.(m) ?? ml_dsa87.sign(m, s.dsa);
-      case 'slh-dsa-sha2-256f': return slh_dsa_sha2_256f.sign(m, s.slh!);
+      case 'slh-dsa-sha2-256f': return slh ?? slh_dsa_sha2_256f.sign(m, s.slh!);
     }
   });
   return concat(...parts.flatMap(p => [u32(p.length), p]));
@@ -359,8 +360,18 @@ function verifyParts(ks: KeySet, m: Uint8Array, sig: Uint8Array, off: number): b
 
 /** Sign bytes with all keys of the current set. The first argument is the whole key pair. */
 export function signBytes(keys: KeyPair, msg: Uint8Array): Uint8Array {
+  return concat(signatureHead(keys), partsBytes(keys.keyset, secretsOf(keys), input(keys.did, msg)));
+}
+const signatureHead = (keys: KeyPair): Uint8Array => {
   const h = canonicalBytes({ inception: keys.inception, rotations: keys.rotations, sign: keys.keyset.sign, kem: keys.keyset.kem } as unknown as Json);
-  return concat(MAGIC, u32(h.length), h, partsBytes(keys.keyset, secretsOf(keys), input(keys.did, msg)));
+  return concat(MAGIC, u32(h.length), h);
+};
+/** The same, but the slow signature of a root set is made in another thread: for those who sign for many at once. */
+export async function signBytesApart(keys: KeyPair, msg: Uint8Array): Promise<Uint8Array> {
+  if (!keys.root) return signBytes(keys, msg);
+  // the set as it is now: the keys may be rotated while the signature is being made
+  const head = signatureHead(keys), set = keys.keyset, s = secretsOf(keys), m = input(keys.did, msg);
+  return concat(head, partsBytes(set, s, m, await slhSignApart(m, s.slh!)));
 }
 
 const headBytes = (sig: Uint8Array): Uint8Array | null => {

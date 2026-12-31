@@ -3,7 +3,7 @@
 import { tap } from './tap.ts';
 import { atTime } from './time.ts';
 import { watch, type FSWatcher } from 'node:fs';
-import { createEnvelope, verifyEnvelope, ReplayGuard, type Envelope } from './envelope.ts';
+import { createEnvelope, createEnvelopeApart, verifyEnvelope, ReplayGuard, type Envelope } from './envelope.ts';
 import { createMessageServer, errorReply, publicError, MAX_ENVELOPE_BYTES, MESSAGES_PATH, type MessageHandler } from './http.ts';
 import { verifyChain, redactFor, isRedacted, type Log, type LogHead } from './log.ts';
 import type { SignedRecord } from './record.ts';
@@ -146,7 +146,7 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
       if (!log) return;
       const recs = await log.list(s.sendFrom);
       if (!recs.length && !initial) return;
-      if (!recs.length) { out(ws, createEnvelope(keys, { to: s.did, type: MT_LOG_PUSH, reply_to: s.req, body: { records: [], head: (await log.head()) as unknown as Json } })); return; }
+      if (!recs.length) { out(ws, await createEnvelopeApart(keys, { to: s.did, type: MT_LOG_PUSH, reply_to: s.req, body: { records: [], head: (await log.head()) as unknown as Json } })); return; }
       // in portions: an envelope is within the limit (MAX_ENVELOPE_BYTES), a long history goes in several frames in order
       const head = (await log.head()) as unknown as Json;
       let batch: Json[] = [], size = 0;
@@ -154,7 +154,9 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
         if (!batch.length) return;
         await breathe();
         if (!subs.has(ws)) return;
-        out(ws, createEnvelope(keys, { to: s.did, type: MT_LOG_PUSH, reply_to: s.req, body: { records: batch, head } }));
+        const e = await createEnvelopeApart(keys, { to: s.did, type: MT_LOG_PUSH, reply_to: s.req, body: { records: batch, head } });
+        if (!subs.has(ws)) return;
+        out(ws, e);
         batch = []; size = 0;
       };
       for (const r of recs) {
