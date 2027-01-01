@@ -1,7 +1,7 @@
 // Raising money together (ADR 0089): all or nothing. The network proves that the target is reached without telling who gave how much.
 import { Organizer } from '../../../accord-node/examples/fund/organizer-service.ts';
 import { pledge, quoteCampaign } from '../../../accord-agent/examples/fund/pledge.ts';
-import { closed, must, type StartSphere } from './site.ts';
+import { closed, must, listed, type StartSphere } from './site.ts';
 
 const GOALS = [['Coral seedlings for the reef', 9_000], ['A playground in Kathu', 15_000], ['Mooring buoys instead of anchors', 12_000]] as const;
 
@@ -18,7 +18,7 @@ export const fund: StartSphere = async s => {
 
   return { id: 'fund', async story(t) {
     const [title, target] = t.r.pick(GOALS), code = `campaign-${++n}`, enough = !t.r.chance(0.3);
-    await org.addCampaign({ code, title, target: { amount: target * 100, currency: s.currency }, min_pledge: 100_00, decide_in_ms: 60_000, withdraw_before_ms: 20_000 }, ix.did);
+    await listed(ix.ix, org.node, () => org.addCampaign({ code, title, target: { amount: target * 100, currency: s.currency }, min_pledge: 100_00, decide_in_ms: 60_000, withdraw_before_ms: 20_000 }, ix.did));
     t.log(`fund: ${title}, the target is ฿${target}`);
     const given = [];
     for (const a of people) {

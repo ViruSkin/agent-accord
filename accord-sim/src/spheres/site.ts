@@ -69,6 +69,18 @@ export const until = (p: Party, id: HashId, ok: (d: NonNullable<ReturnType<Party
 export const closed = (p: Party, id: HashId) => until(p, id, d => !!d.closed);
 /** The role has put its own money into the deal. */
 export const deposited = (p: Party, id: HashId, role: string) => until(p, id, d => d.lines.some(l => l?.funder === role));
+/** Publish inside a story and wait for the indexer's receipt: a record is found only after the indexer has taken it in. */
+export async function listed<T>(ix: Indexer, n: Node, publish: () => Promise<T>): Promise<T> {
+  let seq = -1, last = -1, done = () => {};
+  const taken = new Promise<void>(r => { done = r; });
+  const off = ix.onReceipt(r => { if (r.author !== n.did) return; seq = Math.max(seq, r.seq); if (last >= 0 && seq >= last) done(); });
+  try {
+    const out = await publish();
+    last = (await n.log.head())!.seq;
+    if (seq < last) await taken;
+    return out;
+  } finally { off(); }
+}
 export const must = (r: { ok: boolean; error?: string | null }, what: string) => { if (!r.ok) throw new Error(`${what}: ${r.error}`); };
 /** Fingerprints of the photos in an act. */
 export const photos = (r: Rand, n = 4) => Array.from({ length: n }, () => 'sha256:' + Array.from({ length: 64 }, () => r.int(0, 15).toString(16)).join(''));

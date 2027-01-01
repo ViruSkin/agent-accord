@@ -2,7 +2,7 @@
 import { proximityPair } from 'accord-core';
 import { Guide } from '../../../accord-node/examples/tours/guide-service.ts';
 import { arrive, bookTrip, quoteTrip } from '../../../accord-agent/examples/tours/tour.ts';
-import { closed, must, type StartSphere } from './site.ts';
+import { closed, must, listed, type StartSphere } from './site.ts';
 
 const TRIPS = [['Kayaks in Phang Nga Bay', 'Phang Nga', 1_400], ['Sunset by longtail boat', 'Rawai', 900], ['Snorkelling at Coral Island', 'Chalong', 1_200]] as const;
 
@@ -19,7 +19,7 @@ export const tours: StartSphere = async s => {
 
   return { id: 'tours', async story(t) {
     const [title, place, thb] = t.r.pick(TRIPS), code = `trip-${++n}`;
-    await guide.addTrip({ code, title, place, starts_in_ms: 60_000, duration_ms: 45_000, decide_before_ms: 15_000, price: { amount: thb * 100, currency: s.currency }, min: 3, max: 6 }, ix.did);
+    await listed(ix.ix, guide.node, () => guide.addTrip({ code, title, place, starts_in_ms: 60_000, duration_ms: 45_000, decide_before_ms: 15_000, price: { amount: thb * 100, currency: s.currency }, min: 3, max: 6 }, ix.did));
     const people = t.r.chance(0.25) ? tourists.slice(0, 2) : tourists;
     t.log(`tours: ${title}, ${people.length} of 3 needed`);
     const booked = [];

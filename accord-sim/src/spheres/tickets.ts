@@ -4,7 +4,7 @@ import { idRegistryPolicy } from '../../../accord-verifier/examples/id-registry/
 import { Cinema, type CinemaFile } from '../../../accord-node/examples/cinema/cinema-service.ts';
 import { buyTickets, enter, fetchTickets, quoteTickets, returnTickets, tickets as held } from '../../../accord-agent/examples/cinema/tickets.ts';
 import { areaByName } from '../phuket.ts';
-import { closed, must, until, type StartSphere } from './site.ts';
+import { closed, must, until, listed, type StartSphere } from './site.ts';
 
 const FILMS = [{ code: 'reef', title: 'The Last Reef', duration_min: 110, age: '12+' }, { code: 'monsoon', title: 'Monsoon Wedding Planner', duration_min: 98, age: '0+' }, { code: 'orbit', title: 'Orbit of Two', duration_min: 124, age: '16+' }];
 export const tickets: StartSphere = async s => {
@@ -25,7 +25,7 @@ export const tickets: StartSphere = async s => {
 
   return { id: 'tickets', async story(t) {
     const film = t.r.pick(FILMS), code = `show-${++n}`;
-    await cinema.addSession({ id: code, film: film.code, hall: t.r.pick(['h1', 'h2']), starts_in_min: 60, price: { amount: t.r.int(18, 32) * 10_00, currency: s.currency }, rules: { transfers: 1, per_person: 4, settle: 'after_start', return_before_min: 10, return_fee_pct: 10 } }, ix.did);
+    await listed(ix.ix, cinema.node, () => cinema.addSession({ id: code, film: film.code, hall: t.r.pick(['h1', 'h2']), starts_in_min: 60, price: { amount: t.r.int(18, 32) * 10_00, currency: s.currency }, rules: { transfers: 1, per_person: 4, settle: 'after_start', return_before_min: 10, return_fee_pct: 10 } }, ix.did));
     const { hits } = await me.searchEverywhere({ schema: 'events', type: 'event.session', filters: [{ path: 'code', op: 'eq', value: code }] });
     if (!hits[0]) throw new Error('the show is not in the search');
     const q = await quoteTickets(me, hits[0], { count: t.r.int(1, 3) }), id: HashId = await buyTickets(me, q, { chain: s.chain });
