@@ -158,6 +158,7 @@ Agent Accord needs money that behaves like money: stable, fiat-denominated, priv
 - **An issuer leaving.** The currency is one, whichever bank the holder comes to. If an issuer leaves, its position moves to a successor together with the reserve, and any uncovered part is visible on the network.
 
 ### Consensus
+- **Who lets them in.** Accreditors give and take away roles: validators, issuers, verifiers. This is the trust the network rests on, and we name it openly: there is no platform in the middle of deals, but somebody has to say who is a bank. No accreditor decides alone. A decision needs the votes of more than half of them; a change of the accreditors themselves also waits, a week by default, in everyone's sight, and a vote can be taken back. So one stolen key decides nothing and one lost key stops nothing. Accreditors see no deals and no amounts, and cannot move anyone's money.
 - **Validators** are accredited organisations. They run a Tendermint-style Byzantine fault tolerant protocol: a block is final once more than two thirds precommit it. A validator that signs two different blocks at the same step loses its role and its stake: the proof is a pair of its own signatures, and anyone can submit it.
 - **Blocks only when there is work.** A block is produced only when there is an operation or a deadline is due; there are no empty blocks on a schedule.
 - **Determinism.** The state is deterministic: integers only, time is block time.
