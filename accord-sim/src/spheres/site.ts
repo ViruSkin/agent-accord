@@ -51,7 +51,7 @@ export interface Site {
   onStop(fn: () => void): void;
 }
 /** Tools of a story: a random choice, a human pause, a line in the log. */
-export interface Tell { r: Rand; pause(min: number, max: number): Promise<unknown>; log(s: string): void }
+export interface Tell { r: Rand; pause(min: number, max: number): Promise<unknown>; log(s: string): void; /** How much longer a group has to gather: a calm world runs on a slow server, where three payments take more than a minute. */ patience?: number }
 export interface Sphere { id: string; /** One story from a wish to the money paid out. */ story(t: Tell): Promise<void> }
 export type StartSphere = (s: Site) => Promise<Sphere>;
 
