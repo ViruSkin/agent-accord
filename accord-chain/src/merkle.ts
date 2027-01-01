@@ -29,7 +29,7 @@ function rootOf(items: Item[], depth: number): Uint8Array {
 const items = (s: State): Item[] => stateLeaves(s).map(leaf => ({ path: keyPath(leaf.k), hash: leafHash(leaf), leaf }));
 
 /** The state fields that are laid out into leaves. A new field without a rule is an error: the root must not miss it. */
-const FIELDS = ['chain', 'audit', 'audits', 'ledger', 'height', 'time', 'last', 'params', 'accreditors', 'accreditations', 'passports', 'revoked', 'buckets',
+const FIELDS = ['chain', 'audit', 'audits', 'ledger', 'height', 'time', 'last', 'params', 'accreditors', 'council', 'decisions', 'accreditations', 'passports', 'revoked', 'buckets',
   'seen', 'balances', 'issuers', 'reserves', 'redemptions', 'escrows', 'stakes', 'equivocations', 'pescrows', 'members', 'enrolled', 'rate', 'uses', 'holdings', 'doc_revoked', 'pool',
   'ticket_trees', 'ticket_leaves', 'ticket_roots', 'ticketed', 'successions', 'key_rotations', 'groups', 'hidden_lines', 'tax', 'ballots', 'circles', 'posted', 'purses', 'motions', 'random', 'turns', 'wills', 'will_notes', 'people', 'persons', 'roll_gone'];
 
@@ -38,7 +38,7 @@ const FIELDS = ['chain', 'audit', 'audits', 'ledger', 'height', 'time', 'last', 
  * depth 1 — the key [kind, a]; depth 2 — [kind, a, b]. value — the leaf's value (for tag lists — true).
  */
 interface Container { path: string[]; kind: string; depth: 1 | 2; array?: true; flag?: true }
-const MAP1: [string, string][] = [['accreditations', 'accreditation'], ['passports', 'passport'], ['revoked', 'revoked'], ['buckets', 'bucket'], ['seen', 'seen'],
+const MAP1: [string, string][] = [['accreditations', 'accreditation'], ['decisions', 'decision'], ['passports', 'passport'], ['revoked', 'revoked'], ['buckets', 'bucket'], ['seen', 'seen'],
   ['redemptions', 'redemption'], ['escrows', 'escrow'], ['stakes', 'stake'], ['equivocations', 'equivocation'], ['pescrows', 'pescrow'], ['audits', 'audit_copy'],
   ['enrolled', 'enrolled'], ['uses', 'use'], ['holdings', 'holding'], ['ticket_trees', 'ticket_tree'], ['ticketed', 'ticketed'], ['successions', 'succession'], ['key_rotations', 'key_rotation'], ['groups', 'group'], ['hidden_lines', 'hidden_line'], ['ballots', 'ballot'], ['circles', 'circle'], ['turns', 'turn'], ['purses', 'purse'], ['motions', 'motion'], ['wills', 'will'], ['will_notes', 'will_note'], ['persons', 'person'], ['roll_gone', 'voter_gone']];
 const MAP2: [string, string][] = [['balances', 'balance'], ['issuers', 'issuer'], ['reserves', 'reserve'], ['rate', 'rate'], ['doc_revoked', 'doc_revoked'], ['ticket_leaves', 'ticket'], ['ticket_roots', 'ticket_root'], ['posted', 'posted']];
@@ -72,7 +72,8 @@ function containerLeaves(s: State, c: Container, a?: string): StateLeaf[] {
 }
 /** Single leaves: always recomputed, there are few of them. last is not part of the root: it is the id of the block that holds the root. */
 const singles = (s: State): StateLeaf[] => [
-  { k: ['config'], v: { chain: s.chain, ledger: s.ledger, params: s.params, accreditors: s.accreditors, audit: s.audit ?? null } as unknown as Json },
+  { k: ['config'], v: { chain: s.chain, ledger: s.ledger, params: s.params, audit: s.audit ?? null } as unknown as Json },
+  { k: ['council'], v: { accreditors: s.accreditors, ...s.council } },
   // the validators too: whoever trusts the present ones learns of the next ones by a proof
   { k: ['head'], v: { height: s.height, time: s.time, validators: validatorsOf(s) } },
   { k: ['random'], v: s.random },

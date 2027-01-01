@@ -13,6 +13,7 @@ import {
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
 import { memberTreeOf, keepMemberTree, savedMembers, MemberTree } from './members.ts';
 import { taxKeyCm, taxSealCm } from './taxseal.ts';
+import { councilError, DECISION_MS, defaultCouncil, MAX_OPEN_DECISIONS, sameDecision, votesOf, type CouncilRules, type CouncilType, type Decision } from './council.ts';
 import { TAX_KINDS, TAX_KIND_RE, appendLeaf, merklePath, GROUP_N, assetField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf, taxCommitment, TAX_ROWS, type TaxRow, voteScope, voteMessage, voteCommit, hiddenVoteMessage, proxyVoteMessage, type PersonInputs, PURSE_MERGE, PURSE_MOVE, purseOwner } from './zk.ts';
 import { isNoteCipher, type NoteCipher } from './notes.ts';
 import { purseAct, purseErrors, purseVoteBytes, MAX_PURSE_VOTES, MAX_OPEN_MOTIONS, type PurseMotion, type PurseMove, type PurseTerms, type PurseRule, type PurseState } from './purse.ts';
@@ -71,6 +72,8 @@ export interface Genesis {
   time: number;
   /** Accreditors: the network trusts them, their operations are not limited. */
   accreditors: Did[];
+  /** How they decide (spec 12 §Council); if absent — more than a half, a change of the council waits for 7 days. */
+  council?: CouncilRules;
   /** Initial accreditations: the first nodes, issuers, verifiers. */
   accreditations: { subject: Did; roles: string[]; until: number }[];
   params: {
@@ -257,7 +260,11 @@ export interface State {
   last: HashId | null;
   params: Genesis['params'];
   accreditors: Did[];
-  accreditations: Record<string, { roles: string[]; until: number; by: Did | null }>;
+  council: CouncilRules;
+  /** Decisions of the council that gather votes or wait to be in force (ADR 0177). */
+  decisions?: Record<string, Decision>;
+  /** by — the accreditors that decided it; null — from genesis. */
+  accreditations: Record<string, { roles: string[]; until: number; by: Did[] | null }>;
   /** The passport bound to an account: the operation limit is counted by it. */
   passports: Record<string, { key: string; issuer: Did; kind: string; limit: Limit; expires: number }>;
   revoked: Record<string, true>;
@@ -313,7 +320,7 @@ export interface State {
    * Handover of an issuer's position to a successor (spec 12 §Issuers' money, ADR 0068): a decision by the network's accreditor,
    * carried out with the successor's consent. Id of the decision operation → decision.
    */
-  successions?: Record<string, { issuer: Did; successor: Did; currency: string; amount: number; by: Did; at: number; done_at: number | null }>;
+  successions?: Record<string, { issuer: Did; successor: Did; currency: string; amount: number; by: Did[]; at: number; done_at: number | null }>;
   /** Passports enrolled in the list (one passport — one leaf): the leaf number and the passport's expiry. */
   enrolled: Record<string, { index: number; expires: number; /** the person on the roll */ person?: string }>;
   /** The roll of people (ADR 0163): a tree of leaves H(H(secret), 0), one for a person however many passports they have. n grows with every change. */
@@ -350,6 +357,8 @@ export type ChainEvent =
   | { kind: 'account'; to: Did[] }
   | { kind: 'escrow'; id: HashId; change: EscrowChange; to: Did[] }
   | { kind: 'redemption'; id: string; state: 'pending' | 'paid'; to: Did[] }
+  /** A decision of the council — to everyone: who has voted, when it is in force (ADR 0177). */
+  | { kind: 'council'; id: string; type: CouncilType; state: 'open' | 'waiting' | 'done' | 'rejected'; votes: Did[]; at: number | null; to: Did[]; all: true }
   | { kind: 'succession'; id: string; state: 'proposed' | 'done'; to: Did[] }
   | { kind: 'stake'; id: string; state: Stake['state']; to: Did[] }
   /** New notes and nullifiers — to all subscribers: a wallet recognizes its own notes. */
@@ -374,9 +383,11 @@ export class TxError extends Error { constructor(readonly code: string, msg: str
 const fail = (code: string, msg: string): never => { throw new TxError(code, msg); };
 
 export function genesisState(g: Genesis): State {
+  const council = g.council ?? defaultCouncil(g.accreditors.length), wrong = councilError({ accreditors: g.accreditors, ...council });
+  if (wrong) throw new Error(`genesis: ${wrong}`);
   const accreditations: State['accreditations'] = {};
   for (const a of g.accreditations) accreditations[a.subject] = { roles: [...a.roles].sort(), until: a.until, by: null };
-  return { chain: g.chain, audit: g.audit ?? null, audits: {}, ledger: g.ledger, height: 0, time: g.time, last: null, random: genesisRandom(g.chain), params: g.params, accreditors: [...g.accreditors],
+  return { chain: g.chain, audit: g.audit ?? null, audits: {}, ledger: g.ledger, height: 0, time: g.time, last: null, random: genesisRandom(g.chain), params: g.params, accreditors: [...g.accreditors], council: { k: council.k, wait_ms: council.wait_ms },
     accreditations, passports: {}, revoked: {}, buckets: {}, seen: {}, balances: {}, issuers: {}, reserves: {}, redemptions: {}, escrows: {}, stakes: {}, equivocations: {}, pescrows: {},
     members: { leaves: [], root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: 0 } }, enrolled: {}, rate: {}, uses: {},
     pool: { size: 0, frontier: ZEROS.slice(0, DEPTH).map(hex), root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: true }, nullifiers: {}, supply: {} } };
@@ -636,6 +647,7 @@ export class Machine {
     }
     for (const e of Object.values(this.s.escrows)) if (e.state === 'locked') this.evaluate(e);
     this.decideGroups();
+    this.councilDeadlines();
     // a motion that has not gathered enough by its deadline is rejected
     for (const [id, m] of Object.entries(this.s.motions ?? {})) if (m.state === 'open' && m.close_at <= this.time) { m.state = 'rejected'; this.tellMotion(id, m); }
     // nobody has objected to the record of the death in time
@@ -764,6 +776,93 @@ export class Machine {
     this.tellBallot(id, bl, 'closed');
   }
 
+  // ---------- the council of accreditors (spec 12 §Council, ADR 0177) ----------
+  /** The first vote opens a decision, the same decision from another accreditor is a vote for it. */
+  private propose(tx: Tx, type: CouncilType, id: HashId) {
+    const from = tx.from, all = (this.s.decisions ?? {});
+    if (!this.s.accreditors.includes(from)) fail('forbidden', 'only the network\'s accreditors decide this');
+    const open = Object.entries(all).find(([, d]) => sameDecision(d, type, tx.body));
+    if (open) return this.addVote(open[0], from);
+    this.execute(type, tx.body, [from], id, true);
+    if (Object.values(all).filter(d => d.votes[0] === from).length >= MAX_OPEN_DECISIONS) fail('conflict', 'too many open decisions of this accreditor');
+    (this.s.decisions ??= {})[id] = { type, body: tx.body, votes: [], opened_at: this.time, until: this.time + DECISION_MS, at: null };
+    this.addVote(id, from);
+  }
+  private voteDecision(tx: Tx) {
+    const id = (tx.body as { decision?: unknown } | null)?.decision, d = typeof id === 'string' ? this.s.decisions?.[id] : undefined;
+    if (!this.s.accreditors.includes(tx.from)) fail('forbidden', 'only the network\'s accreditors vote');
+    if (!d) fail('not_found', 'no such open decision');
+    if (tx.type === 'council.vote') return this.addVote(id as string, tx.from);
+    if (!d!.votes.includes(tx.from)) fail('conflict', 'this accreditor has not voted for it');
+    d!.votes = d!.votes.filter(v => v !== tx.from);
+    // whoever has got their stolen key back stops what was decided with it
+    if (!d!.votes.length || (d!.at !== null && votesOf(d!, this.s.accreditors) < this.s.council.k)) this.endDecision(id as string, 'rejected');
+    else this.tellDecision(id as string, d!, d!.at === null ? 'open' : 'waiting');
+  }
+  private addVote(id: string, from: Did) {
+    const d = this.s.decisions![id]!;
+    if (d.votes.includes(from)) fail('conflict', 'this accreditor has already voted for it');
+    d.votes = [...d.votes, from];
+    if (d.at !== null) return this.tellDecision(id, d, 'waiting');
+    if (votesOf(d, this.s.accreditors) < this.s.council.k) return this.tellDecision(id, d, 'open');
+    if (d.type === 'council.change') { d.at = this.time + this.s.council.wait_ms; if (d.at > this.time) return this.tellDecision(id, d, 'waiting'); }
+    this.enforce(id, d);
+  }
+  private enforce(id: string, d: Decision) {
+    this.execute(d.type, d.body, d.votes.filter(v => this.s.accreditors.includes(v)).sort(), id as HashId);
+    this.endDecision(id, 'done');
+  }
+  private endDecision(id: string, state: 'done' | 'rejected') {
+    const d = this.s.decisions![id]!;
+    delete this.s.decisions![id];
+    this.tellDecision(id, d, state);
+  }
+  private tellDecision(id: string, d: Decision, state: 'open' | 'waiting' | 'done' | 'rejected') {
+    this.emit({ kind: 'council', id, type: d.type, state, votes: [...d.votes], at: d.at, to: [...this.s.accreditors], all: true });
+  }
+  /** Beginning of a block: a change of the council whose wait is over is in force if it still has the votes; what has not gathered them in time is dropped. */
+  private councilDeadlines() {
+    // in the order of their time: two changes of the council may be due in one block
+    const due = Object.entries(this.s.decisions ?? {}).filter(([, d]) => (d.at ?? d.until) <= this.time).sort(([i, a], [j, b]) => (a.at ?? a.until) - (b.at ?? b.until) || (i < j ? -1 : 1));
+    for (const [id, d] of due) {
+      if (d.at !== null && votesOf(d, this.s.accreditors) >= this.s.council.k) this.enforce(id, d); else this.endDecision(id, 'rejected');
+    }
+  }
+  /** What the council has decided. dry — only check that it is possible. */
+  private execute(type: CouncilType, body: Json, by: Did[], id: HashId, dry = false) {
+    const b = (body ?? {}) as Record<string, unknown>;
+    switch (type) {
+      case 'accredit': {
+        if (!isDid(b.subject) || !Array.isArray(b.roles) || !b.roles.every(r => typeof r === 'string') || !Number.isSafeInteger(b.until)) fail('bad_request', '{ subject, roles, until }');
+        if (!dry) this.s.accreditations[b.subject as string] = { roles: [...new Set(b.roles as string[])].sort(), until: b.until as number, by };
+        return;
+      }
+      case 'unaccredit': {
+        if (!isDid(b.subject) || !this.s.accreditations[b.subject as string]) fail('not_found', 'no such accreditation');
+        if (!dry) delete this.s.accreditations[b.subject as string];
+        return;
+      }
+      case 'council.change': {
+        const wrong = Object.keys(b).some(k => !['accreditors', 'k', 'wait_ms'].includes(k)) ? '{ accreditors, k, wait_ms }' : councilError(b);
+        if (wrong) fail('bad_request', wrong);
+        if (!dry) { this.s.accreditors = [...b.accreditors as Did[]]; this.s.council = { k: b.k as number, wait_ms: b.wait_ms as number }; }
+        return;
+      }
+      case 'issuer.succession': {
+        // The council decides: an issuer's obligations (part of its position) pass to a successor together with the reserve.
+        const c = cur(b.currency), amount = posInt(b.amount, 'amount');
+        if (!isDid(b.issuer) || !isDid(b.successor) || b.issuer === b.successor) fail('bad_request', '{ issuer, successor, currency, amount }: two different issuers');
+        if (!issuesAsset(this.s, b.successor as string, c, this.time)) fail('bad_request', 'successor: an accredited issuer of this asset');
+        const p = this.s.issuers[c]?.[b.issuer as string];
+        if (!p || p.position < amount) fail('conflict', 'the issuer has no such position');
+        if (dry) return;
+        (this.s.successions ??= {})[id] = { issuer: b.issuer as Did, successor: b.successor as Did, currency: c, amount, by, at: this.time, done_at: null };
+        this.emit({ kind: 'succession', id, state: 'proposed', to: [b.issuer as Did, b.successor as Did] });
+        return;
+      }
+    }
+  }
+
   private handle(tx: Tx, id: HashId) {
     const b = (tx.body ?? {}) as Record<string, unknown>;
     const from = tx.from;
@@ -771,18 +870,8 @@ export class Machine {
       // announce a key rotation to the network (spec 12 §Key rotation): the network learned of the rotation itself from this operation's signature
       case 'keys.rotate': return;
       // ----- accreditation -----
-      case 'accredit': {
-        if (!this.s.accreditors.includes(from)) fail('forbidden', 'only the network\'s accreditor can accredit');
-        if (!isDid(b.subject) || !Array.isArray(b.roles) || !b.roles.every(r => typeof r === 'string') || !Number.isSafeInteger(b.until)) fail('bad_request', '{ subject, roles, until }');
-        this.s.accreditations[b.subject as string] = { roles: [...new Set(b.roles as string[])].sort(), until: b.until as number, by: from };
-        return;
-      }
-      case 'unaccredit': {
-        if (!this.s.accreditors.includes(from)) fail('forbidden', 'only the network\'s accreditor can remove an accreditation');
-        if (!isDid(b.subject) || !this.s.accreditations[b.subject as string]) fail('not_found', 'no such accreditation');
-        delete this.s.accreditations[b.subject as string];
-        return;
-      }
+      case 'accredit': case 'unaccredit': case 'issuer.succession': case 'council.change': return this.propose(tx, tx.type, id);
+      case 'council.vote': case 'council.withdraw': return this.voteDecision(tx);
       // ----- use of a holder document (ADR 0014) -----
       case 'document.use': {
         // the tag of the n-th use; after — the previous one's tag and the interval: use in order and not before the time
@@ -1022,18 +1111,6 @@ export class Machine {
         if (!me || me.position + amount > 0) fail('conflict', 'the receiver has no such claim');
         if (!other || other.position - amount < 0) fail('conflict', 'the payer has no such position');
         me!.position += amount; other!.position -= amount;
-        return;
-      }
-      case 'issuer.succession': {
-        // The network's accreditor decides: an issuer's obligations (part of its position) pass to a successor together with the reserve.
-        if (!this.s.accreditors.includes(from)) fail('forbidden', 'a successor is appointed by the network\'s accreditor');
-        const c = cur(b.currency), amount = posInt(b.amount, 'amount');
-        if (!isDid(b.issuer) || !isDid(b.successor) || b.issuer === b.successor) fail('bad_request', '{ issuer, successor, currency, amount }: two different issuers');
-        if (!issuesAsset(this.s, b.successor as string, c, this.time)) fail('bad_request', 'successor: an accredited issuer of this asset');
-        const p = this.s.issuers[c]?.[b.issuer as string];
-        if (!p || p.position < amount) fail('conflict', 'the issuer has no such position');
-        (this.s.successions ??= {})[id] = { issuer: b.issuer as Did, successor: b.successor as Did, currency: c, amount, by: from, at: this.time, done_at: null };
-        this.emit({ kind: 'succession', id, state: 'proposed', to: [b.issuer as Did, b.successor as Did] });
         return;
       }
       case 'issuer.assume': {
@@ -2350,6 +2427,7 @@ export function nextDeadline(s: State): number | null {
   // a ballot is closed by a one-shot trigger at the deadline (ADR 0100)
   for (const b of Object.values(s.ballots ?? {})) if (!b.closed) { consider(b.close_at); if (b.hidden?.reveal_until) consider(b.hidden.reveal_until); }
   for (const m of Object.values(s.motions ?? {})) if (m.state === 'open') consider(m.close_at);
+  for (const d of Object.values(s.decisions ?? {})) consider(d.at ?? d.until);
   for (const w of Object.values(s.wills ?? {})) if (w.state === 'due') consider(w.at!);
   for (const st of Object.values(s.stakes)) if (st.state === 'locked') { if (st.accused) { consider(st.accused.answer_until); consider(st.accused.decide_until); } if (st.leaving !== undefined) consider(st.leaving); }
   for (const e of Object.values(s.escrows)) {

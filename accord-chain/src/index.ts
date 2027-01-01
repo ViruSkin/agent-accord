@@ -1,5 +1,6 @@
 export * from './tx.ts';
 export * from './state.ts';
+export * from './council.ts';
 export * from './block.ts';
 export * from './consensus.ts';
 export * from './node.ts';

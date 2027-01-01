@@ -7,11 +7,12 @@ export const TX_SIG_DOMAIN = 'accord/tx/v0\n';
 /** Operation types. None of them has a fee. */
 export type TxType =
   | 'keys.rotate'                                     // announce a rotation of one's keys to the network (signed with the new set)
-  | 'accredit' | 'unaccredit'                         // accreditor: roles of organizations (node, issuer, verifier…)
+  | 'accredit' | 'unaccredit'                         // the council of accreditors: roles of organizations (node, issuer, verifier…)
+  | 'council.change' | 'council.vote' | 'council.withdraw'   // who is in the council and how many votes it needs; a vote for an open decision, a vote taken back (ADR 0177)
   | 'passport.bind' | 'passport.revoke' | 'passport.enroll'               // the holder binds a passport; the verifier revokes it
   | 'reserve.attest'                                  // a verifier attests an issuer's reserve
   | 'issue' | 'redeem' | 'redeem.paid' | 'clearing.settle'
-  | 'issuer.succession' | 'issuer.assume'             // the accreditor appoints an issuer's successor; the successor assumes the position (ADR 0068)
+  | 'issuer.succession' | 'issuer.assume'             // the council appoints an issuer's successor; the successor assumes the position (ADR 0068)
   | 'transfer'
   | 'document.use'                                    // use of a holder document by tag (ADR 0014)
   | 'document.register' | 'document.transfer'         // transferable document: issue and transfer (ADR 0016)

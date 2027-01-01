@@ -74,10 +74,22 @@ try {
     console.log('issued to an open account');
   } else if (cmd === 'accredit') {
     // the network's accreditor recognizes a participant in a role: for example, a verifier — then the passports it issues give an operation limit
-    const c = await ChainClient.connect(firstNode(), loadKeyFile(join(dir, 'accreditor.json')), genesisOf().chain);
-    await c.must('accredit', { subject: need('subject'), roles: need('roles').split(','), until: Date.now() + YEAR });
+    const c = await ChainClient.connect(firstNode(), loadKeyFile(opt('keys', join(dir, 'accreditor.json'))!), genesisOf().chain);
+    // the others vote for the same words, so the term is rounded: two accreditors rarely type the command in the same millisecond
+    await c.must('accredit', { subject: need('subject'), roles: need('roles').split(','), until: Number(opt('until', String(Math.ceil((Date.now() + YEAR) / 86_400_000) * 86_400_000))) });
     c.close();
-    console.log('accredited on the network');
+    const { k } = await (await fetch(new URL('/council', firstNode()))).json() as { k: number };
+    console.log(k > 1 ? `voted; the decision needs ${k} votes — see: council` : 'accredited on the network');
+  } else if (cmd === 'council') {
+    // who is in the council, how many votes a decision needs, what is being decided
+    console.log(JSON.stringify(await (await fetch(new URL('/council', firstNode()))).json(), null, 2));
+  } else if (cmd === 'council-vote' || cmd === 'council-withdraw' || cmd === 'council-change' || cmd === 'unaccredit') {
+    const c = await ChainClient.connect(firstNode(), loadKeyFile(opt('keys', join(dir, 'accreditor.json'))!), genesisOf().chain);
+    if (cmd === 'council-change') await c.must('council.change', { accreditors: need('accreditors').split(','), k: Number(need('k')), wait_ms: Math.round(Number(opt('wait-days', '7')) * 86_400_000) });
+    else if (cmd === 'unaccredit') await c.must('unaccredit', { subject: need('subject') });
+    else await c.must(cmd === 'council-vote' ? 'council.vote' : 'council.withdraw', { decision: need('decision') });
+    c.close();
+    console.log('accepted by the network — see: council');
   } else {
     console.log(`commands:
   init [--dir data --nodes 4 --base-port 7700 --chain accord-local]   keys of the nodes, the network's accreditor, the issuer and the reserve verifier; genesis
@@ -87,7 +99,11 @@ try {
   address --keys <participant key file>                        a participant's shielded address with the public key set (JSON)
   mint --dir data --to '<address JSON>' --amount N [--currency RUB]   issue to a shielded wallet
   issue --dir data --to <did> --amount N [--currency RUB]      issue to an open account
-  accredit --dir data --subject <did> --roles verifier,…       the network's accreditor recognizes a participant in roles`);
+  accredit --dir data --subject <did> --roles verifier,… [--until ms] [--keys file]   an accreditor votes to recognize a participant in roles
+  unaccredit --dir data --subject <did> [--keys file]          an accreditor votes to remove the roles
+  council --dir data                                           the accreditors, how many votes a decision needs, open decisions (JSON)
+  council-vote | council-withdraw --dir data --decision <id> [--keys file]   vote for an open decision, take the vote back
+  council-change --dir data --accreditors <did>,… --k N [--wait-days 7] [--keys file]   vote for another council`);
   }
 } catch (e) {
   console.error('error:', (e as Error).message);
