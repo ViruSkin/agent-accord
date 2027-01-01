@@ -7,7 +7,7 @@ StartLimitIntervalSec=0
 
 [Service]
 WorkingDirectory=%h/app/accord-sim
-ExecStart=%h/.bun/bin/bun src/run.ts --public-port 7960 --visit-port 7951 --calm 12 --duration 21600
+ExecStart=%h/.bun/bin/bun src/run.ts --public-port 7960 --visit-port 7951 --calm 24 --duration 21600
 Restart=always
 RestartSec=5
 # gives way to everything else on the server; a hard limit would stop the whole process, answers included, whenever proofs have used it up
