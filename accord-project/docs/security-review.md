@@ -155,8 +155,8 @@ Common to all:
 | Core libraries | `@noble/curves`, `@noble/hashes`, `@noble/post-quantum` 0.7.1, `canonicalize` |
 | Network libraries | `@aztec/bb.js` 5.3.0, `@noir-lang/noir_js` and `noir_wasm` 1.0.0 |
 
-The common proof parameters (about 50 MB) are downloaded on first run into `accord-chain/crs/`. To check: where they come
-from and whether their integrity is verified.
+The common proof parameters are in `accord-chain/srs/` (ADR 0178): the first 2¹⁷ points of the Aztec Ignition ceremony and its τ·G₂. Their SHA-256 is checked at every start; `bun run check-srs` in `accord-chain` checks by
+pairings that they are the powers of one secret. To check: that τ·G₂ is the one published by the ceremony.
 
 ## How to run
 ```
