@@ -1,6 +1,8 @@
 # Specification changes
 
 ## [Unreleased]
+- **Breaking:** the council of accreditors (spec 12 §Council, ADR 0177): decisions by `k` votes, `council.change`, `council.vote`, `council.withdraw`, `council` in the genesis, leaves `council` and `decision`; `accreditors` is no longer in
+  the leaf `config`, `by` of an accreditation is a list.
 - **Breaking:** every tree of the network has depth 48 instead of 20 (spec 12, ADR 0176): the circuits and the roots are different. `chain.json`, `chain-run.json`, `audit-copies.json` are regenerated.
 - What a second implementation had to guess (ADR 0175) is written down: the derivation of keys and of the one-time key (01), the additional data of sealing (04), the bodies of `verifier.apply` (09), keys from the
   card (10), the contents and context of an audit copy (11), Poseidon2 and the proof format, the opening of a line, the state of a deal, events of `/watch`, the answer to `/tx` (12), the exact form of pickup (`commerce/v1`).
