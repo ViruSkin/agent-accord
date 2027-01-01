@@ -6,7 +6,7 @@
 // Diffie–Hellman on the embedded curve. The note's randomness and the mask of the amount come from what is sealed, so the treasury always finds its note.
 use std::embedded_curve_ops::{EmbeddedCurvePoint, EmbeddedCurveScalar, fixed_base_scalar_mul, multi_scalar_mul};
 
-global D: u32 = 20;
+global D: u32 = 48;
 global TAG_NOTE: Field = 1;
 global TAG_NF: Field = 2;
 global TAG_NODE: Field = 3;

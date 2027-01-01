@@ -2,7 +2,7 @@ import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { generateKeyPair, signFact, signMeeting, hashId, type KeyPair, type Json } from 'accord-core';
 import { ChainNode, ChainClient, Wallet, commitAmount, stateHash, shutdownZk, type Peer, type PlanPublic, type LineOpening } from '../src/index.ts';
-import { world, passport } from './helpers.ts';
+import { caughtUp, world, passport } from './helpers.ts';
 
 const dir = new URL('../.test-data/pescrow/', import.meta.url).pathname;
 rmSync(dir, { recursive: true, force: true });
@@ -48,6 +48,8 @@ describe('shielded escrow: claimed by whoever is entitled', () => {
     const d = await deal();
     const lock = await A.w.lockEscrow(d.kb, { escrow: d.id, plan: plan(1500), keys: d.keys, currency: 'THB', lines: [{ cap: 1_500_00, to: S.w.address }, { cap: 80_00, to: C.w.address }] });
     expect(lock.ok).toBe(true);
+    await A.w.waitBalance('THB', 420_00);
+    await caughtUp(nodes[0]!, nodes);
     expect(A.w.balance('THB')).toBe(420_00);
     // the recipients check that the money really is locked for them
     const [os, oc] = lock.openings as [LineOpening, LineOpening];
@@ -55,6 +57,7 @@ describe('shielded escrow: claimed by whoever is entitled', () => {
     expect(Wallet.checkOpening(oc, lineCm(d.id, 1))).toBe(true);
     expect(Wallet.checkOpening({ ...os, cap: 1_600_00 }, lineCm(d.id, 0))).toBe(false);
     // on the network: neither amounts nor people's dids
+    await caughtUp(nodes[2]!, nodes);
     const e = nodes[2]!.state.pescrows[d.id]!;
     const text = JSON.stringify(e);
     for (const x of [alice.did, shop.did, courier.did]) expect(text.includes(x)).toBe(false);
@@ -82,6 +85,7 @@ describe('shielded escrow: claimed by whoever is entitled', () => {
     expect(S.w.balance('THB')).toBe(1_420_00);
     expect(C.w.balance('THB')).toBe(80_00);
     expect(A.w.balance('THB')).toBe(500_00);       // 420 of change + 80 of the weight difference
+    await caughtUp(nodes[1]!, nodes);
     expect(nodes[1]!.state.pescrows[d.id]!.state).toBe('closed');
   }, 120_000);
 
@@ -97,7 +101,7 @@ describe('shielded escrow: claimed by whoever is entitled', () => {
     for (const op of lock.openings) expect((await A.w.claimLine(d.kb, { opening: op, line: op.index, mode: 1 })).ok).toBe(true);
     await A.w.waitBalance('THB', 500_00);
     expect(A.w.balance('THB')).toBe(500_00);
-    await Promise.all(nodes.map(n => new Promise<void>(r => { if (n.height >= nodes[0]!.height) r(); else n.onBlock(() => { if (n.height >= nodes[0]!.height) r(); }); })));
+    await Promise.all(nodes.map(n => caughtUp(n, nodes)));
     expect(new Set(nodes.map(n => stateHash(n.state))).size).toBe(1);
   }, 120_000);
 
@@ -142,6 +146,7 @@ describe('shielded escrow: claimed by whoever is entitled', () => {
     const released = new Promise<void>(r => { let n = 0; cb.on(e => { if (e.kind === 'pescrow' && ['released', 'refundable'].includes((e.change as { kind: string }).kind) && ++n === 6) r(); }); });
     await ca.must('shield.escrow.fact', { fact: signFact(ka, { agreement: id as never, role: 'arbiter', event: 'ruling', data: { seller: zero.cm, carrier: full.cm, indemnity: none.cm, forfeit: ['seller'] } }) as never });
     await released;
+    await caughtUp(nodes[0]!, nodes);
     const e = nodes[0]!.state.pescrows[id]!;
     expect(e.lines.map(l => l.state)).toEqual(['released', 'released', 'released', 'released', 'released', 'refundable']);
     expect(JSON.stringify(e).includes('8000')).toBe(false);
@@ -167,6 +172,7 @@ describe('shielded escrow: claimed by whoever is entitled', () => {
     expect(C.w.balance('THB') - before.c).toBe(80_00);
     expect(R.w.balance('THB') - before.r).toBe(100_00);
     expect(N.w.balance('THB') - before.n).toBe(30_00);
+    await caughtUp(nodes[3]!, nodes);
     expect(nodes[3]!.state.pescrows[id]!.state).toBe('closed');
   }, 240_000);
 });
@@ -186,10 +192,12 @@ describe('meeting proof (ADR 0012)', () => {
     expect((await ccar.send('shield.escrow.fact', { fact: fact({ cosign: signMeeting(kcar, { role: 'passenger', escrow: id }) as unknown as Json }) })).ok).toBe(false);
     // a token from another deal — not accepted either
     expect((await ccar.send('shield.escrow.fact', { fact: fact({ cosign: signMeeting(kp, { role: 'passenger', escrow: hashId({ other: 1 }) }) as unknown as Json }) })).ok).toBe(false);
+    await caughtUp(nodes[0]!, nodes);
     expect(nodes[0]!.state.pescrows[id]!.done[0]).toBeUndefined();
     const released = when(ccar, 'released');
     expect((await ccar.send('shield.escrow.fact', { fact: fact({ cosign: signMeeting(kp, { role: 'passenger', escrow: id }) as unknown as Json }) })).ok).toBe(true);
     await released;
+    await caughtUp(nodes[0]!, nodes);
     expect(nodes[0]!.state.pescrows[id]!.done[0]).toBe('released');
   }, 60_000);
 });

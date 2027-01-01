@@ -7,7 +7,7 @@
 // The network sees the line hashes, but neither the amounts nor the recipients.
 // cond — the hidden deposit condition (ADR 0087): a hash (minimum amount, currency, salt). If non-zero, the proof
 // shows that the lines are in this currency and their sum is not below this amount; the network sees only the hash.
-global D: u32 = 20;
+global D: u32 = 48;
 global TAG_NOTE: Field = 1;
 global TAG_NF: Field = 2;
 global TAG_NODE: Field = 3;

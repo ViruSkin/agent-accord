@@ -6,7 +6,7 @@
 // - if money enters or leaves the pool (pub_in, pub_out), the currency is open: pub_asset.
 // A note with amount 0 is a dummy: its path in the tree is not checked.
 
-global D: u32 = 20;
+global D: u32 = 48;
 global TAG_NOTE: Field = 1;
 global TAG_NF: Field = 2;
 global TAG_NODE: Field = 3;

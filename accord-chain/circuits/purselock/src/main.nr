@@ -4,7 +4,7 @@
 // a refund never lands in a member's own wallet.
 // The change does not depend on the one who spends: rho is fixed by the notes spent, the amount is published masked with the common secret (seen).
 // limit — the hidden limit of the rule used: a hash (the most, currency, salt), or zero — no limit.
-global D: u32 = 20;
+global D: u32 = 48;
 global TAG_NOTE: Field = 1;
 global TAG_NF: Field = 2;
 global TAG_NODE: Field = 3;

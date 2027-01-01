@@ -17,12 +17,13 @@ accredited organizations; a block is final at the moment it is decided.
 - **Validator** — an organization accredited on the network with the `validator` role.
 
 ## Genesis
-`{ v: 0, chain, ledger, time, accreditors, accreditations, params, audit? }`
+`{ v: 0, chain, ledger, time, accreditors, council?, accreditations, params, audit? }`
 - `chain` — the network's name, included in every signature of a transaction, vote and proposal. It is **bound to the genesis**:
   `name.h`, where `h` is the first 32 hexadecimal digits of the SHA-256 of JCS(genesis with `chain` = `name`). A node MUST NOT start
   with a genesis whose name is not bound, and a client that knows the network's name checks a genesis taken from any node.
 - `ledger` — the did by which agreements name the network in the payment plan (`plan.ledger`, section 05).
-- `accreditors` — the network's accreditors: only they change accreditations; their transactions are not limited.
+- `accreditors` — the network's first accreditors: only they change accreditations, by votes (§Council); their transactions are not limited.
+- `council` — `{ k, wait_ms }` (§Council). If absent: `k = ⌊n/2⌋ + 1`, `wait_ms` = 7 days.
 - `accreditations` — `[{ subject, roles, until }]`: the first validators, issuers, verifiers.
 - `params` — `{ tx_ttl_ms, max_drift_ms, limits: { none, person, organization } }`, where a limit is `{ burst, per_min }`.
   Default v0 values: `tx_ttl_ms` 600 000, `max_drift_ms` 2 000, limits `none` 2/2, `person` 10/10,
@@ -57,7 +58,9 @@ code — is part of executing the block.
 | Transaction | Who | What |
 |---|---|---|
 | `keys.rotate` `{}` | anyone | announce a rotation of one's keys to the network (signed with the new set, §Key rotation) |
-| `accredit` `{ subject, roles, until }`, `unaccredit` `{ subject }` | the network's accreditor | roles of organizations |
+| `accredit` `{ subject, roles, until }`, `unaccredit` `{ subject }` | the council | roles of organizations (§Council) |
+| `council.change` `{ accreditors, k, wait_ms }` | the council | another council (§Council) |
+| `council.vote` `{ decision }`, `council.withdraw` `{ decision }` | an accreditor | a vote for an open decision, a vote taken back (§Council) |
 | `passport.bind` `{ credential, disclosures }` | holder | bind a passport to an account (limit) |
 | `passport.enroll` `{ credential, disclosures, secret_hash }` | holder | enroll a passport in the anonymous limit list |
 | `passport.revoke` `{ id }` | verifier | revoke a passport it issued |
@@ -66,7 +69,7 @@ code — is part of executing the block.
 | `redeem` `{ currency, amount, issuer }` | anyone | redemption at any issuer of this currency |
 | `redeem.paid` `{ id }` | issuer | the payment for a redemption has been made |
 | `clearing.settle` `{ currency, amount, payer }` | receiving issuer | clearing between issuers is settled |
-| `issuer.succession` `{ issuer, successor, currency, amount }` | the network's accreditor | decision: an issuer's position passes to a successor |
+| `issuer.succession` `{ issuer, successor, currency, amount }` | the council | decision: an issuer's position passes to a successor |
 | `issuer.assume` `{ id }` | successor | the position is transferred, the reserve covers it |
 | `transfer` `{ currency, amount, to }` | anyone | transfer |
 | `stake.lock` `{ currency, amount, beneficiary, purpose, terms? }` (`purpose` — a string of up to 64 characters), `stake.resolve` `{ id, action }` | owner / beneficiary | stake |
@@ -154,9 +157,9 @@ The Tendermint algorithm ("The latest gossip on BFT consensus", 2018) with equal
 ## Equivocation
 **Equivocation** is two signed votes by one validator with the same `chain`, `kind`, `height`, `round` and different
 `block` (`null` is also a value). This is the only way to get two decisions at one height, so it is punished.
-- **The validator's stake** is a `stake.lock` with `purpose: "validator"`; the beneficiary MUST be the network's accreditor
-  (otherwise seizure would return the money to the validator itself: `bad_request`). The network's accreditor SHOULD
-  accredit a validator only with such a stake; this is the accreditor's own rule, and the network does not enforce it.
+- **The validator's stake** is a `stake.lock` with `purpose: "validator"`; the beneficiary MUST be one of the network's accreditors
+  (otherwise seizure would return the money to the validator itself: `bad_request`). The council SHOULD
+  accredit a validator only with such a stake; this is the council's own rule, and the network does not enforce it.
 - **The proof** is submitted by anyone with the `validator.equivocation` transaction. The network checks both votes itself
   (signatures, one network, one step, different blocks); a vote by a key set whose rotation declared a leak is not a proof, since
   a thief can make it: `bad_request` if it is not a proof; `conflict` if this
@@ -167,6 +170,23 @@ The Tendermint algorithm ("The latest gossip on BFT consensus", 2018) with equal
 - **Who notices.** A node that receives from a validator a second vote at the same step for a different block MUST send
   `validator.equivocation` at once (on the event, not on a timer); the first vote is the one counted.
 - There is no reward for the reporter in v0.
+
+## Council
+The accreditors of the network decide together (ADR 0177): who has which role (`accredit`, `unaccredit`), who takes over the position of a departed issuer (`issuer.succession`), who is in the council (`council.change`).
+- **A decision needs `k` votes of the present accreditors.** The first such transaction opens a decision with its sender's vote; its id is the id of the transaction. Another accreditor votes with `council.vote` or by sending
+  a transaction of the same type with the same body (compared as JCS). A second vote of the same accreditor — `conflict`. With `k = 1` the decision is carried out at once, nothing is opened.
+- The network MUST refuse the first vote if the decision could not be carried out now, and checks it again at the last one: if it fails then, that vote is not counted.
+- **Carried out** in the block of the `k`-th vote. Only `council.change` waits: it is in force at the beginning of the first block with time ≥ the time of the `k`-th vote + `wait_ms` (of the present council), if at that
+  moment it still has `k` votes of the present accreditors; otherwise it is rejected.
+- **A vote can be taken back** with `council.withdraw` while the decision is open or waiting. A waiting decision left with fewer than `k` votes, and any decision left with none, is rejected. So an owner whose key was stolen
+  rotates it (section 01: the thief of the working keys cannot), takes back the votes given with it, and the council stays as it was.
+- A vote of an accreditor that is no longer in the council does not count. A decision that has not gathered its votes within 14 days is rejected. One accreditor MUST NOT have more than 100 open decisions (`conflict`).
+- **What a council can be:** from 1 to 32 different accreditors, `k` more than a half of them, and with three or more at least one fewer than all: otherwise one lost key would stop the council for good. `wait_ms` — from 0 to
+  90 days. A genesis with another council is not valid.
+- A network for more than a demonstration SHOULD have at least three accreditors that do not depend on each other, and `wait_ms` of at least 7 days. If more keys are lost than the council can do without, the network has no way
+  out of it by itself: the remedy is a new genesis.
+- The speed of a revocation does not depend on the council: everyone who trusts an accreditor follows its journal (section 09) and stops accepting what it has revoked at once, on its word alone.
+- The event `council { id, type, state: "open" | "waiting" | "done" | "rejected", votes, at }` goes to everyone: a change of the council is seen before it is in force. `GET /council` → `{ accreditors, k, wait_ms, decisions }`.
 
 ## Transaction limit
 Each transaction spends one unit of the sender's allowance of transactions. The allowance is `burst` and refills evenly at
@@ -226,7 +246,7 @@ Each transaction spends one unit of the sender's allowance of transactions. The 
   shielded wallet holds only the currency code. An issuer tag in the note would link transfers and split money into grades.
 - **Issuer successor (ADR 0068).** An issuer leaves (by itself, through revocation of accreditation, in bankruptcy), but its
   money stays in circulation. Its position is an obligation, and together with the reserve it passes to a successor:
-  - `issuer.succession { issuer, successor, currency, amount }` — a decision by the network's accreditor; `successor` is an
+  - `issuer.succession { issuer, successor, currency, amount }` — a decision by the council; `successor` is an
     accredited issuer, and the position of `issuer` is at least `amount`;
   - `issuer.assume { id }` — the successor confirms that it has received the reserve outside the network. The network moves
     `amount` from the departed issuer's position to the successor's position if the successor's valid reserve covers the new
@@ -392,7 +412,7 @@ from the seed `SHA-256(seed ‖ "accord/shielded/view/v0")` as in section 01 §K
 otherwise its absence would tell something. A payer without `view` (a seat, an opening of a line) encrypts for the did, and a wallet MUST try both.
 The blind of a line one puts in SHOULD be `H([nk, escrow, payout, k], BLIND)`, `k` — the place of the line in the transaction (4 — the remainder of a line move): the heirs recognize a refund by it.
 
-**The note tree** has depth 20 (up to 2²⁰ notes). An empty leaf is 0, `Z₀ = 0`, `Zᵢ₊₁ = H([Zᵢ, Zᵢ], NODE)`. The network stores
+**The note tree** has depth 48 (up to 2⁴⁸ notes, ADR 0176), like every other tree of the network in this section. Numbers of leaves do not fit into 32 bits. An empty leaf is 0, `Z₀ = 0`, `Zᵢ₊₁ = H([Zᵢ, Zᵢ], NODE)`. The network stores
 only the frontier of the tree and appends leaves in order. A proof MUST refer to a root that the tree has had at some
 point (the network remembers all roots).
 
@@ -797,8 +817,8 @@ A per-passport limit without the sender's name (following the RLN scheme).
 - **Valid roots** are the current one and those that were current in this minute or the previous one (each has the minute when
   it was last current). The network forgets older ones at the beginning of a block: a proof older than the previous minute
   would not pass anyway, and the set of roots does not grow with the number of participants.
-- **The list is a Merkle tree of depth 20 with stored nodes.** Adding and zeroing a leaf recompute one branch
-  (20 hashes), not all the leaves; a wallet builds the path of its leaf the same way. Nodes are immutable: a draft block that
+- **The list is a Merkle tree of depth 48 with stored nodes.** Adding and zeroing a leaf recompute one branch
+  (48 hashes), not all the leaves; a wallet builds the path of its leaf the same way. Nodes are immutable: a draft block that
   was not accepted does not harm the parent's tree. The root is the same as by definition (over all the leaves).
 - Revocation or expiry of a passport zeroes the leaf; only the new root remains valid, and old proofs
   do not pass.
@@ -809,7 +829,7 @@ A per-passport limit without the sender's name (following the RLN scheme).
 ## Roll of people (ADR 0163)
 One person — one entry, however many passports they have. Votes, reviews and the free share of search are counted by it, limits of operations by passports.
 - `passport.enroll` of a passport of kind `person` that discloses `anchor_network` (section 09 §Reputation anchor, the sphere `network`) puts the person on the roll: a leaf `H([secret_hash, 0], MEMBER)` at the end of
-  a tree of depth 20. The issuer of the passport MUST have the role `people`; otherwise only the list of passports changes. A wallet SHOULD disclose nothing but `ops` and `anchor_network`.
+  a tree of depth 48. The issuer of the passport MUST have the role `people`; otherwise only the list of passports changes. A wallet SHOULD disclose nothing but `ops` and `anchor_network`.
 - **One entry for an anchor.** If the anchor is already there, the former passport leaves both lists in the same transaction.
 - **The secret.** With the same `secret_hash` the person stays the same. Another one counts from the later of now and 30 days after the time since which the former one counted; until then the person is not on the roll.
 - **Leaving.** The entry is zeroed with its passport (revocation, expiry, the verifier no longer accredited or without the role `people`) and is never used again: a person who comes back is at the end of the roll.
@@ -832,7 +852,7 @@ A party to a closed deal adds a ticket with which it later writes a hidden revie
   (section 04), where `issuer` = `subject` and `deal_key` is the key of the role `subject_role`; `secret_hash` is a field
   element. One role — one ticket per deal (`conflict`). The transaction is paid for from the deal's allowance, and the result
   goes to everyone, as with shielded escrow transactions.
-- A leaf `H([secret_hash, 0], MEMBER)` is added to the tree of the participant `subject` (depth 20, the hash as in the
+- A leaf `H([secret_hash, 0], MEMBER)` is added to the tree of the participant `subject` (depth 48, the hash as in the
   anonymous limit list); the new root is remembered forever: the tree only grows, and every former root contained only real
   tickets.
 - `GET /tickets?subject=` → `{ size, root, leaves }` — the leaves of the participant's tree, for the proof.
@@ -873,13 +893,19 @@ decided block with a time not earlier than T. Before T nobody knows it, after T 
 
 ## Node and participants
 - `POST /tx` — accept a transaction into the queue (and send it to the other nodes).
-- `/watch` (WebSocket) — a participant's subscription: the node sends `{ t: "challenge", c }` (random 32 bytes), the participant answers `{ chain, did, c, since?, sig }`, signed over
+- `/watch` (WebSocket) — a participant's subscription: the node sends `{ t: "challenge", c }` (random 32 bytes), the participant answers `{ chain, did, c, since?, have?, sig }`, signed over
   `"accord/watch/v1\n"` ‖ JCS({ chain, did, c }): a signature seen elsewhere opens nothing. The response is `{ t: "snapshot", height,
   time, account, pool, members, keys, pescrows }`, then `{ t: "events", height, time, events, account? }` for each
   block — only the events that concern the participant, and the common ones (pool notes, the list of participants, shielded
-  deals, results of anonymous transactions). `since` — resend the events of missed blocks. The participant learns the result of
+  deals, results of anonymous transactions). `since` — resend the events of missed blocks (a node MAY remember only the last ones). `have: { outputs, nullifiers }` — how many the participant
+  has already: `pool` in the snapshot then holds only what comes after them, whole, however long ago that was; without `have` — everything. The participant learns the result of
   its transaction here too, not by polling. `POST /tx` answers `202 { ok: true, id }` when the transaction is in the queue (`id` — hashId of the whole transaction) or
   `400 { ok: false, error }`; `error` begins with the refusal code where there is one.
+- `GET /pool?outputs=N&nullifiers=M` → `{ outputs, nullifiers }` — the next page of the history from these numbers on (v0: up to 500 outputs and 1000 nullifiers), two empty lists — the end. Outputs come without the encrypted
+  note: `{ index, cm, seen? }`. With `notes=1` — `{ index, cm, note, seen? }` and no nullifiers.
+- **A wallet reads the history once** (ADR 0179). It SHOULD keep between starts the places of the tree, the nullifiers, its own notes and the number up to which it has tried to open the encrypted ones, and ask only for the
+  rest. It MUST ask for encrypted notes in a row, not one by one: a request for a single note tells the node whose it is. If the last place it keeps is not the same at the node, what it keeps is not the history of this network:
+  it starts from nothing. All of this can be restored from the keys.
 - **Events** (`events` of a block), the main ones: `{ kind: "tx", id, from, type, ok, error }` — the result of one's own transaction; `{ kind: "pool", outputs: [{ index, cm, note }],
   nullifiers }` — new notes, everyone tries to open them; `{ kind: "pescrow", id, change }` — a shielded deal. `change.kind`: `opened` (`plan`, `keys`, `funded_at`, `lines`), `deposit`
   (`role`, `min`, `lines`), `fact` (`fact`, `openings`), `released` and `refundable` (lines to be claimed), `claimed` (`index`, `cm`, `pay`), `closed` (`closure`). A participant
@@ -918,11 +944,13 @@ how an implementation stores data, and it makes it possible to prove a single le
 **State leaves:**
 | Key | Value |
 |---|---|
-| `["config"]` | `{ chain, ledger, params, accreditors, audit }` — from genesis |
+| `["config"]` | `{ chain, ledger, params, audit }` — from genesis |
+| `["council"]` | `{ accreditors, k, wait_ms }` — §Council |
+| `["decision", id]` | `{ type, body, votes, opened_at, until, at }` — an open decision of the council; `at` — when it is in force, `null` — it is gathering votes |
 | `["head"]` | `{ height, time, validators }` after the block (the block id is not part of the root) |
 | `["random"]` | the random number after the block (§Random number) |
 | `["turn", did]` | `{ n, commit }` — how many secrets a validator has opened and its commitment to the next one |
-| `["accreditation", did]` | `{ roles, until, by }` |
+| `["accreditation", did]` | `{ roles, until, by }`, `by` — the accreditors whose votes decided it, sorted; `null` — from genesis |
 | `["passport", did]` | `{ key, issuer, kind, limit, expires }` — the bound passport |
 | `["revoked", issuer#id]` | `true` |
 | `["bucket", limit key]` | `{ milli, at }` — the transaction allowance |

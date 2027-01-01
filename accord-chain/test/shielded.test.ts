@@ -32,6 +32,7 @@ describe('shielded wallets', () => {
     expect(r).toMatchObject({ ok: true });
     await A.w.waitBalance('THB', 5_000_00);
     expect(A.w.balance('THB')).toBe(5_000_00);
+    await caughtUp(nodes[3]!, nodes);
     const s = nodes[3]!.state;
     expect(s.pool.supply.THB).toBe(5_000_00);
     expect(s.issuers.THB![W.issuerA.did]!.position).toBe(5_000_00);

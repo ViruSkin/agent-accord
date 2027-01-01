@@ -3,7 +3,7 @@
 //            the smaller of the two; the remainder goes to the payer.
 // mode = 1 — refund: everything goes to the payer.
 // Who gets the money is fixed in the line when it is locked — the recipient cannot be substituted.
-global D: u32 = 20;
+global D: u32 = 48;
 global TAG_NOTE: Field = 1;
 global TAG_NF: Field = 2;
 global TAG_NODE: Field = 3;

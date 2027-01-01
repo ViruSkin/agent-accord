@@ -2,7 +2,7 @@
 // the spending one: only this proof takes the money, it names the will, and the network lets it through only when the will has been opened.
 // Up to four notes of one currency; each heir takes a share of every note, independently of the others.
 // terms — the hash of the heirs: eight pairs (owner, share in basis points) and a salt; the shares make up the whole.
-global D: u32 = 20;
+global D: u32 = 48;
 global N: u32 = 4;
 global H: u32 = 8;
 global TAG_NOTE: Field = 1;

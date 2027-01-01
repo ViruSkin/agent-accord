@@ -1,7 +1,7 @@
 // The tree of the anonymous limit list with stored nodes: the same root and paths as over all the leaves; one branch is recomputed.
 import { describe, expect, test } from 'bun:test';
 import { MemberTree } from '../src/members.ts';
-import { merklePath, hash, hex, TAG, EPOCH_MS } from '../src/zk.ts';
+import { appendLeaf, merklePath, hash, hex, TAG, EPOCH_MS, ZEROS, DEPTH } from '../src/zk.ts';
 import { generateKeyPair, type Json } from 'accord-core';
 import { genesisState, Machine, signTx } from '../src/index.ts';
 import { world, passport } from './helpers.ts';
@@ -18,6 +18,17 @@ describe('anonymous limit tree', () => {
     for (const i of [0, 1, 5, 17, 36]) expect(t.path(i)).toEqual(merklePath(leaves, i));
     expect(MemberTree.of(leaves).root).toBe(t.root);
     expect(t.size).toBe(37);
+  });
+
+  test('leaf numbers above 2^32: appending by the frontier and the stored tree give the same root and path', () => {
+    for (const at of [2 ** 32 + 5, 2 ** 47 + 2 ** 31 + 1]) {
+      const t = MemberTree.empty().set(at, leaf(1)), { path, root } = t.path(at);
+      // the siblings are all empty, so the frontier before the leaf is the empty subtrees
+      expect(appendLeaf(ZEROS.slice(0, DEPTH), at, leaf(1))).toBe(root);
+      let cur = leaf(1), idx = BigInt(at);
+      for (const s of path) { cur = idx & 1n ? hash([s, cur], TAG.NODE) : hash([cur, s], TAG.NODE); idx >>= 1n; }
+      expect(cur).toBe(root);
+    }
   });
 
   test('nodes are immutable: a change does not touch the former tree (a draft block does not harm the parent)', () => {

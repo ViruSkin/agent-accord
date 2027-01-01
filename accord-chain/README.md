@@ -49,11 +49,12 @@ An operation is a record signed by a participant, `{ v, chain, from, type, body,
 
 | Operation | Who | What |
 |---|---|---|
-| `accredit`, `unaccredit` | the network's accreditor | roles of organizations: `validator`, `issuer`, `verifier`… |
+| `accredit`, `unaccredit` | the council of accreditors, by `k` votes | roles of organizations: `validator`, `issuer`, `verifier`… |
+| `council.change`, `council.vote`, `council.withdraw` | the accreditors | another council, a vote for an open decision, a vote taken back (ADR 0177) |
 | `passport.bind` / `passport.revoke` | holder / verifier | bind a passport / revoke it |
 | `reserve.attest` | `reserve` role | an issuer's reserve: amount, term |
 | `issue`, `redeem.paid`, `clearing.settle` | issuer | issuance, payment for a redemption, clearing |
-| `issuer.succession` / `issuer.assume` | the network's accreditor / successor | a departed issuer's position with its reserve passes to a successor (ADR 0068) |
+| `issuer.succession` / `issuer.assume` | the council / successor | a departed issuer's position with its reserve passes to a successor (ADR 0068) |
 | `redeem`, `transfer` | anyone | redemption at an issuer, transfer |
 | `escrow.open`, `escrow.fact`, `escrow.deposit` | parties to the agreement | escrow (spec 05) |
 | `stake.lock`, `stake.resolve` | owner / beneficiary | stake |
@@ -101,8 +102,8 @@ Zero-knowledge proofs: a circuit in Noir, UltraHonk proofs (Barretenberg, WASM).
 - **The shielded wallet key** is derived from the Accord key: a person has one key.
 - **A shielded address** is a did, the note owner (a field element) and the key the notes are encrypted for. It is passed to the payer
   directly, not published.
-- **The common parameters** for the proofs (about 50 MB) are downloaded on the first run into `crs/` inside the project
-  and do not go into git.
+- **The common parameters** for the proofs are in `srs/` (4 MB, ADR 0178): nothing is downloaded, and the hash of the files is checked at every start.
+  `bun run check-srs` checks them by mathematics.
 - **The circuit:** `bun scripts/build-circuits.ts` builds `circuits/transfer/target/transfer.json`.
 
 ## Shielded escrow (`circuits/lock`, `circuits/claim`, ADR 0009 item 21)

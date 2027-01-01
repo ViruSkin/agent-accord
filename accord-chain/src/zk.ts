@@ -1,27 +1,14 @@
 // Zero-knowledge proofs for shielded wallets (Noir + Barretenberg, UltraHonk). ADR 0009 item 18
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { join, dirname } from 'node:path';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Barretenberg, BarretenbergSync, UltraHonkBackend, BackendType } from '@aztec/bb.js';
 import { Noir, type CompiledCircuit } from '@noir-lang/noir_js';
 import { toB64u, fromB64u } from 'accord-core';
+import { srsFiles } from './srs.ts';
 
-/**
- * The common parameters for the proofs are in the project, not in the home folder. Copies of the package in
- * the node_modules of neighboring repositories take them from the working folder accord-chain/crs, so as not to download
- * 50 MB into every repository. ACCORD_CRS_PATH sets it explicitly.
- */
-export const CRS_PATH = ((): string => {
-  if (process.env.ACCORD_CRS_PATH) return process.env.ACCORD_CRS_PATH;
-  let dir = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
-  for (let i = 0; i < 6 && dir.length > 1; i++) {
-    if (existsSync(join(dir, 'accord-chain', 'crs'))) return join(dir, 'accord-chain', 'crs');
-    dir = dirname(dir);
-  }
-  return new URL('../crs', import.meta.url).pathname;
-})();
-export const DEPTH = 20;
+/** The depth of every tree of the network: 2^48 leaves. Leaf numbers do not fit into 32 bits: no bit operators on them. */
+export const DEPTH = 48;
 // the BN254 field modulus (Fr)
 export const FR = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
 export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n, MLEAF: 12n, MNF: 13n, MCOMMIT: 14n, TAX: 15n, PURSE: 16n, LIMIT: 17n, RHO: 18n, SEEN: 19n, VIEW: 20n, AUTH: 21n, ADDRESS: 22n, WILL: 23n, BLIND: 24n, TAXKEY: 25n, TAXCT: 26n, TAXARG: 27n, TAXSEAL: 28n, TAXNOTE: 29n, TAXTERMS: 30n } as const;
@@ -75,13 +62,15 @@ export const lineBlind = (nk: bigint, escrow: bigint, payout: number, k: number)
 // ---------- note tree ----------
 export const ZEROS: bigint[] = (() => { const z = [0n]; for (let i = 0; i < DEPTH; i++) z.push(hash([z[i]!, z[i]!], TAG.NODE)); return z; })();
 
+const half = (n: number) => Math.floor(n / 2), sibling = (n: number) => (n % 2 ? n - 1 : n + 1);
+
 /** Append a leaf to the tree by its frontier. Returns the new root. The network stores only the frontier. */
 export function appendLeaf(frontier: bigint[], size: number, leaf: bigint): bigint {
   let cur = leaf, idx = size;
   for (let i = 0; i < DEPTH; i++) {
-    if ((idx & 1) === 0) { frontier[i] = cur; cur = hash([cur, ZEROS[i]!], TAG.NODE); }
+    if (idx % 2 === 0) { frontier[i] = cur; cur = hash([cur, ZEROS[i]!], TAG.NODE); }
     else cur = hash([frontier[i]!, cur], TAG.NODE);
-    idx >>= 1;
+    idx = half(idx);
   }
   return cur;
 }
@@ -92,11 +81,11 @@ export function merklePath(leaves: bigint[], index: number): { path: bigint[]; r
   const path: bigint[] = [];
   let idx = index;
   for (let i = 0; i < DEPTH; i++) {
-    const sib = idx ^ 1;
+    const sib = sibling(idx);
     path.push(sib < level.length ? level[sib]! : ZEROS[i]!);
     const next: bigint[] = [];
     for (let k = 0; k < level.length; k += 2) next.push(hash([level[k]!, k + 1 < level.length ? level[k + 1]! : ZEROS[i]!], TAG.NODE));
-    level = next; idx >>= 1;
+    level = next; idx = half(idx);
   }
   return { path, root: level[0] ?? ZEROS[DEPTH]! };
 }
@@ -117,7 +106,7 @@ export class NoteTree {
     if (from >= this.levels[0]!.length) return;
     for (let i = 0; i < DEPTH; i++) {
       const lower = this.levels[i]!, upper = this.levels[i + 1]!;
-      from >>= 1;
+      from = half(from);
       for (let k = from; k * 2 < lower.length; k++) upper[k] = hash([lower[k * 2]!, k * 2 + 1 < lower.length ? lower[k * 2 + 1]! : ZEROS[i]!], TAG.NODE);
     }
     this.clean = this.levels[0]!.length;
@@ -126,7 +115,7 @@ export class NoteTree {
   path(index: number): { path: bigint[]; root: bigint } {
     this.settle();
     const path: bigint[] = [];
-    for (let i = 0, idx = index; i < DEPTH; i++, idx >>= 1) path.push(this.levels[i]![idx ^ 1] ?? ZEROS[i]!);
+    for (let i = 0, idx = index; i < DEPTH; i++, idx = half(idx)) path.push(this.levels[i]![sibling(idx)] ?? ZEROS[i]!);
     return { path, root: this.root };
   }
 }
@@ -267,9 +256,16 @@ let api: Promise<Barretenberg> | null = null;
 const backends = new Map<CircuitName, Promise<UltraHonkBackend>>();
 const OPTS = { verifierTarget: 'noir-recursive' as const };      // with zero knowledge
 
+async function engine(): Promise<Barretenberg> {
+  const { g1, g2 } = srsFiles();
+  // the library would download the parameters itself and not check them: it is given ours instead
+  const a = await Barretenberg.new({ backend: BackendType.WasmWorker, skipSrsInit: true, threads: Math.max(1, Math.min(4, availableParallelism() - 1)) });
+  await a.srsInitSrs({ pointsBuf: g1, numPoints: g1.length / 32, g2Point: g2 });
+  return a;
+}
 function getBackend(n: CircuitName): Promise<UltraHonkBackend> {
   // in a worker: a proof takes seconds, and in the main thread the participant would answer nobody all that time. One core is left to it
-  api ??= Barretenberg.new({ backend: BackendType.WasmWorker, crsPath: CRS_PATH, threads: Math.max(1, Math.min(4, availableParallelism() - 1)) });
+  api ??= engine();
   let b = backends.get(n);
   if (!b) { b = api.then(a => new UltraHonkBackend(circuits[n].bytecode, a)); backends.set(n, b); }
   return b;

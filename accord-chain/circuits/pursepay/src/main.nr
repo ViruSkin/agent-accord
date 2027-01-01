@@ -4,7 +4,7 @@
 // names (the purse that replaces this one, ADR 0131); otherwise the hidden limit of the rule used.
 // What stays with the members (the change, a merge, a move) does not depend on the one who spends: its rho is fixed by the notes spent and its
 // amount is published masked with the common secret (seen), so every member can compute the note, whatever is in the encrypted part.
-global D: u32 = 20;
+global D: u32 = 48;
 global TAG_NOTE: Field = 1;
 global TAG_NF: Field = 2;
 global TAG_NODE: Field = 3;

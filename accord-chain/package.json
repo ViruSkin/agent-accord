@@ -11,6 +11,7 @@
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "cli": "bun src/cli.ts",
+    "check-srs": "bun scripts/check-srs.ts",
     "gen-vectors": "bun scripts/gen-vectors.ts",
     "gen-vectors:run": "bun scripts/gen-vectors-run.ts"
   },
