@@ -1,26 +1,12 @@
 // Zero-knowledge proofs for shielded wallets (Noir + Barretenberg, UltraHonk). ADR 0009 item 18
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { join, dirname } from 'node:path';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Barretenberg, BarretenbergSync, UltraHonkBackend, BackendType } from '@aztec/bb.js';
 import { Noir, type CompiledCircuit } from '@noir-lang/noir_js';
 import { toB64u, fromB64u } from 'accord-core';
+import { srsFiles } from './srs.ts';
 
-/**
- * The common parameters for the proofs are in the project, not in the home folder. Copies of the package in
- * the node_modules of neighboring repositories take them from the working folder accord-chain/crs, so as not to download
- * 50 MB into every repository. ACCORD_CRS_PATH sets it explicitly.
- */
-export const CRS_PATH = ((): string => {
-  if (process.env.ACCORD_CRS_PATH) return process.env.ACCORD_CRS_PATH;
-  let dir = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
-  for (let i = 0; i < 6 && dir.length > 1; i++) {
-    if (existsSync(join(dir, 'accord-chain', 'crs'))) return join(dir, 'accord-chain', 'crs');
-    dir = dirname(dir);
-  }
-  return new URL('../crs', import.meta.url).pathname;
-})();
 /** The depth of every tree of the network: 2^48 leaves. Leaf numbers do not fit into 32 bits: no bit operators on them. */
 export const DEPTH = 48;
 // the BN254 field modulus (Fr)
@@ -270,9 +256,16 @@ let api: Promise<Barretenberg> | null = null;
 const backends = new Map<CircuitName, Promise<UltraHonkBackend>>();
 const OPTS = { verifierTarget: 'noir-recursive' as const };      // with zero knowledge
 
+async function engine(): Promise<Barretenberg> {
+  const { g1, g2 } = srsFiles();
+  // the library would download the parameters itself and not check them: it is given ours instead
+  const a = await Barretenberg.new({ backend: BackendType.WasmWorker, skipSrsInit: true, threads: Math.max(1, Math.min(4, availableParallelism() - 1)) });
+  await a.srsInitSrs({ pointsBuf: g1, numPoints: g1.length / 32, g2Point: g2 });
+  return a;
+}
 function getBackend(n: CircuitName): Promise<UltraHonkBackend> {
   // in a worker: a proof takes seconds, and in the main thread the participant would answer nobody all that time. One core is left to it
-  api ??= Barretenberg.new({ backend: BackendType.WasmWorker, crsPath: CRS_PATH, threads: Math.max(1, Math.min(4, availableParallelism() - 1)) });
+  api ??= engine();
   let b = backends.get(n);
   if (!b) { b = api.then(a => new UltraHonkBackend(circuits[n].bytecode, a)); backends.set(n, b); }
   return b;

@@ -102,8 +102,8 @@ Zero-knowledge proofs: a circuit in Noir, UltraHonk proofs (Barretenberg, WASM).
 - **The shielded wallet key** is derived from the Accord key: a person has one key.
 - **A shielded address** is a did, the note owner (a field element) and the key the notes are encrypted for. It is passed to the payer
   directly, not published.
-- **The common parameters** for the proofs (about 50 MB) are downloaded on the first run into `crs/` inside the project
-  and do not go into git.
+- **The common parameters** for the proofs are in `srs/` (4 MB, ADR 0178): nothing is downloaded, and the hash of the files is checked at every start.
+  `bun run check-srs` checks them by mathematics.
 - **The circuit:** `bun scripts/build-circuits.ts` builds `circuits/transfer/target/transfer.json`.
 
 ## Shielded escrow (`circuits/lock`, `circuits/claim`, ADR 0009 item 21)
