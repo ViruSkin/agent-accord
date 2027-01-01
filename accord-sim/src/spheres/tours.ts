@@ -29,6 +29,7 @@ export const tours: StartSphere = async s => {
       booked.push({ a, ...await bookTrip(a, await quoteTrip(a, hit), { chain: s.chain }) });
       await t.pause(1, 3);
     }
+    t.log(`tours: ${(await booked[0]!.outcome).result === 'reached' ? 'the group has gathered, the trip goes' : 'too few people, everybody gets the money back'}`);
     for (const b of booked) if ((await b.outcome).result === 'reached') {   // at the pier the phones meet
       const [x, y] = proximityPair();
       must((await Promise.all([guide.checkIn(b.id, x), arrive(b.a, b.id, y)]))[0], 'on board');
