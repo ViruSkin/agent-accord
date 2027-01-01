@@ -893,13 +893,19 @@ decided block with a time not earlier than T. Before T nobody knows it, after T 
 
 ## Node and participants
 - `POST /tx` — accept a transaction into the queue (and send it to the other nodes).
-- `/watch` (WebSocket) — a participant's subscription: the node sends `{ t: "challenge", c }` (random 32 bytes), the participant answers `{ chain, did, c, since?, sig }`, signed over
+- `/watch` (WebSocket) — a participant's subscription: the node sends `{ t: "challenge", c }` (random 32 bytes), the participant answers `{ chain, did, c, since?, have?, sig }`, signed over
   `"accord/watch/v1\n"` ‖ JCS({ chain, did, c }): a signature seen elsewhere opens nothing. The response is `{ t: "snapshot", height,
   time, account, pool, members, keys, pescrows }`, then `{ t: "events", height, time, events, account? }` for each
   block — only the events that concern the participant, and the common ones (pool notes, the list of participants, shielded
-  deals, results of anonymous transactions). `since` — resend the events of missed blocks. The participant learns the result of
+  deals, results of anonymous transactions). `since` — resend the events of missed blocks (a node MAY remember only the last ones). `have: { outputs, nullifiers }` — how many the participant
+  has already: `pool` in the snapshot then holds only what comes after them, whole, however long ago that was; without `have` — everything. The participant learns the result of
   its transaction here too, not by polling. `POST /tx` answers `202 { ok: true, id }` when the transaction is in the queue (`id` — hashId of the whole transaction) or
   `400 { ok: false, error }`; `error` begins with the refusal code where there is one.
+- `GET /pool?outputs=N&nullifiers=M` → `{ outputs, nullifiers }` — the next page of the history from these numbers on (v0: up to 500 outputs and 1000 nullifiers), two empty lists — the end. Outputs come without the encrypted
+  note: `{ index, cm, seen? }`. With `notes=1` — `{ index, cm, note, seen? }` and no nullifiers.
+- **A wallet reads the history once** (ADR 0179). It SHOULD keep between starts the places of the tree, the nullifiers, its own notes and the number up to which it has tried to open the encrypted ones, and ask only for the
+  rest. It MUST ask for encrypted notes in a row, not one by one: a request for a single note tells the node whose it is. If the last place it keeps is not the same at the node, what it keeps is not the history of this network:
+  it starts from nothing. All of this can be restored from the keys.
 - **Events** (`events` of a block), the main ones: `{ kind: "tx", id, from, type, ok, error }` — the result of one's own transaction; `{ kind: "pool", outputs: [{ index, cm, note }],
   nullifiers }` — new notes, everyone tries to open them; `{ kind: "pescrow", id, change }` — a shielded deal. `change.kind`: `opened` (`plan`, `keys`, `funded_at`, `lines`), `deposit`
   (`role`, `min`, `lines`), `fact` (`fact`, `openings`), `released` and `refundable` (lines to be claimed), `claimed` (`index`, `cm`, `pay`), `closed` (`closure`). A participant

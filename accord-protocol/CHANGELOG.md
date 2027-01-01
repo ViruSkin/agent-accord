@@ -1,6 +1,7 @@
 # Specification changes
 
 ## [Unreleased]
+- The history of notes by pages (`GET /pool`), `have` in the answer to the challenge of `/watch`: a wallet reads every note once (spec 12 §Node and participants, ADR 0179).
 - **Breaking:** the council of accreditors (spec 12 §Council, ADR 0177): decisions by `k` votes, `council.change`, `council.vote`, `council.withdraw`, `council` in the genesis, leaves `council` and `decision`; `accreditors` is no longer in
   the leaf `config`, `by` of an accreditation is a list.
 - **Breaking:** every tree of the network has depth 48 instead of 20 (spec 12, ADR 0176): the circuits and the roots are different. `chain.json`, `chain-run.json`, `audit-copies.json` are regenerated.
