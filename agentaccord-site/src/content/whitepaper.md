@@ -168,7 +168,7 @@ There is no fee per operation. Instead, every passport carries an operation allo
 ### Shielded wallets
 Wallets are private, in the spirit of Zcash:
 
-- **Notes and nullifiers.** Value lives in notes, committed into a Merkle tree of depth 20 built with a domain-separated Poseidon2 sponge. Spending a note reveals only its nullifier.
+- **Notes and nullifiers.** Value lives in notes, committed into a Merkle tree of depth 48 built with a domain-separated Poseidon2 sponge. Spending a note reveals only its nullifier.
 - **Proofs.** Transfers, escrow locks and claims are proven in zero knowledge with Noir circuits and UltraHonk proofs. Validators check proofs before accepting operations.
 - **Anonymous mode.** In the spirit of RLN, a person proves membership in the set of valid passports and spends a per-minute rate tag without revealing which passport it is. A revoked or expired passport leaves the set at once.
 
