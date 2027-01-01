@@ -193,3 +193,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0173. Long schedules in one deal](0173-long-schedules.md) — accepted
 - [0174. A checker for other people's participants](0174-conformance-checker.md) — accepted
 - [0175. A second implementation in another language](0175-second-implementation.md) — accepted
+- [0176. Trees that do not fill up](0176-deep-trees.md) — accepted
