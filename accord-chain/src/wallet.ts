@@ -1,4 +1,5 @@
 // Shielded wallet: notes, proofs, transfers without revealing amounts or parties. ADR 0009 item 18
+import type { Brief } from './store.ts';
 import type { VoteProxy } from './ballot.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { reviewEpoch, reviewPersonMessage, type ReviewPerson } from './review-person.ts';
@@ -86,9 +87,9 @@ export class Wallet {
   /** The wallet of the purse that replaces this one (ADR 0131). */
   private heir: Wallet | null = null;
   /** Notes that stayed with the members of a purse, in order: ours are among them. Kept for purses only. */
-  private keptLog: PoolOutput[] = [];
+  private keptLog: Brief[] = [];
   /** Taxes withheld in deals: ours are among them if we are a treasury (ADR 0134). */
-  private taxLog: PoolOutput[] = [];
+  private taxLog: Brief[] = [];
   private treasury: { pair: TaxPair; currencies: Set<string> } | null = null;
   /** Withheld for us, by the line of the deal. */
   readonly taxes = new Map<string, { value: number; currency: string }>();
@@ -100,7 +101,7 @@ export class Wallet {
     this.treasury = { pair: this.taxPair(), currencies: new Set([...this.treasury?.currencies ?? [], ...currencies]) };
     return this.queue = this.queue.then(() => this.openTaxes(this.taxLog)).catch(() => {});
   }
-  private openTaxes(outputs: PoolOutput[]) {
+  private openTaxes(outputs: Brief[]) {
     if (!this.treasury) return;
     for (const o of outputs) {
       const s = o.seen as { v: string; tax: string; line: string }, r = openTax(this.treasury.pair, s.tax, s.v, s.line);
@@ -242,16 +243,18 @@ export class Wallet {
   async attach(client: ChainClient) {
     this.client = client;
     // the snapshot and the subscription are taken in one step, without waiting in between: a block missed here would leave a gap in the tree
-    const initial = { outputs: client.pool.outputs.slice(), nullifiers: client.pool.nullifiers.slice() };
+    const initial = client.pool.outputs.slice(), nullifiers = client.pool.nullifiers.slice();
     for (const m of client.members) this.memberLeaves[m.index] = unhex(m.leaf);
     this.members = MemberTree.of(Array.from(this.memberLeaves));
     client.on(e => {
       if (e.kind === 'pool') this.enqueue(e.outputs as never, e.nullifiers as string[]);
       if (e.kind === 'member') { this.memberLeaves[e.index as number] = unhex(e.leaf as string); this.members = this.members.set(e.index as number, unhex(e.leaf as string)); for (const w of [...this.waiters]) w(); }
     });
-    this.enqueue(initial.outputs as never, initial.nullifiers);
+    const ready = this.queue.then(() => this.start(client, initial, nullifiers));
+    this.queue = ready.catch(() => {});
     this.audit = await auditConfig(client.url).catch(() => null);
     for (const j of this.audit?.jurisdictions ?? []) for (const m of j.members) rememberKeySet(m.keyset);
+    await ready;
     await this.queue;
   }
 
@@ -259,12 +262,42 @@ export class Wallet {
     this.queue = this.queue.then(() => this.ingest(outputs, nullifiers)).catch(() => { /* a corrupted note does not break the wallet */ }).then(() => { for (const w of [...this.waiters]) w(); });
   }
 
+  /** The history before the subscription: the tree from the places alone, our notes from the last time, then only the notes nobody has read for this wallet yet. */
+  private async start(client: ChainClient, outputs: Brief[], nullifiers: string[]) {
+    for (const o of outputs) this.tree.set(o.index, unhex(o.cm));
+    for (const nf of nullifiers) this.spent.add(nf);
+    const s = client.store?.wallet(hex(this.owner));
+    if (s && s.scanned <= outputs.length && s.notes.every(n => outputs[n.index]?.cm === n.cm)) {
+      this.scanned = s.scanned;
+      for (const n of s.notes) { const cm = unhex(n.cm); this.notes.set(n.cm, { ...n, rho: unhex(n.rho), cm, nf: hex(this.nfOf(cm)), spent: false }); }
+    }
+    for await (const page of client.notes(this.scanned, outputs.length)) await this.scan(page);
+    this.account(outputs);
+    this.save();
+  }
+  private scanned = 0;
+  private saved = { scanned: 0, notes: 0 };
+  /** Written when there is a new note, otherwise now and then: whatever is not written is only read once more. */
+  private save(now = true) {
+    const store = this.client?.store;
+    if (!store || (!now && this.notes.size === this.saved.notes && this.scanned < this.saved.scanned + 200)) return;
+    store.saveWallet(hex(this.owner), { scanned: this.scanned, notes: [...this.notes.values()].map(n => ({ value: n.value, currency: n.currency, rho: hex(n.rho), cm: hex(n.cm), index: n.index })) });
+    this.saved = { scanned: this.scanned, notes: this.notes.size };
+  }
   private async ingest(outputs: PoolOutput[], nullifiers: string[]) {
     // the tree comes first and whole: whatever is written in the notes, every leaf has its place
     for (const o of outputs) this.tree.set(o.index, unhex(o.cm));
-    for (const o of outputs) {
-      if (!o.note) continue;                                // a hidden move leaf: not a note, only a place in the tree
-      const n = (this.view && await decryptNote(o.note, this.view)) ?? await decryptNote(o.note, this.keys);
+    await this.scan(outputs);
+    // nullifiers come last: whoever waits for a spend will also see the new notes of the same block
+    for (const nf of nullifiers) this.spent.add(nf);
+    this.account(outputs);
+    this.save(false);
+  }
+  /** Look for our notes: only by trying to open each of them. */
+  private async scan(outputs: PoolOutput[]) {
+    const opened = await Promise.all(outputs.map(async o => (o.note ? (this.view && await decryptNote(o.note, this.view)) ?? await decryptNote(o.note, this.keys) : null)));   // no note — a hidden move leaf: only a place in the tree
+    for (const [i, o] of outputs.entries()) {
+      const n = opened[i];
       if (!n || n.owner !== hex(this.owner)) continue;
       // the sender wrote the contents: a note that cannot be read is not ours and does not stop the others
       try {
@@ -274,8 +307,11 @@ export class Wallet {
         this.notes.set(o.cm, { value: n.value, currency: n.currency, rho: unhex(n.rho), cm, index: o.index, nf: hex(this.nfOf(cm)), spent: false });
       } catch { /* malformed */ }
     }
-    // nullifiers come last: whoever waits for a spend will also see the new notes of the same block
-    for (const nf of nullifiers) this.spent.add(nf);
+    // a gap is never skipped: what has not been read is read on the next start
+    if (outputs.length && outputs[0]!.index <= this.scanned) this.scanned = Math.max(this.scanned, outputs.at(-1)!.index + 1);
+  }
+  /** What is spent, and what is computed from the places themselves: a tax, the rest of a purse. */
+  private account(outputs: Brief[]) {
     for (const n of this.notes.values()) n.spent = this.spent.has(n.nf);
     const taxes = outputs.filter(o => o.seen && 'tax' in o.seen);
     this.taxLog.push(...taxes); this.openTaxes(taxes);
@@ -285,7 +321,7 @@ export class Wallet {
    * What stays in a purse after a spending is made by one member, and the encrypted part of the note is that member's word. The note itself is
    * fixed by what was spent and its amount is published under the members' mask, so we compute it ourselves.
    */
-  private recompute(kept: PoolOutput[]) {
+  private recompute(kept: Brief[]) {
     const byNf = new Map([...this.notes.values()].map(n => [n.nf, n]));
     for (const o of kept) {
       const { v, nf } = o.seen as { v: string; nf: [string, string] }, from = byNf.get(nf[0]) ?? byNf.get(nf[1]);
@@ -301,11 +337,11 @@ export class Wallet {
     const known = this.notes.get(o.cm);
     if (known) return known;
     const n: OwnNote = { value, currency, rho, cm, index: o.index, nf: hex(this.nfOf(cm)), spent: false };
-    n.spent = this.spent.has(n.nf); this.notes.set(o.cm, n); this.wake();
+    n.spent = this.spent.has(n.nf); this.notes.set(o.cm, n); this.save(false); this.wake();
     return n;
   }
   /** Our part of a deal's line claimed by whoever it was: computed from the opening of the line. */
-  learn(o: PoolOutput, op: LineOpening): Promise<void> {
+  learn(o: Brief, op: LineOpening): Promise<void> {
     const run = this.queue.then(() => {
       if (!o.seen || !('side' in o.seen) || o.seen.line !== op.cm) return;
       const { v, side } = o.seen, value = lineValue(v, op.blind, op.cm, side);
@@ -805,13 +841,13 @@ export class Wallet {
     if (!this.client) throw new Error('the wallet is not connected');
     let took = 0;
     const client = this.client, view = viewPair(fromB64u(l.view)), nk = unhex(l.nk), owner = addressField(nk, unhex(l.auth), unhex(l.will));
-    const outputs = client.pool.outputs as PoolOutput[];
-    const add = (o: PoolOutput, value: number, currency: string, rho: bigint) => {
+    const add = (o: Brief, value: number, currency: string, rho: bigint) => {
       const cm = noteCommitment(BigInt(value), assetField(currency), owner, rho);
       if (value > 0 && cm === unhex(o.cm)) seen.notes.set(o.cm, { value, currency, rho, cm, index: o.index, nf: hex(nullifierOf(nk, cm)), spent: false });
     };
-    for (; seen.next < outputs.length; seen.next++) {
-      const o = outputs[seen.next]!, n = o.note ? await decryptNote(o.note, view) : null;
+    for await (const page of client.notes(seen.next, client.pool.outputs.length)) for (const o of page) {
+      seen.next = o.index + 1;
+      const n = o.note ? await decryptNote(o.note, view) : null;
       try { if (n && n.owner === hex(owner)) { seen.currencies.add(n.currency); add(o, n.value, n.currency, unhex(n.rho)); continue; } } catch { continue; }
       // the rest or a refund of a deal the owner paid for: the note may have been made by the other side
       if (o.seen && 'side' in o.seen && o.seen.side === 2) for (let k = 0; k < 5; k++) {

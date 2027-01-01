@@ -1,4 +1,5 @@
 // Network client: signs operations, sends them to a node and learns the result by subscription — without polling.
+import { brief, POOL_PAGE, PoolStore, type Brief } from './store.ts';
 import { closeOnSilence, reconnectPause, anchorRotations, canonicalString, useTag, holdingTag, statusTag, type Anchored, type AuditTag, type Did, type HashId, type Json, type KeyPair, type UnsignedDocument } from 'accord-core';
 import { signTx, txId, type Tx, type TxType } from './tx.ts';
 import { signWatch } from './node.ts';
@@ -7,7 +8,7 @@ import { hex, unhex } from './zk.ts';
 import { blockId, commitOk, type Block, type BlockHeader, type Commit } from './block.ts';
 import { verifyStateProof, type StateKey, type StateProof } from './merkle.ts';
 import type { AccountView } from './views.ts';
-import { genesisBound, genesisState, validatorsOf, type AuditConfig, type AuditCopy, type Genesis } from './state.ts';
+import { genesisBound, genesisState, validatorsOf, type AuditConfig, type AuditCopy, type Genesis, type PoolOutput } from './state.ts';
 
 export interface TxResult { id: HashId; ok: boolean; error: string | null; height: number }
 export type ClientEvent = Record<string, unknown> & { kind: string };
@@ -125,7 +126,7 @@ export async function auditCopies(url: string, scope: { escrow?: string; txs?: s
   return await r.json() as AuditCopy[];
 }
 
-type Output = { index: number; cm: string; note: unknown };
+type Output = PoolOutput;
 /**
  * Several participants in one process (a family's gateway, a simulated world) hear the same from the same node: it is kept in memory once.
  * An event is recognized by its whole text, so nobody gets anything their own connection has not brought.
@@ -133,10 +134,19 @@ type Output = { index: number; cm: string; note: unknown };
 class Heard {
   private static all = new Map<string, Heard>();
   static of(url: string, chain: string): Heard { const k = `${chain} ${url}`; let h = Heard.all.get(k); if (!h) Heard.all.set(k, h = new Heard()); return h; }
-  private outputs: Output[] = [];
+  private outputs: Brief[] = [];
+  private pages = new Map<string, Promise<Output[]>>();
+  /** A page of notes: wallets of one process read the same history. Only the last ones are kept. */
+  page(from: number, load: () => Promise<Output[]>, whole: boolean): Promise<Output[]> {
+    const k = String(from), x = this.pages.get(k);
+    if (x) return x;
+    const p = load();
+    if (whole) { this.pages.set(k, p); p.catch(() => this.pages.delete(k)); if (this.pages.size > 8) this.pages.delete(this.pages.keys().next().value!); }
+    return p;
+  }
   private blocks = new Map<number, Map<string, ClientEvent>>();
-  output(o: Output): Output {
-    const x = this.outputs[o.index];
+  output(full: Brief): Brief {
+    const o = brief(full), x = this.outputs[o.index];
     if (!x) return this.outputs[o.index] = o;
     return x.cm === o.cm && JSON.stringify(x) === JSON.stringify(o) ? x : o;
   }
@@ -146,7 +156,6 @@ class Heard {
     const k = JSON.stringify(e), x = b.get(k);
     if (x) return x;
     b.set(k, e);
-    if (e.kind === 'pool') e.outputs = (e.outputs as Output[]).map(o => this.output(o));
     return e;
   }
 }
@@ -154,8 +163,8 @@ class Heard {
 export class ChainClient {
   private readonly heard: Heard;
   account: AccountView | null = null;
-  /** A snapshot of the notes on connecting (for the wallet). */
-  pool: { outputs: { index: number; cm: string; note: unknown }[]; nullifiers: string[] } = { outputs: [], nullifiers: [] };
+  /** The places of the note tree and what has been spent, from the first block on. The encrypted notes are not kept: notes() reads them from the node. */
+  pool: { outputs: Brief[]; nullifiers: string[] } = { outputs: [], nullifiers: [] };
   /** A snapshot of the list of participants with a passport (for the anonymous limit). */
   members: { index: number; leaf: string }[] = [];
   /** A snapshot of the open shielded deals. */
@@ -163,10 +172,12 @@ export class ChainClient {
   /** The wills that were open on connecting (ADR 0133). */
   wills: string[] = [];
   height = 0;
+  /** The pool is complete up to this block: what the node resends of earlier ones is not counted twice. */
+  private poolAt = 0;
   private waiting = new Map<HashId, (r: TxResult) => void>();
   private listeners = new Set<(e: ClientEvent, height: number) => void>();
   private closed = false;
-  private constructor(readonly url: string, readonly keys: KeyPair, readonly chain: string, private ws: WebSocket, readonly trust: ChainTrust) { this.heard = Heard.of(url, chain); }
+  private constructor(readonly url: string, readonly keys: KeyPair, readonly chain: string, private ws: WebSocket, readonly trust: ChainTrust, readonly store: PoolStore | null = null) { this.heard = Heard.of(url, chain); }
   /** The value of a state leaf (null — there is none), proven under the decision of the validators. */
   async proven(key: StateKey): Promise<Json | null> { return (await provenState(this.url, key, this.trust)).value; }
 
@@ -177,11 +188,49 @@ export class ChainClient {
     return new WebSocket(u.toString());
   }
 
-  /** Connect to a node and subscribe to one's own account. Ready when the account snapshot has arrived. */
-  static async connect(url: string, keys: KeyPair, chain: string): Promise<ChainClient> {
+  private static async page(url: string, q: { outputs: number; nullifiers?: number; notes?: boolean }): Promise<{ outputs: Output[]; nullifiers: string[] }> {
+    const r = await fetch(new URL(`/pool?outputs=${q.outputs}&nullifiers=${q.nullifiers ?? 0}${q.notes ? '&notes=1' : ''}`, url), { signal: AbortSignal.timeout(30_000) });
+    if (!r.ok) throw new Error(`the node did not give the history of notes: HTTP ${r.status}`);
+    return await r.json() as { outputs: Output[]; nullifiers: string[] };
+  }
+  /** Everything the network has had before the subscription, page by page, after what is kept from the last time. */
+  private async catchUp() {
+    const p = this.pool, s = this.store;
+    if (s?.outputs.length) {
+      // the last place we know must be the same there: a network started anew has the same name only in a test, but then nothing kept is true
+      const [o] = (await ChainClient.page(this.url, { outputs: s.outputs.length - 1 })).outputs, last = s.outputs.at(-1)!;
+      if (o?.cm !== last.cm) s.reset();
+      for (const x of s.outputs) p.outputs.push(this.heard.output(x));
+      for (const x of s.nullifiers) p.nullifiers.push(x);
+    }
+    for (;;) {
+      const x = await ChainClient.page(this.url, { outputs: p.outputs.length, nullifiers: p.nullifiers.length });
+      if (!x.outputs.length && !x.nullifiers.length) return;
+      this.grow(x.outputs, x.nullifiers);
+    }
+  }
+  private grow(outputs: Brief[], nullifiers: string[]) {
+    const own = outputs.map(o => this.heard.output(o));
+    for (const o of own) this.pool.outputs.push(o);
+    for (const n of nullifiers) this.pool.nullifiers.push(n);
+    this.store?.add(own, nullifiers);
+  }
+  /** The outputs from..to with their encrypted notes, by pages. Whoever asks reads all of them in order: the node learns nothing of whose they are. */
+  async *notes(from: number, to: number): AsyncGenerator<Output[]> {
+    for (let at = from - from % POOL_PAGE; at < to; at += POOL_PAGE) {
+      const page = await this.heard.page(at, async () => (await ChainClient.page(this.url, { outputs: at, notes: true })).outputs, at + POOL_PAGE <= to);
+      const part = page.filter(o => o.index >= from && o.index < to);
+      if (part.length !== Math.min(to, at + POOL_PAGE) - Math.max(from, at) || part.some(o => o.cm !== this.pool.outputs[o.index]?.cm)) throw new Error('the node gave another history of notes');
+      yield part;
+    }
+  }
+
+  /** Connect to a node and subscribe to one's own account. Ready when the account snapshot has arrived. dir — where to keep the history between starts. */
+  static async connect(url: string, keys: KeyPair, chain: string, o: { dir?: string } = {}): Promise<ChainClient> {
     const trust = await trustOf(url, chain);
-    const ws = ChainClient.socket(url);
-    const c = new ChainClient(url, keys, chain, ws, trust);
+    const c = new ChainClient(url, keys, chain, null as unknown as WebSocket, trust, o.dir ? new PoolStore(o.dir, chain) : null);
+    await c.catchUp();
+    const ws = c.ws = ChainClient.socket(url);
     return new Promise((resolve, reject) => {
       ws.onerror = () => reject(new Error('the node is unavailable'));
       ws.onclose = () => reject(new Error('the node closed the subscription'));
@@ -193,26 +242,33 @@ export class ChainClient {
   private receive(raw: string, ws: WebSocket, since?: number): 'challenge' | 'snapshot' | 'events' {
     const m = JSON.parse(raw) as { t: string; c?: string; keys?: Record<Did, Anchored[]>; height: number; account?: AccountView; events?: ClientEvent[]; pool?: ChainClient['pool']; members?: ChainClient['members']; pescrows?: unknown[]; wills?: string[] };
     // the subscription is signed for this very connection
-    if (m.t === 'challenge') { ws.send(JSON.stringify({ ...(signWatch(this.keys, this.chain, String(m.c)) as Record<string, Json>), ...(since !== undefined ? { since } : {}) })); return 'challenge'; }
+    if (m.t === 'challenge') { ws.send(JSON.stringify({ ...(signWatch(this.keys, this.chain, String(m.c)) as Record<string, Json>), ...(since !== undefined ? { since } : {}), have: { outputs: this.pool.outputs.length, nullifiers: this.pool.nullifiers.length } })); return 'challenge'; }
     if (m.t === 'snapshot') {
       for (const [did, r] of Object.entries(m.keys ?? {})) anchorRotations(did as Did, r);
-      // on reconnection the snapshot does not replace what has already been processed: the node will resend what was missed as block events
-      if (!this.height) { if (m.pool) this.pool = { outputs: m.pool.outputs.map(o => this.heard.output(o)), nullifiers: m.pool.nullifiers }; if (m.members) this.members = m.members; if (m.pescrows) this.pescrows = m.pescrows; if (m.wills) this.wills = m.wills; this.height = m.height; }
+      // on reconnection the snapshot does not replace what has already been processed: the node will resend what was missed as block events. Notes come here
+      // whole, however long we were away: the node remembers the events only of the last blocks, and a wallet with a gap in the tree could not spend
+      if (this.height && m.pool && m.height > this.poolAt && (m.pool.outputs.length || m.pool.nullifiers.length)) {
+        this.grow(m.pool.outputs, m.pool.nullifiers);
+        this.tell({ kind: 'pool', outputs: m.pool.outputs, nullifiers: m.pool.nullifiers } as unknown as ClientEvent, m.height);
+      }
+      this.poolAt = m.height;
+      if (!this.height) { if (m.pool) this.grow(m.pool.outputs, m.pool.nullifiers); if (m.members) this.members = m.members; if (m.pescrows) this.pescrows = m.pescrows; if (m.wills) this.wills = m.wills; this.height = m.height; }
       if (m.account) this.account = m.account;
       return 'snapshot';
     }
     this.height = Math.max(this.height, m.height);
     if (m.account) this.account = m.account;
     for (const own of m.events ?? []) {
+      if (own.kind === 'pool' && m.height <= this.poolAt) continue;
       const e = own.kind === 'tx' ? own : this.heard.event(m.height, own);
       // from now on the previous key set of this participant is not accepted here either
       if (e.kind === 'keys') anchorRotations(e.did as Did, e.rotations as Anchored[]);
       // the snapshot is kept up to date: a wallet attached later starts from the whole tree
-      if (e.kind === 'pool') { this.pool.outputs.push(...e.outputs as ChainClient['pool']['outputs']); this.pool.nullifiers.push(...e.nullifiers as string[]); }
+      if (e.kind === 'pool') this.grow(e.outputs as Output[], e.nullifiers as string[]);
       if (e.kind === 'member') this.members.push({ index: e.index as number, leaf: e.leaf as string } as ChainClient['members'][number]);
       if (e.kind === 'tx') { const id = e.id as HashId; const w = this.waiting.get(id); if (w) { this.waiting.delete(id); w({ id, ok: e.ok as boolean, error: (e.error as string | null) ?? null, height: m.height }); } }
       // a subscriber does not break delivery: otherwise the message's other events (operation results) would be lost
-      for (const fn of this.listeners) { try { fn(e, m.height); } catch (err) { console.error('a network client subscriber failed:', (err as Error).stack); } }
+      this.tell(e, m.height);
     }
     return 'events';
   }
@@ -240,6 +296,7 @@ export class ChainClient {
     ws.onerror = () => {};
   }
 
+  private tell(e: ClientEvent, height: number) { for (const fn of this.listeners) { try { fn(e, height); } catch (err) { console.error('a network client subscriber failed:', (err as Error).stack); } } }
   on(fn: (e: ClientEvent, height: number) => void) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   close() { this.closed = true; this.ws.onclose = null; this.ws.close(); }
 

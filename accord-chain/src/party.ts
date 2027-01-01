@@ -2,6 +2,7 @@
 // facts with hidden amounts. "Claimed by whoever is entitled": as soon as the network has marked a line
 // "to be paid out" (we are the recipient) or "to be refunded" (we put it in), the party claims it itself.
 // ADR 0009 item 21, ADR 0010.
+import type { Brief } from './store.ts';
 import { HOLDER_ROLE, shareTag, signShareProxy, votePlan, type VoteProxy } from './ballot.ts';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -148,7 +149,7 @@ export class Party {
     const f = join(o.dir, 'party.json');
     const saved = existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) as Saved : null;
     if (saved?.trust?.chain === o.chain) rememberTrust(saved.trust);
-    const client = await ChainClient.connect(o.url, o.keys, o.chain);
+    const client = await ChainClient.connect(o.url, o.keys, o.chain, { dir: o.dir });
     const wallets = saved?.wallets ?? Array.from({ length: (saved?.wallet_gen ?? 0) + 1 }, (_, gen) => ({ gen, will: null })), last = wallets.at(-1)!;
     const wallet = new Wallet(o.keys, o.of?.wallet ?? null, last.gen, null, null, last.will);
     const p = new Party(o.dir, o.keys, client, wallet);
@@ -168,7 +169,7 @@ export class Party {
     for (const s of client.pescrows as PEscrow[]) p.load(s);
     for (const w of [p.current, ...p.former]) if (saved?.taxes) await w.collectTaxes(saved.taxes);
     await p.queue;
-    p.claimed(client.pool.outputs as PoolOutput[]);
+    p.claimed(client.pool.outputs);
     await p.recoverHidden();
     await p.recoverClosed();
     // someone may have paid to a former address, or the move was interrupted
@@ -186,7 +187,7 @@ export class Party {
   }
 
   /** Lines of our deals that somebody has claimed: our part is computed from the opening, whatever the claimant has written in the notes. */
-  private claimed(outputs: PoolOutput[], ops = Object.values(this.saved.openings).flat()) {
+  private claimed(outputs: Brief[], ops = Object.values(this.saved.openings).flat()) {
     const taken = outputs.filter(o => o.seen && 'side' in o.seen);
     if (!taken.length || !ops.length) return;
     const by = new Map(ops.map(x => [x.cm, x]));
@@ -788,7 +789,7 @@ export class Party {
   private keepOpenings(escrow: string, ops: LineOpening[]) {
     (this.saved.openings[escrow] ??= []).push(...ops);
     this.persist();
-    this.claimed(this.client.pool.outputs as PoolOutput[], ops);
+    this.claimed(this.client.pool.outputs, ops);
     const d = this.deals.get(escrow);
     // the network may have already marked the line "to be paid out" or "to be refunded" while we were waiting for our operation's result
     if (d) for (const l of d.lines) if (l && !l.opening) { l.opening = ops.find(o => o.cm === l.cm) ?? null; if (l.opening && l.state !== 'locked' && l.state !== 'claimed') void this.autoClaim(d, l); }
@@ -943,7 +944,7 @@ export class Party {
           if (op || !c) continue;
           const seat = this.seats.get(escrow);
           const x = await this.decrypt<LineOpening>(c) ?? (seat ? await decryptFor<LineOpening>(c, seat.keys) : null);
-          if (x && x.cm === l.cm && x.index === l.payout && Wallet.checkOpening(x, l.cm)) { op = x; (this.saved.openings[escrow] ??= []).push(x); this.persist(); this.claimed(this.client.pool.outputs as PoolOutput[], [x]); }
+          if (x && x.cm === l.cm && x.index === l.payout && Wallet.checkOpening(x, l.cm)) { op = x; (this.saved.openings[escrow] ??= []).push(x); this.persist(); this.claimed(this.client.pool.outputs, [x]); }
         }
         // while we were waiting for the decryption, the result of our own operation may have saved this line's opening
         op ??= (this.saved.openings[escrow] ?? []).find(o => o.cm === l.cm) ?? null;

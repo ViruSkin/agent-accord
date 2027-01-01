@@ -5,7 +5,8 @@ import { takePublic, type TakeInputs } from './will.ts';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, renameSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalBytes, concat, utf8, fromB64u, toB64u, signBytes, verifyBytes, isDid, signChainClosure, closureCertBytes, type ChainClosure, type Did, type HashId, type Json, type KeyPair, closeOnSilence, reconnectPause, readCapped, WS_IDLE_S } from 'accord-core';
-import { Machine, resultForAll, genesisBound, genesisState, keyHistoryOf, nextDeadline, rollAt, validatorsOf, type ChainEvent, type Genesis, type State } from './state.ts';
+import { brief, POOL_PAGE } from './store.ts';
+import { Machine, resultForAll, genesisBound, genesisState, keyHistoryOf, nextDeadline, rollAt, validatorsOf, type ChainEvent, type Genesis, type PoolOutput, type State } from './state.ts';
 import { stateProof, type StateKey } from './merkle.ts';
 import { MAX_BLOCK_BYTES, MAX_BLOCK_TXS, blockId, blockHeader, buildBlock, commitOk, verifyBlock, type Block, type Commit, type Executed, type Vote } from './block.ts';
 import { Consensus, type ConsensusMemory, type ConsensusMsg } from './consensus.ts';
@@ -132,7 +133,7 @@ export class ChainNode {
   private verified = new Set<HashId>();
   private proofOk = (id: HashId) => this.verified.has(id);
   /** Notes and nullifiers — for snapshots to wallets. */
-  private outputs: { index: number; cm: string; note: NoteCipher | null }[] = [];
+  private outputs: PoolOutput[] = [];
   private nullifiers: string[] = [];
   private members: { index: number; leaf: string }[] = [];
   /** Validators' signatures under deal closure certificates (spec 07). */
@@ -595,6 +596,12 @@ export class ChainNode {
           return Response.json(rollAt(s, was));
         }
         if (url.pathname === '/ballot') { const bl = node.state.ballots?.[url.searchParams.get('id') ?? '']; return Response.json(bl ? { organizer: bl.organizer, title: bl.title, options: bl.options, opened_at: bl.opened_at, close_at: bl.close_at, tally: bl.tally, closed: bl.closed, voted: Object.keys(bl.nfs).length, ...(bl.asset !== undefined ? { asset: bl.asset } : {}), ...(bl.hidden ? { hidden: { reveal_until: bl.hidden.reveal_until, unrevealed: bl.hidden.left } } : {}), ...(bl.circle ? { circle: bl.circle } : {}), ...(bl.roll ? { roll: bl.roll } : {}) } : null); }
+        if (url.pathname === '/pool') {
+          // the history of notes by pages: everyone reads all of it, so the node does not learn whose note is whose
+          const num = (k: string) => { const n = Number(url.searchParams.get(k) ?? 0); return Number.isSafeInteger(n) && n >= 0 ? n : 0; }, o = num('outputs'), n = num('nullifiers');
+          const page = node.outputs.slice(o, o + POOL_PAGE);
+          return Response.json({ outputs: url.searchParams.get('notes') === '1' ? page : page.map(brief), nullifiers: url.searchParams.get('notes') === '1' ? [] : node.nullifiers.slice(n, n + 2 * POOL_PAGE) });
+        }
         if (url.pathname === '/council') return Response.json({ accreditors: node.state.accreditors, ...node.state.council, decisions: node.state.decisions ?? {} });
         if (url.pathname === '/tax') return Response.json(node.state.tax?.rates ?? []);
         if (url.pathname === '/revocations') return Response.json(Object.fromEntries((url.searchParams.get('tags') ?? '').split(',').filter(Boolean).slice(0, 100).map(t => [t, node.state.doc_revoked?.[t] ?? null])));
@@ -637,8 +644,10 @@ export class ChainNode {
           try { ok = w.chain === node.state.chain && isDid(w.did) && w.c === ws.data.c && verifyBytes(w.did, fromB64u(w.sig), watchBytes(w), { live: true, history: keyHistoryOf(node.state, w.did) }); } catch { ok = false; }
           if (!ok) { ws.close(); return; }
           node.watchers.set(ws as unknown as Sock, w.did);
-          const since = (w as { since?: unknown }).since;
-          ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, account: accountView(node.state, w.did), pool: { outputs: node.outputs, nullifiers: node.nullifiers }, members: node.members, wills: Object.keys(node.state.wills ?? {}).filter(id => node.state.wills![id]!.state === 'open'), keys: node.state.key_rotations ?? {},
+          const since = (w as { since?: unknown }).since, have = (w as { have?: { outputs?: unknown; nullifiers?: unknown } }).have;
+          // whoever keeps the history between starts is given only what has come after it
+          const from = (n: unknown, all: unknown[]) => (Number.isSafeInteger(n) && (n as number) >= 0 ? Math.min(n as number, all.length) : 0), o = from(have?.outputs, node.outputs), nf = from(have?.nullifiers, node.nullifiers);
+          ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, account: accountView(node.state, w.did), pool: { outputs: o ? node.outputs.slice(o) : node.outputs, nullifiers: nf ? node.nullifiers.slice(nf) : node.nullifiers }, members: node.members, wills: Object.keys(node.state.wills ?? {}).filter(id => node.state.wills![id]!.state === 'open'), keys: node.state.key_rotations ?? {},
             // open shielded deals also go to everyone: who a party is, they learn by their own keys and openings
             pescrows: Object.values(node.state.pescrows).filter(e => e.state === 'locked') }));
           if (Number.isSafeInteger(since)) node.replay(ws as unknown as Sock, w.did, since as number);
