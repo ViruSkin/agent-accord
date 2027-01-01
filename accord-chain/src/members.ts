@@ -29,7 +29,7 @@ export class MemberTree {
     if (!Number.isSafeInteger(index) || index < 0 || index >= 2 ** DEPTH) throw new Error('the leaf number is outside the tree');
     const put = (n: N | null, level: number): N => {
       if (level === 0) return { h: leaf, l: null, r: null };
-      const right = (index >> (level - 1)) & 1;
+      const right = Math.floor(index / 2 ** (level - 1)) % 2;
       return right ? join(n?.l ?? null, put(n?.r ?? null, level - 1), level) : join(put(n?.l ?? null, level - 1), n?.r ?? null, level);
     };
     return new MemberTree(put(this.top, DEPTH), Math.max(this.size, index + 1));
@@ -39,7 +39,7 @@ export class MemberTree {
     const sibs: bigint[] = [];
     let n = this.top;
     for (let level = DEPTH; level > 0; level--) {
-      const right = (index >> (level - 1)) & 1;
+      const right = Math.floor(index / 2 ** (level - 1)) % 2;
       sibs.push(hOf(right ? n?.l ?? null : n?.r ?? null, level - 1));
       n = right ? n?.r ?? null : n?.l ?? null;
     }

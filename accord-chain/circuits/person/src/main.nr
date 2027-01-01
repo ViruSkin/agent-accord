@@ -2,7 +2,7 @@
 // vote, ADR 0060. The same network list as for the anonymous limit (the leaf H(H(secret), quota)), but without the number k:
 // nf = H(secret, scope) — a passport has no second tag in the same scope. Tags in different scopes cannot be linked.
 // msg — the hash of what the tag is attached to: it cannot be moved elsewhere.
-global D: u32 = 20;
+global D: u32 = 48;
 global TAG_NOTE: Field = 1;
 global TAG_NF: Field = 2;
 global TAG_NODE: Field = 3;

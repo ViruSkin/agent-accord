@@ -5,7 +5,7 @@
 // - nf = H(secret, epoch, k) is the tag of the k-th operation in this minute, k < quota.
 // The network rejects a repeated tag: no more than quota operations per minute pass, and who sent them is not visible.
 // msg — the hash of the operation itself: the proof cannot be moved to someone else's operation.
-global D: u32 = 20;
+global D: u32 = 48;
 global TAG_NOTE: Field = 1;
 global TAG_NF: Field = 2;
 global TAG_NODE: Field = 3;

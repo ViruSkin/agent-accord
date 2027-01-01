@@ -21,7 +21,8 @@ export const CRS_PATH = ((): string => {
   }
   return new URL('../crs', import.meta.url).pathname;
 })();
-export const DEPTH = 20;
+/** The depth of every tree of the network: 2^48 leaves. Leaf numbers do not fit into 32 bits: no bit operators on them. */
+export const DEPTH = 48;
 // the BN254 field modulus (Fr)
 export const FR = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
 export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n, MLEAF: 12n, MNF: 13n, MCOMMIT: 14n, TAX: 15n, PURSE: 16n, LIMIT: 17n, RHO: 18n, SEEN: 19n, VIEW: 20n, AUTH: 21n, ADDRESS: 22n, WILL: 23n, BLIND: 24n, TAXKEY: 25n, TAXCT: 26n, TAXARG: 27n, TAXSEAL: 28n, TAXNOTE: 29n, TAXTERMS: 30n } as const;
@@ -75,13 +76,15 @@ export const lineBlind = (nk: bigint, escrow: bigint, payout: number, k: number)
 // ---------- note tree ----------
 export const ZEROS: bigint[] = (() => { const z = [0n]; for (let i = 0; i < DEPTH; i++) z.push(hash([z[i]!, z[i]!], TAG.NODE)); return z; })();
 
+const half = (n: number) => Math.floor(n / 2), sibling = (n: number) => (n % 2 ? n - 1 : n + 1);
+
 /** Append a leaf to the tree by its frontier. Returns the new root. The network stores only the frontier. */
 export function appendLeaf(frontier: bigint[], size: number, leaf: bigint): bigint {
   let cur = leaf, idx = size;
   for (let i = 0; i < DEPTH; i++) {
-    if ((idx & 1) === 0) { frontier[i] = cur; cur = hash([cur, ZEROS[i]!], TAG.NODE); }
+    if (idx % 2 === 0) { frontier[i] = cur; cur = hash([cur, ZEROS[i]!], TAG.NODE); }
     else cur = hash([frontier[i]!, cur], TAG.NODE);
-    idx >>= 1;
+    idx = half(idx);
   }
   return cur;
 }
@@ -92,11 +95,11 @@ export function merklePath(leaves: bigint[], index: number): { path: bigint[]; r
   const path: bigint[] = [];
   let idx = index;
   for (let i = 0; i < DEPTH; i++) {
-    const sib = idx ^ 1;
+    const sib = sibling(idx);
     path.push(sib < level.length ? level[sib]! : ZEROS[i]!);
     const next: bigint[] = [];
     for (let k = 0; k < level.length; k += 2) next.push(hash([level[k]!, k + 1 < level.length ? level[k + 1]! : ZEROS[i]!], TAG.NODE));
-    level = next; idx >>= 1;
+    level = next; idx = half(idx);
   }
   return { path, root: level[0] ?? ZEROS[DEPTH]! };
 }
@@ -117,7 +120,7 @@ export class NoteTree {
     if (from >= this.levels[0]!.length) return;
     for (let i = 0; i < DEPTH; i++) {
       const lower = this.levels[i]!, upper = this.levels[i + 1]!;
-      from >>= 1;
+      from = half(from);
       for (let k = from; k * 2 < lower.length; k++) upper[k] = hash([lower[k * 2]!, k * 2 + 1 < lower.length ? lower[k * 2 + 1]! : ZEROS[i]!], TAG.NODE);
     }
     this.clean = this.levels[0]!.length;
@@ -126,7 +129,7 @@ export class NoteTree {
   path(index: number): { path: bigint[]; root: bigint } {
     this.settle();
     const path: bigint[] = [];
-    for (let i = 0, idx = index; i < DEPTH; i++, idx >>= 1) path.push(this.levels[i]![idx ^ 1] ?? ZEROS[i]!);
+    for (let i = 0, idx = index; i < DEPTH; i++, idx = half(idx)) path.push(this.levels[i]![sibling(idx)] ?? ZEROS[i]!);
     return { path, root: this.root };
   }
 }

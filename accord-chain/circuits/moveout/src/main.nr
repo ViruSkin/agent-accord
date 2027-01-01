@@ -4,7 +4,7 @@
 // is in the tree (without saying which one) and spends it with the nullifier H(sk, line) — it cannot be spent again. back = 0 — before the deadline:
 // lines into the destination deal, the remainder is a note to oneself; back = 1 — after the deadline: everything is a note to oneself. The network does not
 // see the source deal. For taking back (back = 1) the destination need not be known: escrow and terms are zeros.
-global D: u32 = 20;
+global D: u32 = 48;
 global TAG_NOTE: Field = 1;
 global TAG_NODE: Field = 3;
 global TAG_VIEW: Field = 20;
