@@ -93,6 +93,7 @@ repositories' `examples/`, the end-to-end scenarios in `accord-e2e`. The list is
 - ✅ One-time blind tokens: the issuer recognizes its token but not whom it gave it to (ADR 0114)
 - ✅ A reserve behind promises: an insurer or a bank cannot promise more than its reserve bears, and everybody checks their own promise (ADR 0169)
 - 🟨 Other spheres in the demonstration world: shopping with delivery, parking, repairs, taxi, ready meals, booking a master, rental, tickets, hotels, a clinic with an insurer, parcels, trips, repairs at home, city transport, films and music, electricity, second hand, homes for months, mobile, state services, group trips, raising money, vehicles, loans, currency exchange, shares, wages, payments from the state, tenders of enterprises, jobs, a pharmacy, a common house, a family purse, news, insurance, bank deposits and a nursery are there; the rest are added one by one
+- ✅ The accreditors of the network decide by votes and can be replaced; a stolen or lost key does not take the network (ADR 0177)
 - ✅ The trees of the network do not fill up: 2⁴⁸ notes instead of a million (ADR 0176)
 - ✅ A checker of other people's participants: a running shop, indexer or agent in any language (ADR 0174)
 - ✅ A second implementation: a shop in Python written from the specification alone; what it had to guess is now written down (ADR 0175)
