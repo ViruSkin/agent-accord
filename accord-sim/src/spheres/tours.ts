@@ -19,7 +19,7 @@ export const tours: StartSphere = async s => {
 
   return { id: 'tours', async story(t) {
     const [title, place, thb] = t.r.pick(TRIPS), code = `trip-${++n}`;
-    await listed(ix.ix, guide.node, () => guide.addTrip({ code, title, place, starts_in_ms: 60_000, duration_ms: 45_000, decide_before_ms: 15_000, price: { amount: thb * 100, currency: s.currency }, min: 3, max: 6 }, ix.did));
+    await listed(ix.ix, guide.node, () => guide.addTrip({ code, title, place, starts_in_ms: 60_000 * (t.patience ?? 1), duration_ms: 45_000, decide_before_ms: 15_000, price: { amount: thb * 100, currency: s.currency }, min: 3, max: 6 }, ix.did));
     const people = t.r.chance(0.25) ? tourists.slice(0, 2) : tourists;
     t.log(`tours: ${title}, ${people.length} of 3 needed`);
     const booked = [];

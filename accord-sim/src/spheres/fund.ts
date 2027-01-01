@@ -18,7 +18,7 @@ export const fund: StartSphere = async s => {
 
   return { id: 'fund', async story(t) {
     const [title, target] = t.r.pick(GOALS), code = `campaign-${++n}`, enough = !t.r.chance(0.3);
-    await listed(ix.ix, org.node, () => org.addCampaign({ code, title, target: { amount: target * 100, currency: s.currency }, min_pledge: 100_00, decide_in_ms: 60_000, withdraw_before_ms: 20_000 }, ix.did));
+    await listed(ix.ix, org.node, () => org.addCampaign({ code, title, target: { amount: target * 100, currency: s.currency }, min_pledge: 100_00, decide_in_ms: 60_000 * (t.patience ?? 1), withdraw_before_ms: 20_000 }, ix.did));
     t.log(`fund: ${title}, the target is ฿${target}`);
     const given = [];
     for (const a of people) {

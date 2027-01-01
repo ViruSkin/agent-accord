@@ -71,7 +71,7 @@ export class Director {
     this.log = o.log ?? (() => {});
     this.wireShops(); this.wireCarriers(); this.wireArbiters(); this.wireBuyers();
     this.home = new HouseholdLife(w.household, this, makeRand((o.seed ?? 7) + 1), (a, b) => this.pause(a, b), this.log, this.calm);
-    this.spheres = new SpheresLife(w.spheres, { r: makeRand((o.seed ?? 7) + 2), pause: (a, b) => this.pause(a, b), log: this.log }, this.calm, w.spheres.length ? undefined : w.peopled);
+    this.spheres = new SpheresLife(w.spheres, { r: makeRand((o.seed ?? 7) + 2), pause: (a, b) => this.pause(a, b), log: this.log, patience: this.calm > 1 ? 5 : 1 }, this.calm, w.spheres.length ? undefined : w.peopled);
   }
 
   /** A human pause: from min to max seconds, sped up. */
