@@ -1,6 +1,7 @@
 # Specification changes
 
 ## [Unreleased]
+- **Breaking:** every tree of the network has depth 48 instead of 20 (spec 12, ADR 0176): the circuits and the roots are different. `chain.json`, `chain-run.json`, `audit-copies.json` are regenerated.
 - What a second implementation had to guess (ADR 0175) is written down: the derivation of keys and of the one-time key (01), the additional data of sealing (04), the bodies of `verifier.apply` (09), keys from the
   card (10), the contents and context of an audit copy (11), Poseidon2 and the proof format, the opening of a line, the state of a deal, events of `/watch`, the answer to `/tx` (12), the exact form of pickup (`commerce/v1`).
 - Terms are compared as data, not as text (spec 04 §Comparing terms). A page of a journal MAY be shorter than asked (spec 02). Every implementation MUST verify SLH-DSA (spec 01).

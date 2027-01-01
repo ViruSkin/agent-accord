@@ -392,7 +392,7 @@ from the seed `SHA-256(seed ‖ "accord/shielded/view/v0")` as in section 01 §K
 otherwise its absence would tell something. A payer without `view` (a seat, an opening of a line) encrypts for the did, and a wallet MUST try both.
 The blind of a line one puts in SHOULD be `H([nk, escrow, payout, k], BLIND)`, `k` — the place of the line in the transaction (4 — the remainder of a line move): the heirs recognize a refund by it.
 
-**The note tree** has depth 20 (up to 2²⁰ notes). An empty leaf is 0, `Z₀ = 0`, `Zᵢ₊₁ = H([Zᵢ, Zᵢ], NODE)`. The network stores
+**The note tree** has depth 48 (up to 2⁴⁸ notes, ADR 0176), like every other tree of the network in this section. Numbers of leaves do not fit into 32 bits. An empty leaf is 0, `Z₀ = 0`, `Zᵢ₊₁ = H([Zᵢ, Zᵢ], NODE)`. The network stores
 only the frontier of the tree and appends leaves in order. A proof MUST refer to a root that the tree has had at some
 point (the network remembers all roots).
 
@@ -797,8 +797,8 @@ A per-passport limit without the sender's name (following the RLN scheme).
 - **Valid roots** are the current one and those that were current in this minute or the previous one (each has the minute when
   it was last current). The network forgets older ones at the beginning of a block: a proof older than the previous minute
   would not pass anyway, and the set of roots does not grow with the number of participants.
-- **The list is a Merkle tree of depth 20 with stored nodes.** Adding and zeroing a leaf recompute one branch
-  (20 hashes), not all the leaves; a wallet builds the path of its leaf the same way. Nodes are immutable: a draft block that
+- **The list is a Merkle tree of depth 48 with stored nodes.** Adding and zeroing a leaf recompute one branch
+  (48 hashes), not all the leaves; a wallet builds the path of its leaf the same way. Nodes are immutable: a draft block that
   was not accepted does not harm the parent's tree. The root is the same as by definition (over all the leaves).
 - Revocation or expiry of a passport zeroes the leaf; only the new root remains valid, and old proofs
   do not pass.
@@ -809,7 +809,7 @@ A per-passport limit without the sender's name (following the RLN scheme).
 ## Roll of people (ADR 0163)
 One person — one entry, however many passports they have. Votes, reviews and the free share of search are counted by it, limits of operations by passports.
 - `passport.enroll` of a passport of kind `person` that discloses `anchor_network` (section 09 §Reputation anchor, the sphere `network`) puts the person on the roll: a leaf `H([secret_hash, 0], MEMBER)` at the end of
-  a tree of depth 20. The issuer of the passport MUST have the role `people`; otherwise only the list of passports changes. A wallet SHOULD disclose nothing but `ops` and `anchor_network`.
+  a tree of depth 48. The issuer of the passport MUST have the role `people`; otherwise only the list of passports changes. A wallet SHOULD disclose nothing but `ops` and `anchor_network`.
 - **One entry for an anchor.** If the anchor is already there, the former passport leaves both lists in the same transaction.
 - **The secret.** With the same `secret_hash` the person stays the same. Another one counts from the later of now and 30 days after the time since which the former one counted; until then the person is not on the roll.
 - **Leaving.** The entry is zeroed with its passport (revocation, expiry, the verifier no longer accredited or without the role `people`) and is never used again: a person who comes back is at the end of the roll.
@@ -832,7 +832,7 @@ A party to a closed deal adds a ticket with which it later writes a hidden revie
   (section 04), where `issuer` = `subject` and `deal_key` is the key of the role `subject_role`; `secret_hash` is a field
   element. One role — one ticket per deal (`conflict`). The transaction is paid for from the deal's allowance, and the result
   goes to everyone, as with shielded escrow transactions.
-- A leaf `H([secret_hash, 0], MEMBER)` is added to the tree of the participant `subject` (depth 20, the hash as in the
+- A leaf `H([secret_hash, 0], MEMBER)` is added to the tree of the participant `subject` (depth 48, the hash as in the
   anonymous limit list); the new root is remembered forever: the tree only grows, and every former root contained only real
   tickets.
 - `GET /tickets?subject=` → `{ size, root, leaves }` — the leaves of the participant's tree, for the proof.
