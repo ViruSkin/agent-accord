@@ -444,9 +444,14 @@ export class Arbiter {
     return !!d && d.lines.some(l => l && !l.wrong && !!l.appeal === second && l.state === 'locked' && d.plan.payouts[l.payout]?.to === ARBITER_ROLE && l.opening?.currency === fee.currency && l.opening.cap >= fee.amount);
   }
 
-  /** The same, if the deposit has just been made and its event is still on the way to us (a one-off limit on waiting). */
-  private feeSeen(id: HashId, offer: Offer, ms = 5000): Promise<boolean> {
-    if (this.feeFunded(id, offer)) return Promise.resolve(true);
+  /**
+   * The same, if the deposit has just been made. The event about it may be late: the deal is taken from the network anew, with a proof, so a fee that is
+   * there is never denied. Only when the network has none yet is it awaited a little (our node may be a block behind).
+   */
+  private async feeSeen(id: HashId, offer: Offer, ms = 5000): Promise<boolean> {
+    if (this.feeFunded(id, offer)) return true;
+    await this.node.party?.join(id).catch(e => console.error(`deal ${id.slice(7, 15)}: ${(e as Error).message}`));
+    if (this.feeFunded(id, offer)) return true;
     return new Promise(res => {
       const end = (v: boolean) => { off(); clearTimeout(t); res(v); };
       const off = this.node.onEscrow(e => { if (e.escrow === id && this.feeFunded(id, offer)) end(true); });

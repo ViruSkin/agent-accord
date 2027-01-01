@@ -419,6 +419,10 @@ describe('3d. reviews and reputation', () => {
     expect((await disputeDeposit(w.agent, id)).ok).toBe(true);
     await w.agent.openDispute(id, 'not the right thing');
     const closed = closedEv(me(), id);
+    // the arbiter has missed the events about its fee: it finds the deposits in the network itself
+    const seen = arb.a.node.party!.deal(id)!, fees = seen.lines.filter(l => seen.plan.payouts[l.payout]!.to === 'arbiter');
+    expect(fees.length).toBeGreaterThan(0);
+    for (const l of fees) delete seen.lines[l.index];
     await arb.a.rule(id, { amounts: { carrier: (r.summary.delivery as Money).amount }, forfeit: ['seller'], reason: 'the buyer is right' });
     await closed;
     const c = (await me().closureCert(id)).closure;
