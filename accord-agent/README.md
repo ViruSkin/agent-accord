@@ -165,6 +165,8 @@ bun run cli fact <id> received --data data/me --chain http://127.0.0.1:7600 --ch
 bun run cli bank-set --data data/me <did>=http://127.0.0.1:7800                 # own bank: payment from the account (ADR 0102)
 bun run cli bank-fund 50000 --currency RUB --data data/me --chain http://127.0.0.1:7600 --chain-id accord-local   # from the account to the wallet
 bun run cli cash-out 50000 --currency RUB --data data/me --chain http://127.0.0.1:7600 --chain-id accord-local    # from the wallet to the account
+bun run cli pay <did>=<url> 5000 --currency RUB --light --copy <storage did>=<url> --data data/me --chain … --chain-id …   # a phone: a light wallet with a copy in a storage (ADR 0180)
+bun run cli restore --light --copy <storage did>=<url> --data data/new --chain … --chain-id …                              # a new device with only the key file
 bun test
 ```
 

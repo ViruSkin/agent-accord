@@ -28,13 +28,14 @@ Usage: bun run cli <command> [options]    data: --data <directory> or ACCORD_DAT
   keys rotate [--next <file>] [--after <file>] [--leaked]
                                 rotate the keys to the set announced in advance (the next-key secret, by default next-key.json
                                 in the gateway directory — it SHOULD be kept off this machine); same did, passport and wallet
-  serve [--port 7700] --chain <network did>=<node url> --chain-id <network name> [--accreditor <did>=<url> …] [--require-arbiter] [--indexer <url> …] [--taxi-indexer <did>=<url>] [--rental] [--clinic] [--insurer <did>=<url> …] [--tickets] [--media] [--board] [--news] [--jobs]
+  serve [--port 7700] --chain <network did>=<node url> --chain-id <network name> [--accreditor <did>=<url> …] [--require-arbiter] [--indexer <url> …] [--taxi-indexer <did>=<url>] [--rental] [--clinic] [--insurer <did>=<url> …] [--tickets] [--media] [--board] [--news] [--jobs] [--light] [--copy <did>=<url>]
+                                --light — do not keep the common history of the network; --copy — an encrypted copy of the wallet in a storage
                                 arbiters: everyone accredited by the accreditors you trust; the one for a deal is
                                 drawn by the network from those shared with the other parties
                                 start the gateway: MCP on /mcp, confirmations for the person on /confirm
 `;
 const { values: o, positionals: [cmd, sub, arg] } = parseArgs({ allowPositionals: true, options: {
-  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' }, 'taxi-indexer': { type: 'string' }, rental: { type: 'boolean' }, clinic: { type: 'boolean' }, insurer: { type: 'string', multiple: true }, tickets: { type: 'boolean' }, media: { type: 'boolean' }, board: { type: 'boolean' }, news: { type: 'boolean' }, jobs: { type: 'boolean' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' } } });
+  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' }, 'taxi-indexer': { type: 'string' }, rental: { type: 'boolean' }, clinic: { type: 'boolean' }, insurer: { type: 'string', multiple: true }, tickets: { type: 'boolean' }, media: { type: 'boolean' }, board: { type: 'boolean' }, news: { type: 'boolean' }, jobs: { type: 'boolean' }, light: { type: 'boolean' }, copy: { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' } } });
 const dir = o.data ?? process.env.ACCORD_DATA ?? 'data';
 try {
   switch (cmd) {
@@ -62,7 +63,8 @@ try {
     case 'serve': {
       if (!o.chain?.includes('=') || !o['chain-id']) throw new Error('--chain <network did>=<node url> and --chain-id <network name> are required');
       const { TrustFeed } = await import('accord-core');
-      const chain = { did: o.chain.slice(0, o.chain.indexOf('=')) as Did, url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'] };
+      const chain = { did: o.chain.slice(0, o.chain.indexOf('=')) as Did, url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'],
+        ...(o.light ? { light: true as const } : {}), ...(o.copy ? { copy: { did: o.copy.slice(0, o.copy.indexOf('=')) as Did, url: o.copy.slice(o.copy.indexOf('=') + 1) } } : {}) };
       const gw = await Gateway.open(dir);
       const feed = new TrustFeed(gw.agent.keys, Object.fromEntries((o.accreditor ?? []).map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)])) as Record<Did, string>);
       await feed.start();

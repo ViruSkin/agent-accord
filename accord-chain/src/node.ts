@@ -5,14 +5,16 @@ import { takePublic, type TakeInputs } from './will.ts';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, renameSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalBytes, concat, utf8, fromB64u, toB64u, signBytes, verifyBytes, isDid, signChainClosure, closureCertBytes, type ChainClosure, type Did, type HashId, type Json, type KeyPair, closeOnSilence, reconnectPause, readCapped, WS_IDLE_S } from 'accord-core';
-import { brief, POOL_PAGE } from './store.ts';
+import { brief, POOL_PAGE, type Brief } from './store.ts';
+import { CHUNK, groupHash, groupOf, leafBytes, MAX_CHUNKS, MAX_GROUP_BITS, treePart, type TreeName } from './light.ts';
+import { MemberTree, memberTreeOf } from './members.ts';
 import { Machine, resultForAll, genesisBound, genesisState, keyHistoryOf, nextDeadline, rollAt, validatorsOf, type ChainEvent, type Genesis, type PoolOutput, type State } from './state.ts';
 import { stateProof, type StateKey } from './merkle.ts';
 import { MAX_BLOCK_BYTES, MAX_BLOCK_TXS, blockId, blockHeader, buildBlock, commitOk, verifyBlock, type Block, type Commit, type Executed, type Vote } from './block.ts';
 import { Consensus, type ConsensusMemory, type ConsensusMsg } from './consensus.ts';
 import { MAX_TX_BYTES, proofBinding, txErrors, txId, signTx, type Tx } from './tx.ts';
 import { accountView } from './views.ts';
-import { hex, proofQueue, verifyWith, transferPublic, lockPublic, claimPublic, ratePublic, purseLockPublic, pursePayPublic, groupSumPublic, movePublic, moveOutPublic, type MoveInputs, type MoveOutInputs, type GroupSumInputs, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, claimTaxPublic, type ClaimTaxInputs, personPublic, type PersonInputs } from './zk.ts';
+import { hex, unhex, NoteTree, proofQueue, verifyWith, transferPublic, lockPublic, claimPublic, ratePublic, purseLockPublic, pursePayPublic, groupSumPublic, movePublic, moveOutPublic, type MoveInputs, type MoveOutInputs, type GroupSumInputs, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, claimTaxPublic, type ClaimTaxInputs, personPublic, type PersonInputs } from './zk.ts';
 import type { NoteCipher } from './notes.ts';
 
 const SHIELDED = new Set(['shield.mint', 'shield.deposit', 'shield.transfer', 'shield.withdraw', 'shield.redeem', 'shield.escrow.open', 'shield.escrow.deposit', 'shield.escrow.claim', 'shield.escrow.move', 'shield.escrow.spend', 'shield.move.out', 'group.sum', 'will.take']);
@@ -89,6 +91,41 @@ type Sock = { send(s: string): unknown; close(): unknown };
 /** A link to another node: what we asked it, who it has proven to be, how many old blocks it may still ask for. */
 interface Link { sock: Sock; c: string; did: Did | null; budget: number; at: number; busy: number }
 
+/** A subscriber. light — not the whole network but these groups of it (spec 12 §Light wallet). */
+interface Watcher { did: Did; light?: { bits: number; groups: Set<number> } }
+/** How many groups one light wallet may follow. */
+const MAX_GROUPS = 4096;
+const lightOf = (x: unknown): { bits: number; groups: Set<number> } | null => {
+  const l = x as { bits?: unknown; groups?: unknown } | null;
+  if (!l || !Number.isInteger(l.bits) || (l.bits as number) < 0 || (l.bits as number) > MAX_GROUP_BITS || !Array.isArray(l.groups) || l.groups.length > MAX_GROUPS || !l.groups.every(g => Number.isInteger(g) && g >= 0 && g < 2 ** (l.bits as number))) return null;
+  return { bits: l.bits as number, groups: new Set(l.groups as number[]) };
+};
+/** What one operation (or the deadlines at the start of a block) has done, and the ids it concerns: an operation, deals, purses. */
+interface Batch { hashes: number[]; events: ChainEvent[] }
+function batchesOf(events: ChainEvent[]): Batch[] {
+  const out: Batch[] = [];
+  let ids = new Set<string>(), own: ChainEvent[] = [];
+  const end = () => { if (own.length) out.push({ hashes: [...ids].map(groupHash), events: own }); ids = new Set(); own = []; };
+  for (const e of events) {
+    own.push(e);
+    if (e.kind === 'pescrow') ids.add(e.id);
+    if (e.kind === 'purse') ids.add(e.purse);
+    if (e.kind === 'tx') { ids.add(e.id); end(); }
+  }
+  end();
+  return out;
+}
+const IN_GROUPS = new Set(['pescrow', 'pool', 'tx', 'member']);
+/** What of these a subscriber hears: their own and the common ones; a light wallet — the common ones of its groups, without the encrypted notes. */
+function heardBy(w: Watcher, all: ChainEvent[], batches: () => Batch[]): ChainEvent[] {
+  const l = w.light, mine = (e: ChainEvent) => e.to.includes(w.did), common = (e: ChainEvent) => !!(e as { all?: true }).all;
+  if (!l) return all.filter(e => mine(e) || common(e));
+  return batches().flatMap(b => {
+    const near = b.hashes.some(h => l.groups.has(groupOf(h, l.bits)));
+    return b.events.filter(e => mine(e) || (common(e) && (!IN_GROUPS.has(e.kind) || (near && e.kind !== 'member')))).map(e => (e.kind === 'pool' ? { ...e, outputs: e.outputs.map(brief) as PoolOutput[] } : e));
+  });
+}
+
 export interface NodeOptions {
   dir: string;
   genesis: Genesis;
@@ -114,9 +151,9 @@ export class ChainNode {
   private links = new Map<Sock, Link>();
   private mempoolBytes = 0;
   private bySender = new Map<Did, number>();
-  private watchers = new Map<Sock, Did>();
+  private watchers = new Map<Sock, Watcher>();
   /** The events of recent blocks: to resend to a subscriber whose connection broke (from the height up to which it received everything). */
-  private recent: { height: number; time: number; events: Executed['events'] }[] = [];
+  private recent: { height: number; time: number; events: Executed['events']; batches?: Batch[] }[] = [];
   private blockListeners = new Set<(b: Block, ev: ChainEvent[], results: Executed['results']) => void>();
   private deadlineTimer: ReturnType<typeof setTimeout> | null = null;
   private server: ReturnType<typeof Bun.serve>;
@@ -134,6 +171,9 @@ export class ChainNode {
   private proofOk = (id: HashId) => this.verified.has(id);
   /** Notes and nullifiers — for snapshots to wallets. */
   private outputs: PoolOutput[] = [];
+  private tree = new NoteTree();
+  /** Notes that came from deals and purses, with the groups these belong to: for a light wallet that was away. */
+  private marked: { at: number; hashes: number[]; outputs: Brief[]; nullifiers: string[] }[] = [];
   private nullifiers: string[] = [];
   private members: { index: number; leaf: string }[] = [];
   /** Validators' signatures under deal closure certificates (spec 07). */
@@ -211,8 +251,13 @@ export class ChainNode {
   // ---------- operations ----------
   private notePool(events: ChainEvent[]) {
     for (const e of events) {
-      if (e.kind === 'pool') { this.outputs.push(...e.outputs); this.nullifiers.push(...e.nullifiers); }
+      if (e.kind === 'pool') { for (const o of e.outputs) { this.outputs.push(o); this.tree.set(o.index, unhex(o.cm)); } for (const n of e.nullifiers) this.nullifiers.push(n); }
       if (e.kind === 'member') this.members.push({ index: e.index, leaf: e.leaf });
+    }
+    for (const b of batchesOf(events)) {
+      if (!b.events.some(e => e.kind === 'pescrow' || e.kind === 'purse')) continue;
+      const pools = b.events.filter(e => e.kind === 'pool'), outputs = pools.flatMap(e => e.outputs.map(brief));
+      if (outputs.length) this.marked.push({ at: outputs[0]!.index, hashes: b.hashes, outputs, nullifiers: pools.flatMap(e => e.nullifiers) });
     }
   }
 
@@ -284,7 +329,8 @@ export class ChainNode {
   private refused(tx: Tx, id: HashId, error: string) {
     const all = resultForAll(tx);
     const s = JSON.stringify({ t: 'events', height: this.state.height, time: this.state.time, events: [{ kind: 'tx', id, from: tx.from, type: tx.type, ok: false, error }] });
-    for (const [sock, did] of this.watchers) if (all || did === tx.from) try { sock.send(s); } catch { /* */ }
+    const h = groupHash(id);
+    for (const [sock, w] of this.watchers) if (w.did === tx.from || (all && (!w.light || w.light.groups.has(groupOf(h, w.light.bits))))) try { sock.send(s); } catch { /* */ }
   }
 
   private build(): Block {
@@ -510,10 +556,11 @@ export class ChainNode {
 
   // ---------- subscribers ----------
   private deliver(b: Block, exec: Executed) {
-    this.recent.push({ height: b.height, time: b.time, events: exec.events });
+    const last: ChainNode['recent'][number] = { height: b.height, time: b.time, events: exec.events };
+    this.recent.push(last);
     if (this.recent.length > RECENT_BLOCKS) this.recent.shift();
-    for (const [sock, did] of this.watchers) {
-      const mine = exec.events.filter(e => e.to.includes(did) || (e as { all?: true }).all);
+    for (const [sock, w] of this.watchers) {
+      const did = w.did, mine = heardBy(w, exec.events, () => last.batches ??= batchesOf(exec.events));
       if (!mine.length) continue;
       // the account anew — if money or stakes moved where we are a party or the beneficiary
       const account = mine.some(e => e.kind === 'account' || e.kind === 'stake' || e.kind === 'redemption' || e.kind === 'succession');
@@ -522,14 +569,35 @@ export class ChainNode {
   }
 
   /** Resend the events of the blocks after since: only one's own and the common ones, as in ordinary delivery. */
-  private replay(sock: Sock, did: Did, since: number) {
+  private replay(sock: Sock, w: Watcher, since: number) {
+    const did = w.did;
     for (const r of this.recent) {
       if (r.height <= since) continue;
-      const mine = r.events.filter(e => e.to.includes(did) || (e as { all?: true }).all);
+      const mine = heardBy(w, r.events, () => r.batches ??= batchesOf(r.events));
       if (!mine.length) continue;
       const account = mine.some(e => e.kind === 'account' || e.kind === 'stake' || e.kind === 'redemption' || e.kind === 'succession');
       try { sock.send(JSON.stringify({ t: 'events', height: r.height, time: r.time, events: mine.map(({ to: _to, ...e }) => { const { all: _a, ...rest } = e as typeof e & { all?: true }; return rest; }), ...(account ? { account: accountView(this.state, did) } : {}) })); } catch { /* */ }
     }
+  }
+
+  /** Open deals, in these groups only for a light wallet. */
+  private openDeals(l?: { bits: number; groups: Set<number> }) { return Object.values(this.state.pescrows).filter(e => e.state === 'locked' && (!l || l.groups.has(groupOf(groupHash(e.id), l.bits)))); }
+  /** The roll of people as it was when a ballot was opened: one tree for everybody who votes. */
+  private rolls = new Map<string, { leaves: string[]; tree: MemberTree }>();
+  /** A tree of the network for light wallets: its nodes and its leaves. */
+  private treeOf(of: TreeName, ballot: string | null): { at(level: number, i: number): bigint | undefined; size: number; root: bigint; leaves(from: number, to: number): string[] } | null {
+    if (of === 'notes') return { at: (l, i) => this.tree.at(l, i), size: this.outputs.length, root: this.tree.root, leaves: (a, b) => this.outputs.slice(a, b).map(o => o.cm) };
+    const s = this.state, list = of === 'members' ? s.members : s.people ?? { leaves: [], root: hex(MemberTree.empty().root) };
+    let x = { leaves: list.leaves, tree: ballot === null ? memberTreeOf(s, list, of) : null as MemberTree | null };
+    if (ballot !== null) {
+      const was = s.ballots?.[ballot];
+      if (of !== 'people' || !was?.roll || was.closed) return null;
+      let r = this.rolls.get(ballot);
+      if (!r) { const leaves = rollAt(s, was.roll); this.rolls.set(ballot, r = { leaves, tree: MemberTree.of(leaves.map(unhex)) }); if (this.rolls.size > 4) this.rolls.delete(this.rolls.keys().next().value!); }
+      x = r;
+    }
+    const tree = x.tree!;
+    return { at: (l, i) => tree.at(l, i), size: x.leaves.length, root: tree.root, leaves: (a, b) => x.leaves.slice(a, b) };
   }
 
   private serve() {
@@ -587,7 +655,35 @@ export class ChainNode {
           try { key = JSON.parse(url.searchParams.get('key') ?? ''); if (!Array.isArray(key) || !key.every(x => typeof x === 'string' || Number.isSafeInteger(x))) throw 0; } catch { return Response.json({ error: 'key: a JSON array of strings and numbers' }, { status: 400 }); }
           const d = node.decided();
           if (!d) return Response.json({ error: 'there are no blocks yet' }, { status: 404 });
-          return Response.json({ block: blockHeader(d.block), commit: d.commit, proof: stateProof(node.state, key), head: stateProof(node.state, ['head']) });
+          // several at once: a light wallet hides the one it needs among others
+          const more = url.searchParams.getAll('key').slice(1, 16).map(x => { try { const k = JSON.parse(x) as StateKey; return Array.isArray(k) && k.every(y => typeof y === 'string' || Number.isSafeInteger(y)) ? k : null; } catch { return null; } });
+          if (more.some(k => !k)) return Response.json({ error: 'key: a JSON array of strings and numbers' }, { status: 400 });
+          return Response.json({ block: blockHeader(d.block), commit: d.commit, proof: stateProof(node.state, key), head: stateProof(node.state, ['head']), ...(more.length ? { more: more.map(k => stateProof(node.state, k!)) } : {}) });
+        }
+        // parts of the trees for light wallets (spec 12 §Light wallet): a whole chunk, never a single path
+        if (url.pathname === '/tree' || url.pathname === '/tree/leaves') {
+          const q = url.searchParams, of = q.get('of') as TreeName, num = (x: string | null) => (x !== null && /^\d{1,15}$/.test(x) ? Number(x) : -1);
+          const t = ['notes', 'members', 'people'].includes(of) ? node.treeOf(of, q.get('ballot')) : null;
+          if (!t) return Response.json({ error: 'no such tree' }, { status: 404 });
+          if (url.pathname === '/tree') {
+            const chunks = (q.get('chunks') ?? '').split(',').map(num);
+            if (chunks.length > MAX_CHUNKS || chunks.some(c => c < 0 || c * CHUNK >= Math.max(1, t.size))) return Response.json({ error: `chunks: up to ${MAX_CHUNKS} numbers inside the tree` }, { status: 400 });
+            return Response.json(treePart(t.at, t.size, t.root, chunks));
+          }
+          const c = num(q.get('chunk')), from = num(q.get('from') ?? '0');
+          if (c < 0 || from < 0 || from > CHUNK) return Response.json({ error: 'chunk, from: numbers' }, { status: 400 });
+          return new Response(leafBytes(t.leaves(c * CHUNK + from, (c + 1) * CHUNK)) as Uint8Array<ArrayBuffer>, { headers: { 'content-type': 'application/octet-stream' } });
+        }
+        // what deals and purses of these groups have put into the note tree since this place, and hidden moves by the groups of their lines
+        if (url.pathname === '/groups') {
+          const q = url.searchParams, l = lightOf({ bits: Number(q.get('bits')), groups: (q.get('groups') ?? '').split(',').filter(Boolean).map(Number) }), from = Number(q.get('from') ?? 0);
+          if (!l || !Number.isSafeInteger(from)) return Response.json({ error: 'bits, groups, from' }, { status: 400 });
+          const near = (h: number[]) => h.some(x => l.groups.has(groupOf(x, l.bits)));
+          if (q.get('hidden') === '1') return Response.json(Object.fromEntries(Object.entries(node.state.hidden_lines ?? {}).filter(([cm]) => near([groupHash(cm)]))));
+          const found: ChainNode['marked'] = [];
+          let next: number | null = null;
+          for (const m of node.marked) if (m.at >= from && near(m.hashes)) { if (found.length === POOL_PAGE) { next = m.at; break; } found.push(m); }
+          return Response.json({ batches: found.map(m => ({ outputs: m.outputs, nullifiers: m.nullifiers })), next });
         }
         // the roll of people (ADR 0163): now or as it was when a ballot was opened
         if (url.pathname === '/roll') {
@@ -636,6 +732,18 @@ export class ChainNode {
         open(ws) { if (ws.data.kind === 'p2p') node.link(ws as unknown as Sock); else ws.send(JSON.stringify({ t: 'challenge', c: ws.data.c })); },
         message(ws, msg) {
           if (ws.data.kind === 'p2p') { node.onPeer(ws as unknown as Sock, String(msg)); return; }
+          const known = node.watchers.get(ws as unknown as Sock);
+          if (known) {
+            // a light wallet follows other groups from now on: their open deals come at once, then the events
+            let f: { t?: string; n?: number; groups?: unknown };
+            try { f = JSON.parse(String(msg)); } catch { return; }
+            const l = known.light && f?.t === 'follow' ? lightOf({ bits: known.light.bits, groups: f.groups }) : null;
+            if (!l) { ws.close(); return; }
+            const fresh = new Set([...l.groups].filter(g => !known.light!.groups.has(g)));
+            known.light = l;
+            ws.send(JSON.stringify({ t: 'following', n: f.n, height: node.state.height, pescrows: fresh.size ? node.openDeals({ bits: l.bits, groups: fresh }) : [] }));
+            return;
+          }
           // a participant's subscription to their own account: a signed answer to the challenge of this connection
           let w: { chain: string; did: Did; c: string; sig: string };
           if (msg.length > MAX_WATCH_HELLO || node.watchers.size >= MAX_WATCHERS) { ws.close(); return; }
@@ -643,14 +751,19 @@ export class ChainNode {
           let ok = false;
           try { ok = w.chain === node.state.chain && isDid(w.did) && w.c === ws.data.c && verifyBytes(w.did, fromB64u(w.sig), watchBytes(w), { live: true, history: keyHistoryOf(node.state, w.did) }); } catch { ok = false; }
           if (!ok) { ws.close(); return; }
-          node.watchers.set(ws as unknown as Sock, w.did);
+          const raw = (w as { light?: unknown }).light, light = raw === undefined ? undefined : lightOf(raw);
+          if (light === null) { ws.close(); return; }
+          const watcher: Watcher = { did: w.did, ...(light ? { light } : {}) };
+          node.watchers.set(ws as unknown as Sock, watcher);
           const since = (w as { since?: unknown }).since, have = (w as { have?: { outputs?: unknown; nullifiers?: unknown } }).have;
           // whoever keeps the history between starts is given only what has come after it
           const from = (n: unknown, all: unknown[]) => (Number.isSafeInteger(n) && (n as number) >= 0 ? Math.min(n as number, all.length) : 0), o = from(have?.outputs, node.outputs), nf = from(have?.nullifiers, node.nullifiers);
-          ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, account: accountView(node.state, w.did), pool: { outputs: o ? node.outputs.slice(o) : node.outputs, nullifiers: nf ? node.nullifiers.slice(nf) : node.nullifiers }, members: node.members, wills: Object.keys(node.state.wills ?? {}).filter(id => node.state.wills![id]!.state === 'open'), keys: node.state.key_rotations ?? {},
+          const first = node.recent[0]?.height ?? node.state.height + 1, wills = Object.entries(node.state.wills ?? {}).filter(([, x]) => x.state === 'open'), after = Number((raw as { after?: unknown } | undefined)?.after ?? 0);
+          if (light) ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, first, account: accountView(node.state, w.did), wills: wills.filter(([, x]) => (x.at ?? 0) >= after).map(([id]) => id), keys: node.state.key_rotations ?? {}, pescrows: node.openDeals(light) }));
+          else ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, first, account: accountView(node.state, w.did), pool: { outputs: o ? node.outputs.slice(o) : node.outputs, nullifiers: nf ? node.nullifiers.slice(nf) : node.nullifiers }, members: node.members, wills: wills.map(([id]) => id), keys: node.state.key_rotations ?? {},
             // open shielded deals also go to everyone: who a party is, they learn by their own keys and openings
-            pescrows: Object.values(node.state.pescrows).filter(e => e.state === 'locked') }));
-          if (Number.isSafeInteger(since)) node.replay(ws as unknown as Sock, w.did, since as number);
+            pescrows: node.openDeals() }));
+          if (Number.isSafeInteger(since)) node.replay(ws as unknown as Sock, watcher, since as number);
         },
         close(ws) {
           node.watchers.delete(ws as unknown as Sock);

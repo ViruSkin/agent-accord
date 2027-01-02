@@ -6,6 +6,7 @@ export * from './auction.ts';
 export * from './device.ts';
 export * from './purse.ts';
 export * from './will.ts';
+export * from './paid.ts';
 export * from './claim.ts';
 export * from './on-behalf.ts';
 export * from './reserve.ts';

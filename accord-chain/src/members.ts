@@ -24,6 +24,12 @@ export class MemberTree {
     return new MemberTree(build(0, DEPTH), leaves.length);
   }
   get root(): bigint { return hOf(this.top, DEPTH); }
+  /** A node by level and number; undefined — an empty subtree. */
+  at(level: number, i: number): bigint | undefined {
+    let n = this.top;
+    for (let l = DEPTH; l > level && n; l--) n = Math.floor(i / 2 ** (l - 1 - level)) % 2 ? n.r : n.l;
+    return n?.h;
+  }
   /** A new tree with the leaf index = leaf; the former one does not change. */
   set(index: number, leaf: bigint): MemberTree {
     if (!Number.isSafeInteger(index) || index < 0 || index >= 2 ** DEPTH) throw new Error('the leaf number is outside the tree');

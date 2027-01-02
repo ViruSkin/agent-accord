@@ -263,7 +263,7 @@ Each transaction spends one unit of the sender's allowance of transactions. The 
 ## Issuer account (ADR 0102)
 There is no separate "bank payment" mode: a bank takes part in settlement as an issuer. It keeps clients' accounts in the
 national currency itself, outside the network. The messages are envelopes to the issuer (section 10).
-- **Payment from an account** — `issuer.fund { amount, currency, to }` → `issuer.funded { tx }`. `to` is the client's
+- **Payment from an account** — `issuer.fund { amount, currency, to }` → `issuer.funded { tx, sealed? }` (`sealed` — the slip of the note, §Light wallet). `to` is the client's
   shielded address. The issuer MUST first debit `amount` from the account of the envelope's sender, then issue exactly that
   amount to `to` (`shield.mint`). If the issuance did not go through, the issuer MUST return the amount to the account — but only when it knows that it
   did not: if the answer was lost, the outcome is learned from the network (the transaction either appears before it expires, or
@@ -925,6 +925,28 @@ decided block with a time not earlier than T. Before T nobody knows it, after T 
 - **Restarting a node.** A node stores, next to a block, the result of checking the proofs of its transactions, and on recovery
   executes the blocks with that result rather than treating all proofs as valid: otherwise a transaction with an invalid proof
   would change the state, and the root would not match.
+
+## Light wallet (ADR 0180)
+A wallet that does not follow the whole network. It MUST NOT ask a node about one note, one line or one deal of its own: everything is asked for in portions that hold many others. A full wallet needs nothing of this section except telling.
+
+- **Slip.** Whoever makes a note for somebody else SHOULD tell its owner: `{ v: 0, owner, value, currency, rho, cm, index }` — what §Notes hashes, the result and the place in the tree. It is sent only sealed (section 4):
+  `accord.paid { sealed }` → `{ ok: true }` to a person; `sealed` in `issuer.funded`; `{ t: "note", slip }` in `purse.message` to the members of a purse. A message that did not get through SHOULD be repeated until the recipient answers. The
+  recipient MUST recompute `cm`, MUST check that `owner` is theirs and that the leaf `index` of the tree is `cm`, and only then count the money. Lines of deals need no slip: their openings are in the events.
+- **Chunks.** The leaves of a tree are divided into chunks of 2¹⁶, a chunk into blocks of 2⁸. `of` — `notes`, `members` (the list of passports) or `people` (the roll; `ballot=<id>` — as it was when the ballot was opened).
+  - `GET /tree?of=&chunks=c1,c2` (up to 16) → `{ size, root, chunks: { c: { mid, up } } }`: `mid` — the nodes of level 8 inside the chunk, without the empty ones at the end; `up` — the siblings on the way from the chunk to the root.
+  - `GET /tree/leaves?of=&chunk=&from=` → the leaves of the chunk from this one on, 32 bytes each, most significant first.
+  - The wallet takes the leaves of the whole chunk, finds its own, computes the block and the rest of the path up to `root`, and MUST check `root` by a proof of the leaf `["pool_root", root]`, `["members"]`, `["people"]` or `["ballot", id]`. What lies inside a
+    full chunk of `notes` does not change: it SHOULD be kept.
+- **Groups.** The group of an id is the first `bits` bits of SHA-256 of it as text. Ids are those of deals, joint purses and one's own transactions, and for a hidden move the hash of the line. `bits` = max(0, ⌊log₂(notes / 2¹⁶)⌋ − 6), at most 24.
+  - In `/watch` the answer to the challenge has `light: { bits, groups, after }` (`after` — the height up to which the wallet has heard). The node then sends events of deals, purses and results only for these groups, new notes without the encrypted part
+    and only those made by them, and no changes of the list of passports. `{ t: "follow", n, groups }` replaces the set of groups; the answer is `{ t: "following", n, height, pescrows }` — the deals of the new groups as they are now.
+  - `first` in the snapshot is the earliest block whose events the node remembers. If the participant has heard less, full or light, it MUST take the state of its deals anew.
+  - `GET /groups?bits=&groups=&from=` → `{ batches: [{ outputs, nullifiers }], next }` — what these groups have put into the tree since the place `from`; `hidden=1` — leaves of hidden moves.
+- **Proofs.** `/proof` with several `key` (up to 16) → the other proofs in `more`. Asking about its deal, a wallet SHOULD add seven others from the same groups, always the same ones for this deal.
+- **Sending.** A wallet MAY send a transaction through another node than the one it listens to: the node that receives it first could otherwise join it with the did of the subscription.
+- **Spent elsewhere.** A wallet knows its spendings from the results of its own transactions. If a nullifier turns out to be used already, it checks the leaf `["nullifier", nf]` and drops the note.
+- **Copy.** A wallet SHOULD keep an encrypted copy in a storage (section 13) after every change, and release the previous one only when the new one is confirmed. The format of a copy is the wallet's own business: nobody else reads it. The key MUST
+  come from the owner's keys, and the keys MUST NOT be in the copy. Without a copy the money is restored by a full reading, but the one-time keys of unfinished deals and of joint purses are not (§Node and participants).
 
 ## State root (v1, ADR 0031)
 `state` in a block is the **state root**: the root of a sparse Merkle tree over the state leaves. It does not depend on

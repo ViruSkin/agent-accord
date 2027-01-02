@@ -1,6 +1,8 @@
 # Specification changes
 
 ## [Unreleased]
+- The light wallet (spec 12 §Light wallet, ADR 0180): `GET /tree`, `/tree/leaves`, `/groups`, several `key` in `/proof`, `light` and `follow` in `/watch`, `first` in the snapshot; the message `accord.paid`; `sealed` in `issuer.funded`; `note` in
+  `purse.message`; `storage.list` (spec 13).
 - The history of notes by pages (`GET /pool`), `have` in the answer to the challenge of `/watch`: a wallet reads every note once (spec 12 §Node and participants, ADR 0179).
 - **Breaking:** the council of accreditors (spec 12 §Council, ADR 0177): decisions by `k` votes, `council.change`, `council.vote`, `council.withdraw`, `council` in the genesis, leaves `council` and `decision`; `accreditors` is no longer in
   the leaf `config`, `by` of an accreditation is a list.

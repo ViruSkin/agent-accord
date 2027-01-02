@@ -1,5 +1,6 @@
 // Network client: signs operations, sends them to a node and learns the result by subscription — without polling.
-import { brief, POOL_PAGE, PoolStore, type Brief } from './store.ts';
+import { brief, POOL_PAGE, PoolStore, type Brief, type SavedLight } from './store.ts';
+import { DECOYS, groupBits, groupHash, groupOf, LightTrees } from './light.ts';
 import { closeOnSilence, reconnectPause, anchorRotations, canonicalString, useTag, holdingTag, statusTag, type Anchored, type AuditTag, type Did, type HashId, type Json, type KeyPair, type UnsignedDocument } from 'accord-core';
 import { signTx, txId, type Tx, type TxType } from './tx.ts';
 import { signWatch } from './node.ts';
@@ -10,7 +11,10 @@ import { verifyStateProof, type StateKey, type StateProof } from './merkle.ts';
 import type { AccountView } from './views.ts';
 import { genesisBound, genesisState, validatorsOf, type AuditConfig, type AuditCopy, type Genesis, type PoolOutput } from './state.ts';
 
-export interface TxResult { id: HashId; ok: boolean; error: string | null; height: number }
+export interface TxResult { id: HashId; ok: boolean; error: string | null; height: number;
+  /** The places its outputs took in the note tree. */ outputs?: Brief[] }
+/** A light wallet (spec 12 §Light wallet). bits — into how many groups the events are divided (by itself — by the size of the network); via — nodes the operations go through: not the one that serves us. */
+export interface LightOptions { bits?: number; via?: string[] }
 export type ClientEvent = Record<string, unknown> & { kind: string };
 
 /**
@@ -179,7 +183,76 @@ export class ChainClient {
   private closed = false;
   private constructor(readonly url: string, readonly keys: KeyPair, readonly chain: string, private ws: WebSocket, readonly trust: ChainTrust, readonly store: PoolStore | null = null) { this.heard = Heard.of(url, chain); }
   /** The value of a state leaf (null — there is none), proven under the decision of the validators. */
-  async proven(key: StateKey): Promise<Json | null> { return (await provenState(this.url, key, this.trust)).value; }
+  async proven(key: StateKey): Promise<Json | null> {
+    if (!this.light || key[0] !== 'pescrow') return (await provenState(this.url, key, this.trust)).value;
+    // which deal is ours is not shown: it is asked for among others of its group, every time among the same ones
+    const id = String(key[1]), among = [id, ...this.decoys(id)].sort();
+    return (await provenStates(this.url, among.map(x => ['pescrow', x]), this.trust)).values[among.indexOf(id)]!;
+  }
+
+  // ---------- a light wallet (spec 12 §Light wallet, ADR 0180) ----------
+  /** Not null — the client does not follow the whole network: pool and members stay empty. */
+  light: { bits: number; via: string[]; trees: LightTrees; state: SavedLight } | null = null;
+  private ids = new Map<string, number>();
+  private groups = new Set<number>();
+  /** Open deals of our groups, ours among them. */
+  private near = new Set<string>();
+  private asked = 0;
+  private helloAt = 0;
+  private acks = new Map<number, () => void>();
+  private decoys(id: string): string[] {
+    const s = this.light!.state, had = (s.hide[id] ??= []);
+    if (had.length < DECOYS) {
+      const g = groupOf(groupHash(id), this.light!.bits), free = [...this.near].filter(x => x !== id && !had.includes(x) && groupOf(groupHash(x), this.light!.bits) === g);
+      while (had.length < DECOYS && free.length) had.push(free.splice(crypto.getRandomValues(new Uint32Array(1))[0]! % free.length, 1)[0]!);
+      if (had.length) this.keepLight();
+    }
+    return had;
+  }
+  /** Whether this deal is open on the network, as far as our groups show. */
+  nearby(id: string): boolean { return this.near.has(id); }
+  private keepLight() { if (this.light) this.store?.saveLight(this.light.state); }
+  /** Hear of these deals, purses or operations from now on. Ready when the node has confirmed: nothing after that is missed. */
+  async follow(...ids: string[]): Promise<void> {
+    if (!this.light) return;
+    const was = this.groups.size;
+    for (const id of ids) { const g = groupOf(groupHash(id), this.light.bits); this.ids.set(id, g); this.groups.add(g); }
+    if (this.groups.size !== was) await this.sayGroups();
+    else if (this.acks.size) await new Promise<void>(r => { const n = this.asked, f = this.acks.get(n); this.acks.set(n, () => { f?.(); r(); }); });
+  }
+  /** No longer of interest. The group goes with the next change: leaving it at this very moment would say that something has ended. */
+  unfollow(...ids: string[]) { for (const id of ids) { this.ids.delete(id); if (this.light) delete this.light.state.hide[id]; } }
+  private sayGroups(): Promise<void> {
+    this.groups = new Set(this.ids.values());
+    const n = ++this.asked, done = new Promise<void>(r => this.acks.set(n, r));
+    // without a connection the groups go with the next hello
+    if (this.ws?.readyState === WebSocket.OPEN && this.height) this.ws.send(JSON.stringify({ t: 'follow', n, groups: [...this.groups] }));
+    return done;
+  }
+  private acked(upTo: number) { for (const [n, f] of [...this.acks]) if (n <= upTo) { this.acks.delete(n); f(); } }
+  /** What the deals and purses with these ids have put into the note tree from this place on: for a wallet that was away. Whole groups are asked for. */
+  async history(ids: string[], from: number): Promise<{ outputs: Brief[]; nullifiers: string[] }[]> {
+    const out: { outputs: Brief[]; nullifiers: string[] }[] = [];
+    if (!ids.length) return out;
+    for (let at: number | null = from; at !== null;) {
+      const x = await this.ofGroups(ids, `from=${at}`) as { batches: typeof out; next: number | null };
+      out.push(...x.batches); at = x.next;
+    }
+    return out;
+  }
+  /** Hidden moves of these lines; the answer is for their whole groups. */
+  async hiddenOf(cms: string[]): Promise<Record<string, { commit: string; until: number; pool_index: number } | null>> {
+    return cms.length ? await this.ofGroups(cms, 'hidden=1') as never : {};
+  }
+  private async ofGroups(ids: string[], q: string): Promise<unknown> {
+    const bits = this.light!.bits, r = await fetch(new URL(`/groups?bits=${bits}&groups=${[...new Set(ids.map(x => groupOf(groupHash(x), bits)))].join(',')}&${q}`, this.url), { signal: AbortSignal.timeout(30_000) });
+    if (!r.ok) throw new Error(`the node did not give the groups: HTTP ${r.status}`);
+    return r.json();
+  }
+  /** How many places the note tree has. */
+  async poolSize(): Promise<number> { return this.light ? ((await this.proven(['pool'])) as { size: number } | null)?.size ?? 0 : this.pool.outputs.length; }
+  /** Everything ever spent, for restoring a wallet from the keys alone. */
+  async *spentNotes(): AsyncGenerator<string[]> { for (let at = 0; ;) { const { nullifiers } = await ChainClient.page(this.url, { outputs: Number.MAX_SAFE_INTEGER, nullifiers: at }); if (!nullifiers.length) return; yield nullifiers; at += nullifiers.length; } }
 
   get did(): Did { return this.keys.did; }
 
@@ -220,16 +293,21 @@ export class ChainClient {
     for (let at = from - from % POOL_PAGE; at < to; at += POOL_PAGE) {
       const page = await this.heard.page(at, async () => (await ChainClient.page(this.url, { outputs: at, notes: true })).outputs, at + POOL_PAGE <= to);
       const part = page.filter(o => o.index >= from && o.index < to);
-      if (part.length !== Math.min(to, at + POOL_PAGE) - Math.max(from, at) || part.some(o => o.cm !== this.pool.outputs[o.index]?.cm)) throw new Error('the node gave another history of notes');
+      if (part.length !== Math.min(to, at + POOL_PAGE) - Math.max(from, at) || (!this.light && part.some(o => o.cm !== this.pool.outputs[o.index]?.cm))) throw new Error('the node gave another history of notes');
       yield part;
     }
   }
 
   /** Connect to a node and subscribe to one's own account. Ready when the account snapshot has arrived. dir — where to keep the history between starts. */
-  static async connect(url: string, keys: KeyPair, chain: string, o: { dir?: string } = {}): Promise<ChainClient> {
+  /** light — follow only these deals and purses, and whatever is added later (follow). */
+  static async connect(url: string, keys: KeyPair, chain: string, o: { dir?: string; light?: LightOptions; follow?: string[] } = {}): Promise<ChainClient> {
     const trust = await trustOf(url, chain);
-    const c = new ChainClient(url, keys, chain, null as unknown as WebSocket, trust, o.dir ? new PoolStore(o.dir, chain) : null);
-    await c.catchUp();
+    const c = new ChainClient(url, keys, chain, null as unknown as WebSocket, trust, o.dir ? new PoolStore(o.dir, chain, !!o.light) : null);
+    if (o.light) {
+      const size = ((await provenState(url, ['pool'], trust)).value as { size: number } | null)?.size ?? 0;
+      c.light = { bits: o.light.bits ?? groupBits(size), via: o.light.via ?? [], trees: new LightTrees(url, k => c.proven(k)), state: c.store?.lightState() ?? { heard: 0, time: 0, hide: {} } };
+      for (const id of o.follow ?? []) { const g = groupOf(groupHash(id), c.light.bits); c.ids.set(id, g); c.groups.add(g); }
+    } else await c.catchUp();
     const ws = c.ws = ChainClient.socket(url);
     return new Promise((resolve, reject) => {
       ws.onerror = () => reject(new Error('the node is unavailable'));
@@ -240,9 +318,17 @@ export class ChainClient {
 
   /** Parse a message from the node: a snapshot or a block's events. */
   private receive(raw: string, ws: WebSocket, since?: number): 'challenge' | 'snapshot' | 'events' {
-    const m = JSON.parse(raw) as { t: string; c?: string; keys?: Record<Did, Anchored[]>; height: number; account?: AccountView; events?: ClientEvent[]; pool?: ChainClient['pool']; members?: ChainClient['members']; pescrows?: unknown[]; wills?: string[] };
+    const m = JSON.parse(raw) as { t: string; c?: string; keys?: Record<Did, Anchored[]>; height: number; account?: AccountView; events?: ClientEvent[]; pool?: ChainClient['pool']; members?: ChainClient['members']; pescrows?: unknown[]; wills?: string[]; first?: number; time?: number; n?: number };
     // the subscription is signed for this very connection
-    if (m.t === 'challenge') { ws.send(JSON.stringify({ ...(signWatch(this.keys, this.chain, String(m.c)) as Record<string, Json>), ...(since !== undefined ? { since } : {}), have: { outputs: this.pool.outputs.length, nullifiers: this.pool.nullifiers.length } })); return 'challenge'; }
+    if (m.t === 'challenge') { ws.send(JSON.stringify({ ...(signWatch(this.keys, this.chain, String(m.c)) as Record<string, Json>), ...(since !== undefined ? { since } : {}),
+      ...(this.light ? { light: { bits: this.light.bits, groups: [...(this.groups = new Set(this.ids.values()))], after: this.light.state.time } } : { have: { outputs: this.pool.outputs.length, nullifiers: this.pool.nullifiers.length } }) })); this.helloAt = this.asked; return 'challenge'; }
+    if (m.t === 'following') {
+      const fresh = (m.pescrows ?? []) as { id: string }[];
+      for (const e of fresh) this.near.add(e.id);
+      if (fresh.length) this.tell({ kind: 'pescrows', list: fresh }, m.height);
+      this.acked(m.n!);
+      return 'events';
+    }
     if (m.t === 'snapshot') {
       for (const [did, r] of Object.entries(m.keys ?? {})) anchorRotations(did as Did, r);
       // on reconnection the snapshot does not replace what has already been processed: the node will resend what was missed as block events. Notes come here
@@ -251,22 +337,32 @@ export class ChainClient {
         this.grow(m.pool.outputs, m.pool.nullifiers);
         this.tell({ kind: 'pool', outputs: m.pool.outputs, nullifiers: m.pool.nullifiers } as unknown as ClientEvent, m.height);
       }
-      this.poolAt = m.height;
+      if (this.light) { for (const e of (m.pescrows ?? []) as { id: string }[]) this.near.add(e.id); this.light.state.time = m.time ?? 0; this.acked(this.helloAt); }
+      else this.poolAt = m.height;
+      // the node no longer remembers everything since we left: whoever depends on the events looks at the state itself
+      const gap = this.height > 0 && m.first !== undefined && m.first > this.height + 1 && m.height > this.height;
       if (!this.height) { if (m.pool) this.grow(m.pool.outputs, m.pool.nullifiers); if (m.members) this.members = m.members; if (m.pescrows) this.pescrows = m.pescrows; if (m.wills) this.wills = m.wills; this.height = m.height; }
       if (m.account) this.account = m.account;
+      if (gap) { this.height = m.height; if (this.light) this.tell({ kind: 'pescrows', list: m.pescrows ?? [] }, m.height); this.tell({ kind: 'gap' }, m.height); }
       return 'snapshot';
     }
     this.height = Math.max(this.height, m.height);
     if (m.account) this.account = m.account;
+    let placed: Brief[] = [];
     for (const own of m.events ?? []) {
+      if (own.kind === 'pool') placed = [...placed, ...(own.outputs as Output[]).map(brief)];
       if (own.kind === 'pool' && m.height <= this.poolAt) continue;
       const e = own.kind === 'tx' ? own : this.heard.event(m.height, own);
       // from now on the previous key set of this participant is not accepted here either
       if (e.kind === 'keys') anchorRotations(e.did as Did, e.rotations as Anchored[]);
       // the snapshot is kept up to date: a wallet attached later starts from the whole tree
-      if (e.kind === 'pool') this.grow(e.outputs as Output[], e.nullifiers as string[]);
+      if (e.kind === 'pool') {
+        if (!this.light) this.grow(e.outputs as Output[], e.nullifiers as string[]);
+        else if (placed.length) this.light.state.heard = Math.max(this.light.state.heard, placed.at(-1)!.index + 1);
+      }
+      if (this.light && e.kind === 'pescrow') { const k = (e.change as { kind?: string }).kind; if (k === 'opened') this.near.add(e.id as string); if (k === 'closed') this.near.delete(e.id as string); }
       if (e.kind === 'member') this.members.push({ index: e.index as number, leaf: e.leaf as string } as ChainClient['members'][number]);
-      if (e.kind === 'tx') { const id = e.id as HashId; const w = this.waiting.get(id); if (w) { this.waiting.delete(id); w({ id, ok: e.ok as boolean, error: (e.error as string | null) ?? null, height: m.height }); } }
+      if (e.kind === 'tx') { const id = e.id as HashId; const w = this.waiting.get(id); if (w) { this.waiting.delete(id); w({ id, ok: e.ok as boolean, error: (e.error as string | null) ?? null, height: m.height, ...(placed.length ? { outputs: placed } : {}) }); } placed = []; }
       // a subscriber does not break delivery: otherwise the message's other events (operation results) would be lost
       this.tell(e, m.height);
     }
@@ -298,7 +394,7 @@ export class ChainClient {
 
   private tell(e: ClientEvent, height: number) { for (const fn of this.listeners) { try { fn(e, height); } catch (err) { console.error('a network client subscriber failed:', (err as Error).stack); } } }
   on(fn: (e: ClientEvent, height: number) => void) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
-  close() { this.closed = true; this.ws.onclose = null; this.ws.close(); }
+  close() { this.closed = true; this.keepLight(); this.ws.onclose = null; this.ws.close(); }
 
   /** Send an operation. The promise resolves when the operation is in a decided block. */
   async send(type: TxType, body: Json, at?: number): Promise<TxResult> {
@@ -309,8 +405,11 @@ export class ChainClient {
   async sendTx(tx: Tx): Promise<TxResult> {
     const id = txId(tx);
     const done = new Promise<TxResult>(r => this.waiting.set(id, r));
-    const res = await fetch(new URL('/tx', this.url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(tx) });
-    if (!res.ok) { this.waiting.delete(id); const j = await res.json().catch(() => ({})) as { error?: string }; return { id, ok: false, error: j.error ?? `HTTP ${res.status}`, height: this.height }; }
+    await this.follow(id);
+    void done.then(() => this.unfollow(id));
+    const via = this.light?.via ?? [];
+    const res = await fetch(new URL('/tx', via.length ? via[crypto.getRandomValues(new Uint32Array(1))[0]! % via.length]! : this.url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(tx) });
+    if (!res.ok) { this.waiting.delete(id); this.unfollow(id); const j = await res.json().catch(() => ({})) as { error?: string }; return { id, ok: false, error: j.error ?? `HTTP ${res.status}`, height: this.height }; }
     return done;
   }
 
@@ -356,17 +455,24 @@ export async function trustOf(url: string, chain: string): Promise<ChainTrust> {
  * but not older than the one this trust has already seen: blocks come only when there is work, so the age of a block says nothing.
  */
 export async function provenState(url: string, key: StateKey, trust: ChainTrust): Promise<{ height: number; value: Json | null }> {
-  const u = new URL('/proof', url); u.searchParams.set('key', JSON.stringify(key));
+  const r = await provenStates(url, [key], trust);
+  return { height: r.height, value: r.values[0]! };
+}
+/** Several leaves of one state. */
+export async function provenStates(url: string, keys: StateKey[], trust: ChainTrust): Promise<{ height: number; values: (Json | null)[] }> {
+  const u = new URL('/proof', url);
+  for (const k of keys) u.searchParams.append('key', JSON.stringify(k));
   const seen = trust.height ?? 0;
   const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
-  if (r.status === 404 && !seen) return { height: 0, value: null };                                   // there are no blocks yet
+  if (r.status === 404 && !seen) return { height: 0, values: keys.map(() => null) };                                   // there are no blocks yet
   if (!r.ok) throw new Error(`the node did not give a proof: ${r.status}`);
-  const a = await r.json() as { block: BlockHeader; commit: Commit; proof: StateProof; head: StateProof };
+  const a = await r.json() as { block: BlockHeader; commit: Commit; proof: StateProof; more?: StateProof[]; head: StateProof };
   if (a.block?.chain !== trust.chain || blockId(a.block) !== a.commit?.block || a.commit.height !== a.block.height) throw new Error('the decision is not about this block');
   if (!commitOk(a.commit, trust.validators, trust.chain)) throw new Error('the block is not signed by a quorum of known validators');
-  if (canonicalString(a.proof?.key as Json) !== canonicalString(key as Json) || !verifyStateProof(a.block.state, a.proof)) throw new Error('the proof does not match the state root');
+  const proofs = [a.proof, ...a.more ?? []];
+  if (keys.some((k, i) => canonicalString((proofs[i]?.key ?? null) as Json) !== canonicalString(k as Json) || !verifyStateProof(a.block.state, proofs[i]!))) throw new Error('the proof does not match the state root');
   if (a.block.height < seen) throw new Error(`the node answered with a state older (${a.block.height}) than the one already seen (${seen})`);
   if (canonicalString(a.head?.key as Json) !== '["head"]' || !verifyStateProof(a.block.state, a.head)) throw new Error('the list of validators is not proven');
   if (a.block.height > (trust.height ?? 0)) { trust.height = a.block.height; trust.validators = (a.head.value as { validators: Did[] }).validators; }
-  return { height: a.block.height, value: a.proof.value };
+  return { height: a.block.height, values: keys.map((_, i) => proofs[i]!.value) };
 }

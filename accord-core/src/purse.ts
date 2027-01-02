@@ -128,6 +128,8 @@ export type PurseMessage =
   /** votes — one per act of the question; null — no. */
   | { t: 'vote'; ask: string; votes: Json[] | null; reason?: string }
   | { t: 'withdrawn'; ask: string }
+  /** Money for a purse of ours or for the member: where the note is (spec 12 §Light wallet). */
+  | { t: 'note'; slip: Json }
   | { t: 'entry'; purse: string; entry: PurseEntry; openings?: Json; agreement?: Json }
   /** Proposed to the assembly: the text and the new charter behind the hashes on the network. */
   | { t: 'motion'; motion: string; purse: string; about: PurseMotionText; charter?: PurseCharter;

@@ -2,7 +2,7 @@
 import { serveParticipant, MT_LOG_GET, handleLogGet, replyTo, isDid, type Did, type Json } from 'accord-core';
 import { MT_SURFACE_WATCH, MT_SURFACE_REQUEST, MT_SURFACE_ANSWER, MT_SURFACE_ANSWERED } from './ap2/surface.ts';
 import { Agent } from '../../accord-agent/src/index.ts';
-import type { Gateway } from './gateway.ts';
+import type { ChainAt, Gateway } from './gateway.ts';
 import { watchPurses } from './purses.ts';
 import { watchWill } from './will.ts';
 import { purchasesSection, watchPurchases } from './on-behalf.ts';
@@ -46,7 +46,7 @@ export interface GatewayServerOptions {
   /** Spheres: the AI gets their tools when a sphere is needed (a search with its schema or accord_open_sphere). */
   spheres?: Sphere[];
   /** Accord network: connect immediately (deal events and the shielded balance). */
-  chain?: { did: Did; url: string; chain: string };
+  chain?: ChainAt;
   /** Sections added by spheres to the person's personal page. */
   ownerSections?: ((gw: Gateway) => string)[];
 }
@@ -130,7 +130,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
   const doc = async () => new Response(accordDoc(base, core(), spheres.map(s => ({ name: s.name, title: s.title, about: s.about, tools: s.tools(gw, book) }))), { headers: { 'content-type': 'text/markdown; charset=utf-8' } });
   const srv = serveParticipant({
     // the person's own journal (indexers fetch their listings and reviews) and sphere messages (the person as a contractor)
-    keys: gw.agent.keys, handlers: { ...gw.devices.handlers(), ...gw.agent.purses.handlers(), ...gw.agent.will.handlers(), ...gw.agent.onBehalf.handlers(), ...gw.agent.claims.handlers(), [MT_LOG_GET]: env => handleLogGet(gw.agent.keys, gw.agent.log, env), ...Object.assign({}, ...spheres.map(s => s.handlers?.(gw) ?? {})),
+    keys: gw.agent.keys, handlers: { ...gw.devices.handlers(), ...gw.agent.purses.handlers(), ...gw.agent.will.handlers(), ...gw.agent.paid.handlers(), ...gw.agent.onBehalf.handlers(), ...gw.agent.claims.handlers(), [MT_LOG_GET]: env => handleLogGet(gw.agent.keys, gw.agent.log, env), ...Object.assign({}, ...spheres.map(s => s.handlers?.(gw) ?? {})),
       // the person's device answers a delegation request: signed mandates or a refusal
       [MT_SURFACE_ANSWER]: async env => {
         const b = (env.body ?? {}) as { id?: unknown; vp_token?: unknown; decline?: unknown };

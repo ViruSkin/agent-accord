@@ -112,6 +112,8 @@ export class NoteTree {
     this.clean = this.levels[0]!.length;
   }
   get root(): bigint { this.settle(); return this.levels[DEPTH]![0] ?? ZEROS[DEPTH]!; }
+  /** A node by level and number; undefined — an empty subtree. */
+  at(level: number, i: number): bigint | undefined { this.settle(); return this.levels[level]![i]; }
   path(index: number): { path: bigint[]; root: bigint } {
     this.settle();
     const path: bigint[] = [];

@@ -17,12 +17,13 @@ import {
 
 import { payFromAccount, cashOut, fundFromAccount, type IssuerRef } from '../../accord-issuer/src/index.ts';
 import { DealsOnBehalf } from './on-behalf.ts';
-import { Whereabouts, ClaimsAgainstUs, isClaim, type ClaimTerms, Party, seatOf, drawnArbiter, appealRuling, disputeWithDrawn, showArbiter, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, revokes, passportLeaf, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type LineTo, type ShieldedAddress, type VoteProxy } from '../../accord-chain/src/index.ts';
+import { WalletCopy, type LightOptions, type StorageAt, Whereabouts, ClaimsAgainstUs, isClaim, type ClaimTerms, Party, seatOf, drawnArbiter, appealRuling, disputeWithDrawn, showArbiter, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, revokes, passportLeaf, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type LineTo, type ShieldedAddress, type VoteProxy } from '../../accord-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
 import { DocumentWallet } from './documents.ts';
 import { Purses } from './purse.ts';
 import { Will } from './will.ts';
+import { Paid } from './paid.ts';
 
 export interface IndexerEntry { did: Did; url: string; schemas: IndexerSchema[]; added_at: string }
 
@@ -67,13 +68,15 @@ export class Agent {
   readonly purses: Purses;
   /** The person's will (ADR 0133). */
   readonly will: Will;
+  /** Money outside deals: pay and tell, be told (ADR 0180). */
+  readonly paid: Paid;
   /** Claims against the person after closed deals (ADR 0141). */
   readonly claims: ClaimsAgainstUs;
   /** Deals made with a principal's money: we tell them, or we are told (ADR 0148). */
   readonly onBehalf: DealsOnBehalf;
   /** Our address, for the arbiters of our deals (ADR 0142). */
   readonly whereabouts: Whereabouts;
-  private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) { this.purses = new Purses(this, channel); this.will = new Will(this, channel); this.onBehalf = new DealsOnBehalf(this, channel);
+  private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) { this.purses = new Purses(this, channel); this.will = new Will(this, channel); this.paid = new Paid(this, channel); this.onBehalf = new DealsOnBehalf(this, channel);
     const me = this;
     this.whereabouts = new Whereabouts({ dir, keys, agreements: () => [...me.deals.agreements(), ...me.provided().deals()].map(d => d.agreement), arbiterUrl: d => me.arbiterUrl(d),
       others: () => me.onBehalf.list().map(d => d.agreement), acting: id => me.acting(id as HashId), indexers: () => me.indexers().map(ix => ({ did: ix.did, url: ix.url, keys: me.searchKeys(ix.did) })) }, channel);
@@ -747,11 +750,19 @@ export class Agent {
   stopIntroducing(): void { for (const i of this.introductions.splice(0)) i.stop(); }
 
   /** Connect to the Accord Network. Closure certificates of deals are saved automatically (for reviews). */
-  async connectChain(o: { url: string; chain: string }): Promise<Party> {
+  /** The copy of the wallet in a storage (ADR 0180): deals, notes, joint purses; not the keys. */
+  walletCopy: WalletCopy | null = null;
+  private static readonly COPIED = (f: string) => f.startsWith('chain/') || ['purses.json', 'will.json', 'untold.json', 'bank.json'].includes(f);
+  /** The device is lost, the keys are kept: in a folder with only the key file, before open. false — the storage has no copy: after connecting, party.restore() reads the whole network. */
+  static restore(dir: string, storage: StorageAt): Promise<boolean> { return WalletCopy.restore(dir, loadKeyFile(Agent.paths(dir).keys), storage); }
+  /** light — do not keep the common history of the network: for a phone (spec 12 §Light wallet). copy — where to keep a copy of the wallet. */
+  async connectChain(o: { url: string; chain: string; light?: LightOptions | true; copy?: StorageAt }): Promise<Party> {
     if (this.party) return this.party;
     // deals accepted without a network connection: the keys of our roles and their terms — before the snapshot, so that someone else's plan does not pass
-    const p = await Party.open({ dir: join(this.dir, 'chain'), keys: this.keys, url: o.url, chain: o.chain, prepare: x => this.provided().bindAll(x) });
+    const p = await Party.open({ dir: join(this.dir, 'chain'), keys: this.keys, url: o.url, chain: o.chain, prepare: x => this.provided().bindAll(x), ...(o.light ? { light: o.light } : {}) });
     this.party = p;
+    if (o.copy) { const c = this.walletCopy = new WalletCopy(p, o.copy, undefined, { root: this.dir, pick: Agent.COPIED }); this.purses.onSave = () => c.touch(); }
+    this.paid.resume();
     const bank = this.bankAccount();
     if (bank) payFromAccount(p, bank);
     this.purses.attach(p); this.onBehalf.attach(p);
@@ -837,7 +848,7 @@ export class Agent {
   paysUs(owner: string | undefined): boolean { return !!this.party?.owns(owner); }
   /** One-time deal key by reference. */
   dealKey(ref: string): Did { if (!this.party) throw new Error('the agent is not connected to the Accord Network'); return this.party.dealKey(ref).did; }
-  disconnectChain() { this.purses.stop(); this.onBehalf.stop(); this.party?.close(); this.party = null; }
+  disconnectChain() { this.walletCopy?.stop(); this.walletCopy = null; this.purses.onSave = null; this.paid.stop(); this.purses.stop(); this.onBehalf.stop(); this.party?.close(); this.party = null; }
   /**
    * Call a meeting over the near channel (ADR 0026) from own side: this is how a person acting as provider (a seller on a
    * classifieds board) gets the other party's confirmation for their fact. with — the role whose confirmation is needed;

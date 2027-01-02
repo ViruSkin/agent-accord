@@ -30,15 +30,23 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
   bank-set <did>=<url>                          own issuing bank: the bank issues whatever a payment lacks from the account at the moment of the deal (ADR 0102)
   bank-fund <amount> --currency <code> --chain <url> --chain-id <network>  top up the wallet from the bank account
   cash-out <amount> --currency <code> --chain <url> --chain-id <network>   cash out from the wallet to the bank account
+
+  pay <did>=<url> <amount> --currency <code> --chain <url> --chain-id <network>   send money to somebody: their agent says where to, and is told where the note is
+  restore --copy <did>=<url> --chain <url> --chain-id <network>            the folder has only the key file: bring the wallet back from its copy
+                                                in a storage; if there is none — by reading the whole history of the network (slow)
+
+  With --chain: --light — do not keep the common history of the network (a phone); --copy <did>=<url> — keep an encrypted copy of the wallet in a storage
 `;
 
 const { values: o, positionals: [cmd, arg, arg2] } = parseArgs({
   allowPositionals: true,
-  options: { data: { type: 'string' }, query: { type: 'string' }, indexer: { type: 'string' }, verifier: { type: 'string' }, claims: { type: 'string' }, payload: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, currency: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
+  options: { data: { type: 'string' }, query: { type: 'string' }, indexer: { type: 'string' }, verifier: { type: 'string' }, claims: { type: 'string' }, payload: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, currency: { type: 'string' }, light: { type: 'boolean' }, copy: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
 });
 const dir = o.data ?? process.env.ACCORD_DATA ?? 'data';
 const pair = (s: string): [Did, string] => { const i = s.indexOf('='); if (i < 0) throw new Error('expected <did>=<url>'); return [s.slice(0, i) as Did, s.slice(i + 1)]; };
 const need = (v: string | undefined, what: string): string => { if (!v) { console.error(`missing ${what}`); process.exit(2); } return v; };
+const storage = (s: string) => { const [did, url] = pair(s); return { did, url }; };
+const network = () => ({ url: need(o.chain, '--chain <network node url>'), chain: need(o['chain-id'], '--chain-id <network name>'), ...(o.light ? { light: true as const } : {}), ...(o.copy ? { copy: storage(o.copy) } : {}) });
 
 try {
   switch (cmd) {
@@ -83,7 +91,7 @@ try {
     case 'deals': for (const d of (await Agent.open(dir)).deals.agreements()) console.log(`${d.id}  ${d.agreement.offer.profile}  parties: ${Object.keys(d.agreement.offer.roles).join(', ')}`); break;
     case 'fact': {
       const a = await Agent.open(dir);
-      await a.connectChain({ url: need(o.chain, '--chain <network node url>'), chain: need(o['chain-id'], '--chain-id <network name>') });
+      await a.connectChain(network());
       const r = await a.deals.fact(need(arg, 'id') as never, need(arg2, 'event'), o.payload ? JSON.parse(o.payload) as Record<string, Json> : {});
       a.disconnectChain();
       console.log(r.ok ? `fact in block ${r.height}` : `rejected: ${r.error}`);
@@ -91,7 +99,7 @@ try {
     }
     case 'watch': {
       const a = await Agent.open(dir);
-      await a.connectChain({ url: need(o.chain, '--chain <network node url>'), chain: need(o['chain-id'], '--chain-id <network name>') });
+      await a.connectChain(network());
       a.deals.watch(e => {
         const what = e.kind === 'fact' ? `fact "${String((e.change.fact as { event?: string } | null)?.event)}"` : e.kind === 'line' ? `line: ${e.line?.opening?.cap ?? '?'}` : e.kind;
         console.log(`${new Date().toISOString()}  ${e.escrow}  ${what}`);
@@ -99,11 +107,31 @@ try {
       console.log('watching deals…');
       break;
     }
+    case 'pay': {
+      const a = await Agent.open(dir), [did, url] = pair(need(arg, '<did>=<url>')), amount = Number(need(arg2, '<amount>'));
+      if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('the amount must be a positive integer in minor units');
+      await a.connectChain(network());
+      try {
+        await a.paid.pay({ did, url }, amount, need(o.currency, '--currency <code>'));
+        console.log(a.paid.untold().length ? 'paid; the recipient could not be told yet: this is repeated whenever the agent is running' : 'paid, the recipient has been told');
+      } finally { a.disconnectChain(); await shutdownZk(); }
+      break;
+    }
+    case 'restore': {
+      const found = await Agent.restore(dir, storage(need(o.copy, '--copy <did>=<url>'))), a = await Agent.open(dir);
+      await a.connectChain(network());
+      try {
+        if (!found) { console.log('the storage has no copy: reading the history of the network…'); await a.party!.restore(); }
+        console.log(`in the wallet: ${Object.entries(a.party!.wallet.balances()).map(([c, v]) => `${v} ${c}`).join(', ') || 'nothing'}`);
+        await a.walletCopy?.saved();
+      } finally { a.disconnectChain(); await shutdownZk(); }
+      break;
+    }
     case 'bank-set': { const [d, u] = pair(need(arg, '<did>=<url>')); (await Agent.open(dir)).setBankAccount({ did: d, url: u }); console.log('bank set: payments from the account, payouts to the account'); break; }
     case 'bank-fund': case 'cash-out': {
       const a = await Agent.open(dir), amount = Number(need(arg, '<amount>')), cur = need(o.currency, '--currency <code>');
       if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('the amount must be a positive integer in minor units');
-      await a.connectChain({ url: need(o.chain, '--chain <network node url>'), chain: need(o['chain-id'], '--chain-id <network name>') });
+      await a.connectChain(network());
       try {
         if (cmd === 'bank-fund') console.log(`wallet topped up from the account: ${(await a.fundFromBank(amount, cur)).tx}`);
         else { const r = await a.cashOut(amount, cur); console.log(`credited to the account: ${r.amount} ${r.currency}`); }

@@ -39,6 +39,9 @@ export const MT_STORAGE_PUT = 'storage.put';              // owner → storage: 
 export const MT_STORAGE_UPLOAD = 'storage.upload';
 export const MT_STORAGE_RELEASE = 'storage.release';        // owner → storage: end my storage of a file early { blob }
 export const MT_STORAGE_RELEASED = 'storage.released';      // reply: a receipt of the end (released: true, until = at)        // reply: a one-time token for uploading the bytes
+/** Owner → storage: which files of mine do you keep { } → { blobs: [{ blob, size, until }] }. For one who has nothing left but the keys. */
+export const MT_STORAGE_LIST = 'storage.list';
+export const MT_STORAGE_LISTING = 'storage.listing';
 /** Removal by court decision (spec 13 §Removal by court decision): a warrant with scope.remove → a record of its execution. */
 export const MT_STORAGE_REMOVE = 'storage.remove';
 export const MT_STORAGE_REMOVED = 'storage.removed';
@@ -109,6 +112,14 @@ export async function releaseBlob(url: string, keys: KeyPair, storage: Did, blob
   if (e.length) throw new Error(e.join('; '));
   if (r.released !== true || r.until !== r.at) throw new Error('not a receipt of the end of storage');
   return r;
+}
+
+/** The files a storage keeps for us. */
+export async function listBlobs(url: string, keys: KeyPair, storage: Did): Promise<{ blob: HashId; size: number; until: string }[]> {
+  const res = await request(new HttpChannel(url), keys, createEnvelope(keys, { to: storage, type: MT_STORAGE_LIST, body: {} }), MT_STORAGE_LISTING);
+  const l = (res.body as { blobs?: unknown } | null)?.blobs;
+  if (!Array.isArray(l) || !l.every(x => typeof x?.blob === 'string' && /^sha256:[0-9a-f]{64}$/.test(x.blob) && Number.isSafeInteger(x.size) && isTime(x.until))) throw new Error('the storage did not give a list of files');
+  return l as { blob: HashId; size: number; until: string }[];
 }
 
 /** Download a file from any storage or cache and verify it by its digest. A substituted file is an error. */

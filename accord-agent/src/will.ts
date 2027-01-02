@@ -19,7 +19,8 @@ export class Will {
   wish(): (WillWish & { will: string; filed: boolean }) | null { return existsSync(this.file) ? JSON.parse(readFileSync(this.file, 'utf8')) as WillWish & { will: string; filed: boolean } : null; }
   private net() { if (!this.agent.party) throw new Error('the agent is not connected to the Accord Network'); return this.agent.party; }
 
-  private async addressOf(p: WillPerson): Promise<ShieldedAddress> {
+  /** Where money can be sent to this person: their agent says. */
+  async addressOf(p: WillPerson): Promise<ShieldedAddress> {
     const r = await request(this.channel(p.url), this.agent.keys, createEnvelope(this.agent.keys, { to: p.did, type: MT_PAY_TO, body: {} }), MT_PAY_TO);
     const a = (r.body as { pay_to?: ShieldedAddress } | null)?.pay_to;
     if (!a || a.did !== p.did || !isFieldHex(a.owner) || typeof a.view !== 'string') throw new Error(`${p.name}: did not give an address`);

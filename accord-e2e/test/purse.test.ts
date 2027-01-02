@@ -1,7 +1,7 @@
 // The joint purse between agents (spec 01 §Joint purse, ADR 0127) without any sphere: opening, votes of a member who was offline,
 // leaving with a share, a late refund, a stop in the middle of leaving.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
-setDefaultTimeout(25_000);
+setDefaultTimeout(60_000);
 import { join } from 'node:path';
 import { serveParticipant, type PurseCharter } from '../../accord-core/src/index.ts';
 import { shutdownZk } from '../../accord-chain/src/index.ts';

@@ -171,6 +171,7 @@ Wallets are private, in the spirit of Zcash:
 
 - **Notes and nullifiers.** Value lives in notes, committed into a Merkle tree of depth 48 built with a domain-separated Poseidon2 sponge. Spending a note reveals only its nullifier.
 - **Proofs.** Transfers, escrow locks and claims are proven in zero knowledge with Noir circuits and UltraHonk proofs. Validators check proofs before accepting operations.
+- **Light wallet.** A phone does not follow the whole network. Whoever pays tells the recipient where the note is; the path in the tree is taken with 65,536 neighbouring notes, and events of deals come in groups, so the node does not learn which ones belong to the wallet. An encrypted copy in a storage brings everything back with the keys alone.
 - **Anonymous mode.** In the spirit of RLN, a person proves membership in the set of valid passports and spends a per-minute rate tag without revealing which passport it is. A revoked or expired passport leaves the set at once.
 
 ### Shielded escrow
