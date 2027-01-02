@@ -173,6 +173,7 @@ Spheres add their own types (with the sphere's prefix); the core does not know t
 | `arbiter.moved` → `arbiter.moved` | 06 | A side's new address, for the arbiters of its deals |
 | `arbiter.where` → `arbiter.where` | 06 | Where another side of the deal is now, for whoever holds the arbiter's quote or acts in a deal with it |
 | `arbiter.dispute`, `arbiter.evidence` → `arbiter.case`; `arbiter.watch` (subscription) | 06 | A case with the arbiter and its progress |
+| `accord.paid` → `accord.paid` | 12 | The payer tells where the note is (§Light wallet) |
 | `issuer.fund` → `issuer.funded`; `issuer.cashout` → `issuer.cashed` | 12 | Payment from an issuer account and withdrawal to the account (§Issuer account) |
 | `audit.disclose` → `audit.shares` | 11 | Disclosure of a share by warrant |
 | `audit.tagkey` → `audit.tagkey` | 11 | A participant's audit tag key, sealed for it (spec 11 §Search by person) |

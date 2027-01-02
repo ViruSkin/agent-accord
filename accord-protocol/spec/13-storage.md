@@ -40,6 +40,7 @@ file.
   by the same owner extends only that owner's storage.
 - The end of the term is a one-shot trigger exactly at `until`: the storage of the file ends and the quota is returned
   to the owner.
+- **List.** `storage.list {}` from the owner → `storage.listing { blobs: [{ blob, size, until }] }` — only the sender's own files. Whoever has lost everything but the keys finds their files this way (section 12 §Light wallet).
 - **Release by the owner.** `storage.release { blob }` from the owner → `storage.released` — a receipt of termination:
   the same receipt with `released: true` and `until` = `at`. Only the sender's storage ends (`owner` is the message's
   `from`), and the quota is returned immediately; other owners' storage of the same file remains. If this owner has no
@@ -86,7 +87,7 @@ the node is down).
   the mirror ends with `storage.log.closed { reason: "quota" }`. The storage
   does not know who the addressee is or what is inside.
 - **Serving.** `storage.log.records` and `storage.log.push` carry `sealed` — the copies for the places on the page. A
-  copy may arrive later than the redacted record — then in a separate batch `storage.log.push { records: [], sealed }`.
+  copy may arrive later than the redacted record — then in a separate batch `storage.log.push { records: [], sealed }`. A copy that has come before its record MUST be sent together with the record.
 - **The reader** tries to open the copies with its key and MUST accept an opened one only if it is a record signed by
   the author and addressed to the reader, with the same `seq` and the same `id` as the redacted record in the verified
   chain. This way a mirror cannot slip in a different record: the redacted record is signed by the author.
@@ -184,6 +185,7 @@ can stop holding and serving them — by a court warrant, and only that way.
 | `storage.put` → `storage.upload` | owner | permission to upload a file |
 | `POST /blob/<digest>?token=` → receipt | owner | the bytes of the file |
 | `storage.release` → `storage.released` | owner | end one's own storage of a file early |
+| `storage.list` → `storage.listing` | owner | which files of the sender the storage keeps: `{ blobs: [{ blob, size, until }] }` |
 | `GET /blob/<digest>` | anyone | the file |
 | `storage.mirror` → `storage.mirroring` | author | set up, refresh or extend a journal mirror (`until`) |
 | `storage.log.get` → `storage.log.records` | anyone | a journal page from the mirror |
