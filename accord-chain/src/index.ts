@@ -17,6 +17,7 @@ export * from './purse.ts';
 export * from './will.ts';
 export * from './wallet.ts';
 export * from './party.ts';
+export * from './copy.ts';
 export * from './audit.ts';
 export * from './merkle.ts';
 export * from './equivocation.ts';
