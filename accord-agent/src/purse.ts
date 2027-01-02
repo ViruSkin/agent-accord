@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { AccordError, HttpChannel, atTime, budgetRound, canonicalString, charterDraft, charterErrors, charterWithout, chooseSpending, createEnvelope, fromB64u, hashId, isAssembly, isDid, isSealed, leavingShare, readJson,
   replyTo, request, seal, toB64u, unseal, verifyAgreement, verifyBytes, writeJson, MT_PURSE, type Agreement, type Channel, type Did, type Json, type MessageHandler, type PurseAsk, type PurseAskAct, type PurseBudget, type PurseWinding, type PurseCharter,
   type HashId, type PurseEntry, type PurseMember, type PurseMessage, type PurseMoney, type PurseMotionText } from 'accord-core';
-import { Party, Wallet, checkClaim, isClaim, payCm, purseLimitCm, purseVoteBytes, type LineOpening, type PayOpening, type PlanPublic, type PurseCall, type PurseLimit, type PurseMotion, type PurseState, type PurseTerms, type PurseVote, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { Party, Wallet, checkClaim, isClaim, isSlip, payCm, type NoteSlip, purseLimitCm, purseVoteBytes, type LineOpening, type PayOpening, type PlanPublic, type PurseCall, type PurseLimit, type PurseMotion, type PurseState, type PurseTerms, type PurseVote, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import type { Agent } from './agent.ts';
 import type { DealForUs } from './on-behalf.ts';
 
@@ -82,7 +82,9 @@ export class Purses {
     this.s = readJson<Saved>(this.file, { url: null, urls: {}, purses: {}, forming: {}, accepted: {}, questions: [], outbox: [], deals: {}, prepared: {} });
   }
   private get file() { return join(this.agent.dir, 'purses.json'); }
-  private save() { writeJson(this.file, this.s); }
+  /** What we keep has changed. */
+  onSave: (() => void) | null = null;
+  private save() { writeJson(this.file, this.s); this.onSave?.(); }
   private changed() { this.save(); for (const f of [...this.watchers]) f(); }
   private net(): Party { if (!this.party) throw new Error('the agent is not connected to the Accord Network'); return this.party; }
   private get(id: string): SavedPurse { const p = this.s.purses[id]; if (!p || p.left) throw new Error('we are not a member of this purse'); return p; }
@@ -98,6 +100,8 @@ export class Purses {
     party.on(e => { if (e.kind === 'closed') closed(e.escrow, e.change.closure); const d = this.agent.onBehalf.get(e.escrow); if (d) this.share(d, e.kind === 'closed'); });
     this.unshare?.(); this.unshare = this.agent.onBehalf.on(d => this.share(d));
     for (const d of this.agent.onBehalf.list()) this.share(d);
+    // a note for a purse of ours or for one of its members: a light wallet does not find it alone
+    this.unmade?.(); this.unmade = party.onMade(s => this.noteMade(s));
     party.client.on(e => {
       if (e.kind === 'motion' && this.s.motions?.[e.motion as string]) { Object.assign(this.s.motions[e.motion as string]!, { state: e.state, yes: e.yes, no: e.no }); this.changed(); if (e.state !== 'open') this.later(() => this.decided(e.motion as string)); return; }
       if (e.kind !== 'purse' || !this.s.purses[e.purse as string]) return;
@@ -117,7 +121,13 @@ export class Purses {
     for (const d of new Set(Object.values(this.s.purses).filter(p => !p.left).flatMap(p => p.charter.members.map(m => m.did)))) if (d !== this.agent.did) this.tell([d], { t: 'hello', url });
     for (const d of new Set(this.s.outbox.map(o => o.to))) void this.flush(d);
   }
-  stop() { this.stopped = true; this.unshare?.(); this.unshare = null; for (const a of [...this.asks.values()]) a.fail(new Error('the agent has stopped')); const was = this.party; this.party = null; for (const f of [...this.watchers]) f(); for (const id of Object.keys(this.s.purses)) try { was?.purseWallet(id).wake(); } catch { /* not joined */ } }
+  private unmade: (() => void) | null = null;
+  private noteMade(slip: NoteSlip) {
+    const id = this.ofOwner(slip.owner), all = Object.values(this.s.purses).flatMap(p => p.charter.members);
+    const to = id ? this.s.purses[id]!.charter.members : all.filter(m => (m.pay_to as unknown as ShieldedAddress | undefined)?.owner === slip.owner);
+    if (to.length) this.tell(to.map(m => m.did), { t: 'note', slip: slip as unknown as Json });
+  }
+  stop() { this.stopped = true; this.unmade?.(); this.unmade = null; this.unshare?.(); this.unshare = null; for (const a of [...this.asks.values()]) a.fail(new Error('the agent has stopped')); const was = this.party; this.party = null; for (const f of [...this.watchers]) f(); for (const id of Object.keys(this.s.purses)) try { was?.purseWallet(id).wake(); } catch { /* not joined */ } }
 
   // ---------- messages ----------
   private url(d: Did): string | undefined { return this.s.urls[d] ?? [...Object.values(this.s.purses).map(p => p.charter), ...Object.values(this.s.forming).map(f => f.charter), ...Object.values(this.s.accepted)].flatMap(c => c.members).find(m => m.did === d)?.url; }
@@ -189,6 +199,10 @@ export class Purses {
       case 'ask': return this.asked(from, m);
       case 'withdrawn': this.s.questions = this.s.questions.filter(q => !(q.from === from && q.id === m.ask)); return this.changed();
       case 'vote': return this.voted(from, m);
+      case 'note': {
+        if (isSlip(m.slip)) await this.net().receive(m.slip);
+        return this.changed();
+      }
       case 'entry': {
         const p = this.s.purses[m.purse], e = m.entry;
         if (!p || e?.by !== from || !p.charter.members.some(x => x.did === from) || p.entries.some(x => x.id === e.id)) return;
@@ -804,6 +818,7 @@ export class Purses {
     const secret = crypto.getRandomValues(new Uint8Array(32)), st = (await net.purseState(id))!;
     const shares = await this.shares(id, did), book = this.carried(id);
     const fresh = await this.open(next, secret, p.ref, book), to = this.address(fresh);
+    if (p.successor) { delete this.s.purses[fresh]; this.changed(); throw new Error('another member has just done it'); }
     p.successor = fresh; this.changed();
     const wind = this.windUp(p.charter, next), pays: PayOpening[] = [];
     for (const [currency, all] of Object.entries(net.purseWallet(id).balances())) {
@@ -813,10 +828,12 @@ export class Purses {
     }
     const title = `${leaver.name} leaves${shares.some(x => x.amount) ? ` with ${shares.filter(x => x.amount).map(money).join(', ')}` : ' with nothing'}`;
     const acts: PurseAskAct[] = [{ act: purseAct(wind), n: st.n, charter: next }, ...pays.map(y => ({ act: { act: 'pay', cm: payCm(y) } as unknown as Json, n: st.n + 1, pay: y as unknown as Json }))];
+    // another member may have led the same change meanwhile: their new purse stays
+    const drop = () => { if (p.successor === fresh) delete p.successor; delete this.s.purses[fresh]; this.changed(); };
     let votes: PurseVote[][];
     try { votes = await this.collect({ purse: id, kind: 'leave', title, acts }, [this.changers(p.charter), ...pays.map(() => wind.rules[0]!)]); }
-    catch (e) { delete p.successor; delete this.s.purses[fresh]; this.changed(); throw e; }
-    const undo = (why: string): never => { delete p.successor; delete this.s.purses[fresh]; this.changed(); throw new Error(`the member was not removed: ${why}`); };
+    catch (e) { drop(); throw e; }
+    const undo = (why: string): never => { drop(); throw new Error(`the member was not removed: ${why}`); };
     const total = (cur: string) => pays.filter(y => y.currency === cur).reduce((s, y) => s + y.value, 0);
     if (Object.entries(net.purseWallet(id).balances()).some(([cur, now]) => now < total(cur))) undo('money was spent while the members were voting, ask them again');
     const r = await net.changePurse(id, wind, votes[0]!);
