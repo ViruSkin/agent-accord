@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, serveParticipant, replyTo, AccordError, subscribeLog, verifyChain, toB64u, isDid,
   blobId, signStorageReceipt, isSealedCopy, isRedacted, MT_STORAGE_SEALED, MT_STORAGE_SEALED_STORED, MAX_SEALED_PER_MESSAGE, MT_STORAGE_MIRROR, MT_STORAGE_MIRRORING, MT_STORAGE_LOG_GET, MT_STORAGE_LOG_RECORDS, MT_STORAGE_LOG_SUBSCRIBE, MT_STORAGE_LOG_PUSH, MT_STORAGE_LOG_CLOSED,
-  MT_STORAGE_PUT, MT_STORAGE_UPLOAD, MT_STORAGE_RELEASE, MT_STORAGE_RELEASED, BLOB_PATH, MAX_BLOB_BYTES, chunkRoot, provePossession, MT_STORAGE_POSSESSION_SUBSCRIBE, MT_STORAGE_POSSESSION_PUSH,
+  MT_STORAGE_PUT, MT_STORAGE_UPLOAD, MT_STORAGE_RELEASE, MT_STORAGE_RELEASED, MT_STORAGE_LIST, MT_STORAGE_LISTING, BLOB_PATH, MAX_BLOB_BYTES, chunkRoot, provePossession, MT_STORAGE_POSSESSION_SUBSCRIBE, MT_STORAGE_POSSESSION_PUSH,
   type Beacon, type PossessionProof, Log, FileLogStorage, verifyWarrant, warrantId, type Warrant, recordId, handleLogGet, MT_LOG_GET, MT_STORAGE_REMOVE, MT_STORAGE_REMOVED, RT_STORAGE_REMOVED, REMOVED_STATUS,
   type SignedRecord, type RedactedRecord,
   entryId, recordHeader, atTime, isTime, readJson, writeJson, writeFileAtomic,
@@ -311,7 +311,9 @@ export class Storage {
         this.mirror(author).append(add);
         this.charge(author, bytes);
         const s = this.state(); if (s[author]) { s[author]!.head = head; this.saveState(s); }
-        for (const fn of this.readers.get(author) ?? []) fn(add, head);
+        // a copy may come from the author before the record itself: a reader could not place it then, so it goes again with the record
+        const copies = add.length ? this.sealedCopies(author, add[0]!.seq, add.at(-1)!.seq + 1) : [];
+        for (const fn of this.readers.get(author) ?? []) fn(add, head, copies.length ? copies : undefined);
       },
       // the author went offline — the mirror serves what it has and picks the journal up when they are back
       onClose: () => { if (this.subs.get(author) === sub) this.subs.delete(author); },
@@ -392,6 +394,8 @@ export class Storage {
         const at = new Date().toISOString();
         return replyTo(this.keys, env, { type: MT_STORAGE_RELEASED, body: signStorageReceipt(this.keys, { owner: env.from, blob: blob as HashId, size: h.size, root: h.root, until: at, at, released: true }) as unknown as Json });
       },
+      // owner: 'which files of mine do you keep' — only their own
+      [MT_STORAGE_LIST]: async env => replyTo(this.keys, env, { type: MT_STORAGE_LISTING, body: { blobs: Object.entries(this.holdings()).flatMap(([blob, o]) => o[env.from] ? [{ blob, size: o[env.from]!.size, until: o[env.from]!.until }] : []) } }),
       // a court (or anyone with a court warrant): remove files or records — the response is the execution record in the storage's journal
       [MT_STORAGE_REMOVE]: async env => replyTo(this.keys, env, { type: MT_STORAGE_REMOVED, body: { record: await this.remove((env.body as { warrant?: unknown } | null)?.warrant) as unknown as Json } }),
       // our own journal: records of removals
