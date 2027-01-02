@@ -17,7 +17,7 @@ work each time. Besides, a participant that had been away for longer than the no
 - The price of a note is paid once: about 0.3–0.4 ms and 2.3 KB. An ordinary start does not depend on the age of the network.
 - On the disk a place takes about 100 bytes, without the encrypted note.
 - **This is not the answer for a whole country.** Ten thousand notes a second is more than a phone can download or try. Such a wallet must not follow the whole network at all: it learns of its notes from the other side of the
-  deal and asks for the path in the tree in a way that does not show which note it is about. That is a separate piece of work: it also touches the events of deals, which now go to everyone.
+  deal and asks for the path in the tree in a way that does not show which note it is about. That is a separate piece of work: it also touches the events of deals, which now go to everyone. Done in [ADR 0180](0180-the-light-wallet.md).
 
 ## Rejected
 - **A short mark on a note** (view tag), which would let a wallet skip most of somebody else's notes. Made with X25519, it lets whoever breaks that later sort everybody's payments by recipient, though the contents stay closed;
