@@ -8,8 +8,8 @@
 // unknown answer of the network the operation is brought to an end by what the network shows, and never carried out twice.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { join } from 'node:path';
-import { AccordError, atTime, errorReply, isSealed, readJson, reconnectPause, replyTo, serveParticipant, unseal, writeJson, type Did, type Envelope, type MessageHandler } from 'accord-core';
-import { ChainClient, DEFAULT_PARAMS, redemptionClaim, txId, type Party, type ShieldedAddress, type Tx, type TxResult } from '../../accord-chain/src/index.ts';
+import { AccordError, atTime, errorReply, isSealed, readJson, reconnectPause, replyTo, seal, serveParticipant, unseal, writeJson, type Did, type Envelope, type Json, type MessageHandler } from 'accord-core';
+import { ChainClient, DEFAULT_PARAMS, redemptionClaim, txId, type NoteSlip, type Party, type ShieldedAddress, type Tx, type TxResult } from '../../accord-chain/src/index.ts';
 import type { Accounts } from './accounts.ts';
 
 export const MT_ISSUER_FUND = 'issuer.fund';
@@ -76,7 +76,7 @@ export class Issuer {
   }
 
   /** Payment from the account: debit and mint into the client's wallet. If the network did not accept the mint, return the money to the account. */
-  async fund(holder: Did, o: { amount: number; currency: string; to: ShieldedAddress }, id: string): Promise<{ tx: string }> {
+  async fund(holder: Did, o: { amount: number; currency: string; to: ShieldedAddress }, id: string): Promise<{ tx: string; slip?: NoteSlip }> {
     if (!posInt(o.amount)) throw new AccordError('bad_request', 'amount: an integer > 0');
     if (!this.opts.currencies.includes(o.currency)) throw new AccordError('bad_request', `we do not issue ${o.currency}`);
     if (this.opts.max_fund !== undefined && o.amount > this.opts.max_fund) throw new AccordError('limit', `the mint exceeds ${this.opts.max_fund}`);
@@ -89,7 +89,7 @@ export class Issuer {
     let debited = false;
     try { debited = await this.accounts.debit(holder, o.amount, o.currency, ref); } finally { if (!debited) this.put(ref, null); }
     if (!debited) throw new AccordError('insufficient_funds', 'insufficient funds in the account');
-    let r: TxResult | undefined, error: unknown;
+    let r: (TxResult & { slip?: NoteSlip }) | undefined, error: unknown;
     try {
       // the answer may never come if the network dropped the transaction: no longer than its validity period
       let late!: () => void;
@@ -107,7 +107,7 @@ export class Issuer {
     }
     if (!(await settled)) throw new AccordError('chain', `the mint failed: ${r?.error ?? (error as Error).message}`);
     this.opts.log?.(`mint from account: ${o.amount} ${o.currency}`);
-    return { tx: r!.id };
+    return { tx: r!.id, ...(r!.slip ? { slip: r!.slip } : {}) };
   }
 
   private async settle(ref: string, op: Operation & { kind: 'fund' }, minted: Promise<boolean>): Promise<boolean> {
@@ -199,7 +199,10 @@ export class Issuer {
       try { return await fn(env); } catch (e) { if (e instanceof AccordError) return errorReply(this.party.keys, env, e.code, e.detail); throw e; }
     };
     return {
-      [MT_ISSUER_FUND]: wrap(async env => replyTo(this.party.keys, env, { type: MT_ISSUER_FUNDED, body: await this.fund(env.from, env.body as never, env.id) })),
+      [MT_ISSUER_FUND]: wrap(async env => {
+        const { tx, slip } = await this.fund(env.from, env.body as never, env.id);
+        return replyTo(this.party.keys, env, { type: MT_ISSUER_FUNDED, body: { tx, ...(slip ? { sealed: await seal(slip as unknown as Json, [env.from]) as unknown as Json } : {}) } });
+      }),
       [MT_ISSUER_CASHOUT]: wrap(async env => replyTo(this.party.keys, env, { type: MT_ISSUER_CASHED, body: await this.cashOut(env.from, await this.opened(env.body)) })),
     };
   }
