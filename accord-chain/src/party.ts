@@ -9,7 +9,8 @@ import { join } from 'node:path';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { keyPairFromSeed, keyPairFromHistory, rotateKeys, roleKeySecret, utf8, type RoleKeySecret, type KeyRotation, type KeySetHead, type HashId, generateKeyPair, toB64u, fromB64u, signFact, canonicalString, hashId, reconnectPause, keepTrying, atTime, writeJson, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'accord-core';
-import { ChainClient, rememberTrust, type ChainTrust, type TxResult } from './client.ts';
+import { ChainClient, rememberTrust, type ChainTrust, type LightOptions, type TxResult } from './client.ts';
+import type { NoteSlip } from './light.ts';
 import { Wallet, newEstate, type EstateNotes, commitAmount, type SumOpening, type LineOpening, type LineTo, type ShieldedAddress, type PurseCall } from './wallet.ts';
 import { purseAct, signPurseVote, type PurseState, type PurseTerms, type PurseMotion, type PurseMove, type PurseVote } from './purse.ts';
 import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
@@ -144,32 +145,42 @@ export class Party {
    * prepare — before the snapshot of the deals: record the terms we expect (expectTerms) and bind the keys of deals accepted while offline.
    * Otherwise the snapshot would accept a deal opened on the network with someone else's plan while we were away before we learned the terms.
    */
-  static async open(o: { dir: string; keys: KeyPair; url: string; chain: string; of?: Party; prepare?: (p: Party) => void }): Promise<Party> {
+  static async open(o: { dir: string; keys: KeyPair; url: string; chain: string; of?: Party; prepare?: (p: Party) => void;
+    /** A light wallet (spec 12 §Light wallet): for a phone. It hears only of our own deals and purses (in groups with others), and of a payment — from whoever has paid (receive). */
+    light?: LightOptions | true }): Promise<Party> {
     mkdirSync(o.dir, { recursive: true });
     const f = join(o.dir, 'party.json');
     const saved = existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) as Saved : null;
     if (saved?.trust?.chain === o.chain) rememberTrust(saved.trust);
-    const client = await ChainClient.connect(o.url, o.keys, o.chain, { dir: o.dir });
+    // a deal is over for us once it is closed: the network closes it only after every line has been claimed
+    const over = new Set(Object.keys(saved?.closed ?? {})), known = [...new Set([...Object.keys(saved?.bind ?? {}), ...Object.keys(saved?.expect ?? {}), ...Object.keys(saved?.openings ?? {})])].filter(id => !over.has(id));
+    const light = o.light === true ? {} : o.light;
+    const client = await ChainClient.connect(o.url, o.keys, o.chain, { dir: o.dir, ...(light ? { light, follow: [...known, ...Object.keys(saved?.purses ?? {})] } : {}) });
     const wallets = saved?.wallets ?? Array.from({ length: (saved?.wallet_gen ?? 0) + 1 }, (_, gen) => ({ gen, will: null })), last = wallets.at(-1)!;
     const wallet = new Wallet(o.keys, o.of?.wallet ?? null, last.gen, null, null, last.will);
     const p = new Party(o.dir, o.keys, client, wallet);
     if (saved) p.saved = saved;
+    p.opts = o.light; p.adopt(wallet); if (o.of) { const of = o.of; of.oneTimes.add(p); p.onChange(() => of.changed()); }
+    const heard = client.light?.state.heard ?? 0;
     o.prepare?.(p);
     // the terms of a purse have changed: votes from now on are for the new ones
     client.on(e => { if (e.kind === 'purse' && e.change === 'changed' && p.purses.has(e.purse as string)) void p.purseState(e.purse as string).catch(() => {}); });
     client.on(e => { if (e.kind === 'ballot') p.reveal(e.ballot as string); });
-    client.on(e => { if (e.kind === 'pescrow') p.enqueue(e.id as string, e.change as Record<string, Json>); });
+    client.on(e => { if (e.kind === 'pescrow' && p.concerns(e.id as string, (e.change as { keys?: unknown }).keys)) p.enqueue(e.id as string, e.change as Record<string, Json>); });
+    // open deals of a group we have just begun to follow
+    client.on(e => { if (e.kind === 'pescrows') for (const s of e.list as PEscrow[]) if (!p.deals.has(s.id) && p.concerns(s.id, s.keys)) p.load(s); });
+    client.on(e => { if (e.kind === 'gap') void p.afterGap(); });
     // after the wallets have put the same event in their queues
     client.on(e => { if (e.kind === 'pool') queueMicrotask(() => p.claimed(e.outputs as PoolOutput[])); });
     await wallet.attach(client);
     // former addresses: lines of deals opened before a move, a payment by an old quote, an interrupted move
-    for (const x of wallets.slice(0, -1)) { const w = new Wallet(o.keys, null, x.gen, null, null, x.will); await w.attach(client); p.former.push(w); }
+    for (const x of wallets.slice(0, -1)) { const w = new Wallet(o.keys, null, x.gen, null, null, x.will); p.adopt(w); await w.attach(client); p.former.push(w); }
     for (const [escrow, secret] of Object.entries(p.saved.seats ?? {})) await p.sit(escrow, fromB64u(secret));
     for (const [id, x] of Object.entries(p.saved.purses ?? {})) await p.attachPurse(id, fromB64u(x.secret));
-    for (const s of client.pescrows as PEscrow[]) p.load(s);
+    for (const s of client.pescrows as PEscrow[]) if (p.concerns(s.id, s.keys)) p.load(s);
     for (const w of [p.current, ...p.former]) if (saved?.taxes) await w.collectTaxes(saved.taxes);
     await p.queue;
-    p.claimed(client.pool.outputs);
+    if (client.light) await p.lookBack([...known, ...Object.keys(saved?.purses ?? {})], heard); else p.claimed(client.pool.outputs);
     await p.recoverHidden();
     await p.recoverClosed();
     // someone may have paid to a former address, or the move was interrupted
@@ -184,6 +195,66 @@ export class Party {
     // our own will may have been set in motion while we were away
     if (p.saved.will) { const id = p.saved.will.id, w = await p.will(id); if (w && w.state !== 'set') p.onWillEvent(id, w.state, w.at); }
     return p;
+  }
+
+  private opts: LightOptions | true | undefined;
+  private readonly oneTimes = new Set<Party>();
+  /** A wallet of ours: notes made for another one of ours are told to it at once. */
+  private adopt(w: Wallet) {
+    w.given = s => { const to = this.walletOf(s.owner) ?? [...this.oneTimes].map(p => p.walletOf(s.owner)).find(Boolean) ?? null; if (to) to.take(s); for (const fn of this.madeFns) fn(s); };
+    w.saving = () => this.changed();
+  }
+  private madeFns = new Set<(s: NoteSlip) => void>();
+  /** We have made a note for an address other than the paying one: whoever keeps a light wallet has to be told. */
+  onMade(fn: (s: NoteSlip) => void): () => void { this.madeFns.add(fn); return () => this.madeFns.delete(fn); }
+  /** What we keep has changed: for a copy in a storage (WalletCopy). */
+  private changeFns = new Set<() => void>();
+  onChange(fn: () => void): () => void { this.changeFns.add(fn); return () => this.changeFns.delete(fn); }
+  private changed() { for (const fn of this.changeFns) fn(); }
+  /**
+   * Somebody has paid us and tells us of the note (spec 12 §Light wallet). Whoever says it is not trusted: the note is looked for in the network's tree.
+   * false — it is not for us or is not there.
+   */
+  async receive(s: NoteSlip): Promise<boolean> {
+    const w = this.walletOf(s.owner);
+    if (!w || !await w.accept(s)) return false;
+    if (w !== this.current && !w.purse) void this.passOn(w);
+    return true;
+  }
+  /** The money from the keys alone: the whole history of the network is read once (a light wallet; the others read it anyway). */
+  async restore(): Promise<void> { for (const w of this.wallets()) await w.restore(); await this.lookBack(Object.keys(this.saved.openings), 0); }
+  /** Whether to listen to events of this deal: a light wallet also hears those of its neighbours in the group. */
+  private concerns(escrow: string, keys: unknown): boolean { return !this.client.light || this.deals.has(escrow) || this.ours(escrow, keys); }
+  /** A light wallet was away or did not know a deal was ours: what has come out of these deals and purses meanwhile. */
+  private async lookBack(ids: string[], from: number): Promise<void> {
+    if (!this.client.light) return;
+    const all = this.wallets(), batches = await this.client.history(ids, from);
+    for (const b of batches) { for (const w of all) if (w.purse) await w.hear(b); this.claimed(b.outputs); }
+    for (const w of all) await w.flush();
+  }
+  /** A deal of ours from now on: a light wallet begins to follow it. */
+  private async followDeal(escrow: string): Promise<void> {
+    if (!this.client.light || this.closed) return;
+    await this.client.follow(escrow);
+    if (!this.deals.has(escrow) && this.client.nearby(escrow)) await this.refresh(escrow);
+  }
+  /** Take a deal as the network has it proven, whatever events we have missed. */
+  private refresh(escrow: string): Promise<void> {
+    const run = this.queue.then(async () => {
+      const e = await this.client.proven(['pescrow', escrow]) as unknown as PEscrow | null, had = this.proofs.get(escrow);
+      if (!e || (had && this.deals.has(escrow) && canonicalString(had as unknown as Json) === canonicalString(e as unknown as Json))) return;
+      this.deals.delete(escrow); this.proofs.set(escrow, e);
+      for (const ch of this.eventsOf(e)) await this.apply(escrow, ch);
+      if (e.state === 'closed') await this.apply(escrow, { kind: 'closed', closure: e.closure as Json });
+    });
+    return this.queue = run.catch(err => { if (!this.closed) console.error(`deal ${escrow.slice(7, 15)}: ${(err as Error).message}`); });
+  }
+  /** The node no longer had all the events since the connection broke: our open deals are taken anew. */
+  private async afterGap(): Promise<void> {
+    const open = [...this.deals.values()].filter(d => !d.closed && this.ours(d.id, d.keys)).map(d => d.id);
+    for (const id of open) await this.refresh(id);
+    if (this.client.light) await this.lookBack([...open, ...this.purses.keys()], 0).catch(e => console.error(`after a disconnection: ${(e as Error).message}`));
+    await this.recoverHidden();
   }
 
   /** Lines of our deals that somebody has claimed: our part is computed from the opening, whatever the claimant has written in the notes. */
@@ -233,6 +304,8 @@ export class Party {
   private async attachPurse(id: string, secret: Uint8Array) {
     const keys = keyPairFromSeed(secret);
     const wallet = new Wallet(keys, this.wallet, 0, null, { id, merge: act => this.purseVote(id, this.purseN.get(id) ?? 0, act) });
+    this.adopt(wallet);
+    await this.client.follow(id);
     await wallet.attach(this.client);
     this.purses.set(id, { keys, wallet });
     await this.purseState(id).catch(() => null);
@@ -297,6 +370,7 @@ export class Party {
   private seats = new Map<string, { keys: KeyPair; wallet: Wallet }>();
   private async sit(escrow: string, secret: Uint8Array) {
     const w = new Wallet(this.keys, this.wallet, 0, secret);
+    this.adopt(w);
     await w.attach(this.client);
     this.seats.set(escrow, { keys: keyPairFromSeed(secret), wallet: w });
   }
@@ -328,6 +402,7 @@ export class Party {
   async join(escrow: string, before?: (e: PEscrow) => Promise<void>): Promise<void> {
     const want = this.saved.expect?.[escrow];
     // in the queue of events: nothing that comes meanwhile is lost
+    await this.client.follow(escrow);
     const run = this.queue.then(async () => {
       const e = await this.client.proven(['pescrow', escrow]) as unknown as PEscrow | null;
       if (!e) throw new Error('there is no such deal on the network');
@@ -398,6 +473,7 @@ export class Party {
   /** Go over to another address of ours. before — what must be on the network before the first money comes there. */
   private async useWallet(gen: number, will: string | null, before: (next: Wallet) => Promise<void>): Promise<void> {
     const old = this.current, next = new Wallet(this.keys, null, gen, null, null, will);
+    this.adopt(next);
     await next.attach(this.client);
     next.enrolledAs(old);
     if (this.saved.taxes) await next.collectTaxes(this.saved.taxes);
@@ -537,7 +613,7 @@ export class Party {
   /** The opening of a hidden amount, if we know it. */
   amount(cm: string) { return this.saved.amounts[cm] ?? null; }
 
-  private persist() { this.saved.trust = this.client.trust; writeJson(join(this.dir, 'party.json'), this.saved); }
+  private persist() { this.saved.trust = this.client.trust; writeJson(join(this.dir, 'party.json'), this.saved); this.changed(); }
 
   // ---------- one-time deal keys ----------
   /** A deal key by reference (for example, a quote id): a new one or the one already given out. */
@@ -584,7 +660,7 @@ export class Party {
     }
   }
   /** A quote has become a deal: the key for the reference is now this deal's key. */
-  bind(ref: string, escrow: string) { this.saved.bind[escrow] = ref; this.persist(); }
+  bind(ref: string, escrow: string) { this.saved.bind[escrow] = ref; this.persist(); void this.followDeal(escrow); }
   /** Bind to a deal a key we gave out earlier (by the key's did). false — the key is not ours. */
   bindKey(did: Did, escrow: string): boolean {
     for (const ref of Object.keys(this.saved.keys)) if ((this.saved.dids?.[ref] ?? this.dealKey(ref).did) === did) { this.bind(ref, escrow); return true; }
@@ -604,6 +680,7 @@ export class Party {
     (this.saved.expect ??= {})[escrow] = want;
     if (payment.currency !== undefined) (this.saved.currency ??= {})[escrow] = payment.currency;
     this.persist();
+    void this.followDeal(escrow);
     // the deal has already arrived from the network, and we have learned the terms only now: not under the agreement — forget it
     const d = this.deals.get(escrow);
     if (d && canonicalString({ plan: d.plan as unknown as Json, keys: d.keys as unknown as Json }) !== want) {
@@ -749,6 +826,12 @@ export class Party {
    */
   private async recoverClosed() {
     const ids = [...new Set([...Object.keys(this.saved.bind), ...Object.keys(this.saved.openings)])].filter(id => !this.deals.has(id) && !this.saved.closed?.[id]);
+    if (this.client.light) {
+      // one by one, each among others: a list of ids would be a list of our deals
+      for (const id of ids) { const e = await this.client.proven(['pescrow', id]).catch(() => null) as unknown as PEscrow | null; if (e?.state === 'closed') { this.missed.set(id, e.closure as Json); (this.saved.closed ??= {})[id] = true; this.client.unfollow(id); } }
+      this.persist();
+      return;
+    }
     for (let i = 0; i < ids.length; i += 100) {
       const part = ids.slice(i, i + 100);
       const u = new URL('/closed', this.client.url); u.searchParams.set('ids', part.join(','));
@@ -765,7 +848,8 @@ export class Party {
     for (let i = 0; i < mine.length; i += 100) {
       const part = mine.slice(i, i + 100);
       const u = new URL('/hidden', this.client.url); u.searchParams.set('cm', part.map(x => x.o.cm).join(','));
-      const got = await fetch(u).then(r => r.json() as Promise<Record<string, { commit: string; until: number; pool_index: number } | null>>).catch(() => ({} as Record<string, null>));
+      type Hidden = Record<string, { commit: string; until: number; pool_index: number } | null>;
+      const got: Hidden = await (this.client.light ? this.client.hiddenOf(part.map(x => x.o.cm)) : fetch(u).then(r => r.json() as Promise<Hidden>)).catch(() => ({}));
       for (const x of part) { const h = got[x.o.cm]; if (h) (this.saved.hidden ??= {})[x.o.cm] = { escrow: x.escrow, opening: x.o, ...h }; }
     }
     this.persist();
@@ -786,10 +870,16 @@ export class Party {
   /** Send from our wallet, topping it up from the bank account if it is connected. */
   async transfer(to: ShieldedAddress, amount: number, currency: string) { await this.ensure(amount, currency); return this.wallet.send(to, amount, currency); }
 
+  /** These lines may have been claimed before we knew their openings. */
+  private taken(escrow: string, ops: LineOpening[]) {
+    if (!this.client.light) this.claimed(this.client.pool.outputs, ops);
+    else if (this.deals.get(escrow)?.lines.some(l => l?.state === 'claimed' && ops.some(o => o.cm === l.cm))) void this.lookBack([escrow], 0).catch(e => console.error((e as Error).message));
+  }
   private keepOpenings(escrow: string, ops: LineOpening[]) {
     (this.saved.openings[escrow] ??= []).push(...ops);
     this.persist();
-    this.claimed(this.client.pool.outputs, ops);
+    void this.followDeal(escrow);
+    this.taken(escrow, ops);
     const d = this.deals.get(escrow);
     // the network may have already marked the line "to be paid out" or "to be refunded" while we were waiting for our operation's result
     if (d) for (const l of d.lines) if (l && !l.opening) { l.opening = ops.find(o => o.cm === l.cm) ?? null; if (l.opening && l.state !== 'locked' && l.state !== 'claimed') void this.autoClaim(d, l); }
@@ -944,7 +1034,7 @@ export class Party {
           if (op || !c) continue;
           const seat = this.seats.get(escrow);
           const x = await this.decrypt<LineOpening>(c) ?? (seat ? await decryptFor<LineOpening>(c, seat.keys) : null);
-          if (x && x.cm === l.cm && x.index === l.payout && Wallet.checkOpening(x, l.cm)) { op = x; (this.saved.openings[escrow] ??= []).push(x); this.persist(); this.claimed(this.client.pool.outputs, [x]); }
+          if (x && x.cm === l.cm && x.index === l.payout && Wallet.checkOpening(x, l.cm)) { op = x; (this.saved.openings[escrow] ??= []).push(x); this.persist(); this.taken(escrow, [x]); }
         }
         // while we were waiting for the decryption, the result of our own operation may have saved this line's opening
         op ??= (this.saved.openings[escrow] ?? []).find(o => o.cm === l.cm) ?? null;
@@ -1004,7 +1094,7 @@ export class Party {
       const l = d.lines[ch.index as number];
       if (l) { l.state = kind as LineState; if (typeof ch.src_cm === 'string') l.src_cm = ch.src_cm; }
       if (l && kind !== 'claimed') void this.autoClaim(d, l);
-    } else if (kind === 'closed') { d.closed = true; d.closure = (ch.closure ?? null) as Json; (this.saved.closed ??= {})[escrow] = true; this.persist(); }
+    } else if (kind === 'closed') { d.closed = true; d.closure = (ch.closure ?? null) as Json; (this.saved.closed ??= {})[escrow] = true; this.persist(); this.client.unfollow(escrow); }
     const at = kind === 'fact' ? d.facts.findIndex(x => x.sig === (ch.fact as unknown as Fact).sig) : -1;
     this.emit({ escrow, kind, change: ch, ...(at >= 0 ? { first: isFirst(d.facts, at) } : {}), ...(typeof ch.index === 'number' && d.lines[ch.index] ? { line: d.lines[ch.index]! } : {}) });
   }
@@ -1190,7 +1280,7 @@ export class Party {
   private inFlight = 0;
 
   private closed = false;
-  close() { this.closed = true; for (const [wake, cancel] of this.pauses) { cancel(); wake(); } this.pauses.clear(); for (const t of this.backTimers.values()) clearTimeout(t); this.backTimers.clear(); for (const r of this.revealing.values()) r.stop(); this.client.close(); }
+  close() { this.closed = true; this.oneTimes.clear(); for (const [wake, cancel] of this.pauses) { cancel(); wake(); } this.pauses.clear(); for (const t of this.backTimers.values()) clearTimeout(t); this.backTimers.clear(); for (const r of this.revealing.values()) r.stop(); this.client.close(); }
 
   // ---------- one-time wallet (spec 12 §Shielded wallets, ADR 0066) ----------
   /**
@@ -1198,7 +1288,7 @@ export class Party {
    * the payer is this wallet. The operation limit and audit copies are the owner's. Money comes into it by a shielded transfer.
    */
   oneTime(keys: KeyPair, ref: string): Promise<Party> {
-    return Party.open({ dir: join(this.dir, 'one-time', ref.replace(/[^\w.-]/g, '_')), keys, url: this.client.url, chain: this.client.chain, of: this });
+    return Party.open({ dir: join(this.dir, 'one-time', ref.replace(/[^\w.-]/g, '_')), keys, url: this.client.url, chain: this.client.chain, of: this, ...(this.opts ? { light: this.opts } : {}) });
   }
   /** Transfer everything in this wallet to an address (for example, the remainder of a one-time wallet to the owner). */
   async sweep(to: ShieldedAddress): Promise<void> {

@@ -172,6 +172,12 @@ of the review's subject. The review proves its leaf in this tree with the `perso
 state leaf `["ticket_root", participant, root]`. A proof of a state leaf carries the **block header** (`blockHeader`):
 their hash instead of the operations; the block id is the hash of the header.
 
+## Light wallet (`light.ts`, `copy.ts`, ADR 0180)
+`Party.open({ …, light: true })` — for a phone: the history of the network is not kept.
+- The money is seen when its maker has told about it: `send` and `mintTo` return a `slip`; pass it on sealed, the recipient calls `party.receive(slip)`. `party.onMade` — every slip we owe to somebody.
+- Paths are computed from whole chunks of the tree, events of deals come by groups: the node does not see which notes and deals are ours. `light: { via: [url] }` — send transactions through other nodes.
+- `new WalletCopy(party, { did, url })` keeps an encrypted copy in a storage; `WalletCopy.restore(dir, keys, storage)` before `Party.open` brings it back. No copy — `party.restore()` reads the whole history once.
+
 ## One-time wallet (ADR 0066)
 - `party.oneTime(keys, ref)` — a shielded wallet on a one-time key: its own address, with the owner's operation limit
   and audit copy. Money goes into it by a shielded transfer, the remainder goes back with `sweep(address)`.
