@@ -19,6 +19,9 @@ export interface Owner {
   require_confirmation: true;
 }
 
+/** The network to connect to. light, copy — see Agent.connectChain. */
+export type ChainAt = { did: Did } & Parameters<Agent['connectChain']>[0];
+
 export interface GatewayEvent { seq: number; at: string; kind: string; data: Json;
   /** The AI connection whose request this is about: others do not see it. None — about the person's affairs in general (deals, account, devices). */
   client?: string }
@@ -193,7 +196,7 @@ export class Gateway {
   }
 
   /** Connect to the Accord network: events of the person's deals and their shielded balance go into the inbox immediately. */
-  async connectChain(chain: { did: Did; url: string; chain: string }): Promise<void> {
+  async connectChain(chain: ChainAt): Promise<void> {
     const p = await this.agent.connectChain(chain);
     // validators — as reported by the network node we connected to
     if (!this.trustedChains.some(c => c.chain === chain.did)) this.trustedChains.push(await p.trustedChain());
